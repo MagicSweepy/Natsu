@@ -1,0 +1,360 @@
+package dev.natsu.type
+
+import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.scope.ModuleScope
+import dev.natsu.scope.ModuleTable
+import dev.natsu.scope.Symbol
+import dev.natsu.scope.SymbolKind
+import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.Decl
+import dev.natsu.syntax.EffectDecl
+import dev.natsu.syntax.EnumDecl
+import dev.natsu.syntax.ExposeDecl
+import dev.natsu.syntax.FunctionDecl
+import dev.natsu.syntax.LetDecl
+import dev.natsu.syntax.NamedTypeAST
+import dev.natsu.syntax.ObjectDecl
+import dev.natsu.syntax.ParentRef
+import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.TypeAST
+import dev.natsu.syntax.TypeParam
+import java.util.IdentityHashMap
+
+class TypeUniverse(val moduleScope: ModuleScope,
+                   private val modules: ModuleTable,
+                   private val diagnostics: DiagnosticPool,
+                   private val fresh: Fresh) {
+    val environment = TypeEnvironment()
+    val globalEnv = TypeEnv(null)
+
+    val classes = linkedMapOf<String, ClassInfo>()
+    val objects = linkedMapOf<String, ObjectInfo>()
+    val traits = linkedMapOf<String, TraitInfo>()
+    val enums = linkedMapOf<String, EnumInfo>()
+    val effects = linkedMapOf<String, EffectInfo>()
+    val signatures = arrayListOf<FunctionSignature>()
+    val signatureIndex = IdentityHashMap<FunctionDecl, FunctionSignature>()
+    val letSchemes = linkedMapOf<String, Scheme>()
+
+    private companion object {
+        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit")
+    }
+
+    fun build(): TypeUniverse {
+        registerHeaders()
+        buildTypeInfos()
+        buildValues()
+        return this
+    }
+
+    fun signatureOf(decl: FunctionDecl): FunctionSignature? = signatureIndex[decl]
+
+    fun constructorScheme(name: String): Scheme? {
+        enums.values.forEach { enum ->
+            enum.cases.firstOrNull { it.name == name }?.let { return it.scheme }
+        }
+        return classes[name]?.constructor
+    }
+
+    fun resolveType(type: TypeAST,
+                    scope: TypeScope = TypeScope(null),
+                    rows: RowScope = RowScope(fresh, null),
+                    expected: Kind = Star): Type
+        = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolve(type, scope, expected)
+
+    fun resolveEffect(annotation: dev.natsu.syntax.EffectAnnotation,
+                      rows: RowScope = RowScope(fresh, null)): Row
+        = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolveEffect(annotation)
+
+    private fun registerHeaders() {
+        BUILTIN_TYPES.forEach { environment.define(TypeHeader.of(it, emptyList())) }
+        environment.define(TypeHeader.of("List", listOf(Star)))
+
+        moduleScope.module.declarations.forEach { decl ->
+            val name = typeDeclarationName(decl) ?: return@forEach
+            environment.define(TypeHeader.of(name, paramKinds(typeParameters(decl))))
+        }
+
+        moduleScope.imports.allTypes().forEach { symbol ->
+            if (environment.find(symbol.name) != null)
+                return@forEach
+            environment.define(importedHeader(symbol))
+        }
+    }
+
+    private fun importedHeader(symbol: Symbol): TypeHeader {
+        if (symbol.kind == SymbolKind.EXTERNAL || symbol.namespace.isEmpty())
+            return TypeHeader.external(symbol.name)
+        val module = modules.find(symbol.namespace) ?: return TypeHeader.external(symbol.name)
+        val declaration = module.module.declarations.firstOrNull { typeDeclarationName(it) == symbol.name }
+            ?: return TypeHeader.external(symbol.name)
+        return TypeHeader.of(symbol.name, paramKinds(typeParameters(declaration)))
+    }
+
+    private fun buildTypeInfos() {
+        moduleScope.module.declarations.forEach { decl ->
+            when (decl) {
+                is EnumDecl   -> buildEnum(decl)
+                is ClassDecl  -> buildClass(decl)
+                is TraitDecl  -> buildTrait(decl)
+                is ObjectDecl -> buildObject(decl)
+                is EffectDecl -> buildEffect(decl)
+                else          -> Unit
+            }
+        }
+        moduleScope.module.declarations.forEach { decl ->
+            if (decl is ExposeDecl) {
+                buildExpose(decl)
+            }
+        }
+    }
+
+    private fun buildEnum(decl: EnumDecl) {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val enumType = appliedType(decl.name, params)
+        val cases = decl.cases.map { case ->
+            val fieldTypes = case.fields.map { resolve(it.type, scope, rows) }
+            val type = if (fieldTypes.isEmpty()) {
+                enumType
+            } else {
+                TFun(fieldTypes, enumType, ClosedRow(emptySet()))
+            }
+            CaseInfo(case.name, Scheme(params, emptyList(), type), case.fields.map { it.name })
+        }
+        val methods = buildMethods(decl.members, scope, params, decl.name)
+        val parents = decl.parents.map { resolveParent(it, scope, rows) }
+        enums[decl.name] = EnumInfo(decl.name, params, cases, methods, parents)
+    }
+
+    private fun buildClass(decl: ClassDecl) {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val classType = appliedType(decl.name, params)
+        val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
+        val fields = linkedMapOf<String, FieldInfo>()
+        decl.params.filter { it.isField }.forEach {
+            fields[it.name] = FieldInfo(resolve(it.type, scope, rows), it.visibility)
+        }
+        decl.members.forEach { member ->
+            if (member is LetDecl && member.pattern == null) {
+                val type = member.type?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
+                fields[member.name] = FieldInfo(type, member.modifiers.visibility)
+            }
+        }
+        val constructor = Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
+        val methods = buildMethods(decl.members, scope, params, decl.name)
+        val parents = decl.parents.map { resolveParent(it, scope, rows) }
+        classes[decl.name] = ClassInfo(decl.name, params, fields, methods, parents, constructor, decl.modifiers.isAbstract)
+    }
+
+    private fun buildTrait(decl: TraitDecl) {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val methods = buildMethods(decl.members, scope, params, decl.name)
+        traits[decl.name] = TraitInfo(decl.name, params, methods, emptyList())
+    }
+
+    private fun buildObject(decl: ObjectDecl) {
+        val rows = RowScope(fresh, null)
+        val scope = TypeScope(null)
+        val fields = linkedMapOf<String, FieldInfo>()
+        decl.members.forEach { member ->
+            if (member is LetDecl && member.pattern == null) {
+                val type = member.type?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
+                fields[member.name] = FieldInfo(type, member.modifiers.visibility)
+            }
+        }
+        val methods = buildMethods(decl.members, scope, emptyList(), decl.name)
+        val parents = decl.parents.map { resolveParent(it, scope, rows) }
+        objects[decl.name] = ObjectInfo(decl.name, fields, methods, parents)
+    }
+
+    private fun buildEffect(decl: EffectDecl) {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val operations = linkedMapOf<String, OperationInfo>()
+        decl.operations.forEach { operation ->
+            val paramTypes = operation.params.map { resolve(it.type, scope, rows) }
+            val resultType = resolve(operation.returnType, scope, rows)
+            val type = TFun(paramTypes, resultType, ClosedRow(setOf(decl.name)))
+            val scheme = Scheme(params, emptyList(), type)
+            operations[operation.name] = OperationInfo(operation.name, scheme, paramTypes, resultType, decl.name)
+        }
+        effects[decl.name] = EffectInfo(decl.name, params, operations)
+    }
+
+    private fun buildExpose(decl: ExposeDecl) {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
+        val target = resolve(decl.type, scope, rows)
+        val type = if (paramTypes.isNotEmpty() || decl.hasParameterList) {
+            TFun(paramTypes, target, ClosedRow(emptySet()))
+        } else {
+            target
+        }
+        val scheme = Scheme(params, emptyList(), type)
+        globalEnv.define(decl.name, ValueInfo(scheme))
+        buildMethods(decl.members, scope, params, decl.name)
+    }
+
+    private fun buildMethods(members: List<Decl>,
+                             parentScope: TypeScope,
+                             classParams: List<TVar>,
+                             owner: String): Map<String, MethodInfo> {
+        val methods = linkedMapOf<String, MethodInfo>()
+        members.forEach { member ->
+            if (member is FunctionDecl) {
+                val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
+                methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility)
+            }
+        }
+        return methods
+    }
+
+    private fun buildSignature(decl: FunctionDecl,
+                               parentScope: TypeScope,
+                               classParams: List<TVar>,
+                               owner: String?,
+                               isMethod: Boolean): FunctionSignature {
+        val scope = TypeScope(parentScope)
+        val typeParams = decl.typeParams.map { parameter ->
+            val variable = fresh.typeVar(0, kindOf(parameter), parameter.name, rigid = true)
+            scope.define(parameter.name, TypeParamInfo(variable))
+            variable
+        }
+        val rows = RowScope(fresh, null)
+        val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
+        val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
+        val row = decl.effect?.let { resolveEffect(it, rows) } ?: fresh.rowVar(1)
+        val type = TFun(paramTypes, resultType, row)
+        val scheme = Scheme(classParams + typeParams, rows.variables(), type)
+        val signature = FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, scope, owner, isMethod)
+        signatures.add(signature)
+        signatureIndex[decl] = signature
+        return signature
+    }
+
+    private fun buildValues() {
+        moduleScope.module.declarations.forEach { decl ->
+            when (decl) {
+                is FunctionDecl -> {
+                    val signature = buildSignature(decl, TypeScope(null), emptyList(), null, isMethod = false)
+                    globalEnv.define(decl.name, ValueInfo(signature.scheme))
+                }
+                is LetDecl      -> buildLet(decl)
+                is ExposeDecl   -> Unit
+                else            -> Unit
+            }
+        }
+
+        enums.values.forEach { enum ->
+            enum.cases.forEach { case ->
+                globalEnv.define(case.name, ValueInfo(case.scheme))
+            }
+        }
+        objects.values.forEach { obj ->
+            if (classes[obj.name] == null) {
+                globalEnv.define(obj.name, ValueInfo(Scheme(emptyList(), emptyList(), TConst(obj.name))))
+            }
+        }
+        classes.values.forEach { cls ->
+            cls.constructor?.let { globalEnv.define(cls.name, ValueInfo(it)) }
+        }
+        effects.values.forEach { effect ->
+            effect.operations.values.forEach { operation ->
+                globalEnv.define(operation.name, ValueInfo(operation.scheme, effect = effect.name))
+            }
+        }
+
+        defineBuiltins()
+        defineImportedValues()
+    }
+
+    private fun buildLet(decl: LetDecl) {
+        if (decl.pattern != null) {
+            patternNames(decl).forEach { name ->
+                val variable = fresh.typeVar(1)
+                globalEnv.define(name, ValueInfo(Scheme(emptyList(), emptyList(), variable)))
+            }
+            return
+        }
+        val type = decl.type?.let { resolve(it, TypeScope(null), RowScope(fresh, null)) } ?: fresh.typeVar(1)
+        val scheme = Scheme(emptyList(), emptyList(), type)
+        letSchemes[decl.name] = scheme
+        globalEnv.define(decl.name, ValueInfo(scheme, isMutable = decl.byHandler != null))
+    }
+
+    private fun defineBuiltins() {
+        val io = ClosedRow(setOf("io"))
+        globalEnv.define("println", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
+        globalEnv.define("print", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
+        globalEnv.define("readln", ValueInfo(Scheme(emptyList(), emptyList(), TFun(emptyList(), TConst("String"), io))))
+    }
+
+    private fun defineImportedValues() {
+        moduleScope.imports.allValues().forEach { symbol ->
+            if (globalEnv.lookup(symbol.name) == null) {
+                val variable = fresh.typeVar(0)
+                globalEnv.define(symbol.name, ValueInfo(Scheme(listOf(variable), emptyList(), variable)))
+            }
+        }
+    }
+
+    private fun resolve(type: TypeAST, scope: TypeScope, rows: RowScope, expected: Kind = Star): Type =
+        TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolve(type, scope, expected)
+
+    private fun resolveParent(parent: ParentRef, scope: TypeScope, rows: RowScope): Type =
+        resolve(NamedTypeAST(parent.name, parent.typeArguments, parent.span), scope, rows)
+
+    private fun typeParameters(params: List<TypeParam>): Pair<List<TVar>, TypeScope> {
+        val scope = TypeScope(null)
+        val variables = params.map { parameter ->
+            val variable = fresh.typeVar(0, kindOf(parameter), parameter.name, rigid = true)
+            scope.define(parameter.name, TypeParamInfo(variable))
+            variable
+        }
+        return variables to scope
+    }
+
+    private fun appliedType(name: String, params: List<TVar>): Type {
+        val kind = environment.find(name)?.kind ?: Star
+        return if (params.isEmpty()) TConst(name, kind) else TApp(TConst(name, kind), params)
+    }
+
+    private fun kindOf(parameter: TypeParam): Kind =
+        if (parameter.kindParams.isEmpty()) Star else Arrow(parameter.kindParams.size)
+
+    private fun paramKinds(params: List<TypeParam>): List<Kind> = params.map { kindOf(it) }
+
+    private fun typeDeclarationName(decl: Decl): String? = when (decl) {
+        is ClassDecl  -> decl.name
+        is TraitDecl  -> decl.name
+        is EnumDecl   -> decl.name
+        is EffectDecl -> decl.name
+        else          -> null
+    }
+
+    private fun typeParameters(decl: Decl): List<TypeParam> = when (decl) {
+        is ClassDecl  -> decl.typeParams
+        is TraitDecl  -> decl.typeParams
+        is EnumDecl   -> decl.typeParams
+        is EffectDecl -> decl.typeParams
+        else          -> emptyList()
+    }
+
+    private fun patternNames(decl: LetDecl): List<String> {
+        val names = arrayListOf<String>()
+        fun collect(pattern: dev.natsu.syntax.Pattern) {
+            when (pattern) {
+                is dev.natsu.syntax.VariablePattern    -> names.add(pattern.name)
+                is dev.natsu.syntax.ConstructorPattern -> pattern.arguments.forEach { collect(it) }
+                is dev.natsu.syntax.TuplePattern       -> pattern.elements.forEach { collect(it) }
+                is dev.natsu.syntax.OrPattern          -> collect(pattern.alternatives.first())
+                else                                   -> Unit
+            }
+        }
+        decl.pattern?.let { collect(it) }
+        return names
+    }
+}

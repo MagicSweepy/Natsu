@@ -1,4 +1,4 @@
-package dev.natsu.resolve
+package dev.natsu.scope
 
 enum class SymbolKind {
     TYPE,
@@ -14,5 +14,6 @@ enum class SymbolKind {
     PARAMETER,
     LOCAL,
     FIELD,
-    EXPOSE
+    EXPOSE,
+    EXTERNAL
 }

@@ -1,0 +1,217 @@
+package dev.natsu.type
+
+import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.scope.ModuleTable
+import dev.natsu.syntax.ByNeedTypeAST
+import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.Decl
+import dev.natsu.syntax.EffectAnnotation
+import dev.natsu.syntax.EffectDecl
+import dev.natsu.syntax.EnumDecl
+import dev.natsu.syntax.FunctionTypeAST
+import dev.natsu.syntax.NamedTypeAST
+import dev.natsu.syntax.QualifiedName
+import dev.natsu.syntax.Span
+import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.TupleTypeAST
+import dev.natsu.syntax.TypeAST
+import dev.natsu.syntax.TypeLambdaAST
+import dev.natsu.syntax.TypeParam
+import dev.natsu.syntax.UnitTypeAST
+import dev.natsu.syntax.WildcardTypeAST
+
+class TypeResolver(private val fresh: Fresh,
+                   private val environment: TypeEnvironment,
+                   private val modules: ModuleTable,
+                   private val diagnostics: DiagnosticPool,
+                   private val level: Int,
+                   private val rows: RowScope = RowScope(fresh, null)) {
+    fun resolve(type: TypeAST, scope: TypeScope, expected: Kind = Star): Type = when (type) {
+        is NamedTypeAST    -> resolveNamed(type, scope, expected)
+        is FunctionTypeAST -> {
+            val params = type.params.map { resolve(it, scope, Star) }
+            val result = resolve(type.result, scope, Star)
+            val row = type.effect?.let { resolveEffect(it) } ?: ClosedRow(emptySet())
+            checkKind(Star, expected, type.span)
+            TFun(params, result, row)
+        }
+        is TupleTypeAST    -> {
+            val elements = type.elements.map { resolve(it, scope, Star) }
+            checkKind(Star, expected, type.span)
+            TTuple(elements)
+        }
+        is UnitTypeAST     -> {
+            checkKind(Star, expected, type.span)
+            TConst("Unit")
+        }
+        is WildcardTypeAST -> {
+            diagnostics.error("Wildcard types are only valid in kind parameter lists (TODO)", type.span)
+            fresh.typeVar(level)
+        }
+        is TypeLambdaAST   -> resolveTypeLambda(type, scope, expected)
+        is ByNeedTypeAST   -> resolve(type.type, scope, expected)
+    }
+
+    fun resolveEffect(annotation: EffectAnnotation): Row {
+        val labels = annotation.labels.toSet()
+        val variable = annotation.rowVariable
+        return if (variable == null) {
+            ClosedRow(labels)
+        } else {
+            OpenRow(labels, rows.findOrCreate(variable, level, rigid = true))
+        }
+    }
+
+    private fun resolveNamed(type: NamedTypeAST, scope: TypeScope, expected: Kind): Type {
+        if (type.name.parts.size > 1) {
+            val header = qualifiedHeader(type.name)
+            if (header == null) {
+                diagnostics.error("Unknown type '${type.name.text}'", type.span)
+                return fresh.typeVar(level, Unknown)
+            }
+            return applyHeader(header, type.arguments, scope, expected, type.span)
+        }
+
+        val name = type.name.parts[0]
+        val parameter = scope.find(name)
+        if (parameter != null) {
+            return applyParameter(parameter.typeVar, type.arguments, scope, expected, type.span)
+        }
+
+        val header = environment.find(name)
+        if (header == null) {
+            diagnostics.error("Unknown type '$name'", type.span)
+            return fresh.typeVar(level, Unknown)
+        }
+        return applyHeader(header, type.arguments, scope, expected, type.span)
+    }
+
+    private fun applyHeader(header: TypeHeader,
+                            arguments: List<TypeAST>,
+                            scope: TypeScope,
+                            expected: Kind,
+                            span: Span): Type {
+        if (arguments.isNotEmpty() && arguments.any { it is WildcardTypeAST }) {
+            diagnostics.error("Partial type application is not supported; write a type lambda (TODO)", span)
+        }
+        val kind = header.kind
+        return when (kind) {
+            is Unknown -> {
+                val resolved = arguments.map { resolve(it, scope, Star) }
+                checkKind(Star, expected, span)
+                if (arguments.isEmpty()) TConst(header.name, kind) else TApp(TConst(header.name, kind), resolved)
+            }
+            is Star    -> {
+                if (arguments.isNotEmpty()) {
+                    diagnostics.error("Type '${header.name}' does not take type arguments", span)
+                }
+                arguments.forEach { resolve(it, scope, Star) }
+                checkKind(Star, expected, span)
+                TConst(header.name, Star)
+            }
+            is Arrow   -> {
+                val resolved = arguments.mapIndexed { index, argument ->
+                    resolve(argument, scope, header.paramKinds.getOrElse(index) { Star })
+                }
+                if (arguments.isNotEmpty() && arguments.size != kind.arity) {
+                    diagnostics.error("Type '${header.name}' expects ${kind.arity} type argument(s), found ${arguments.size}", span)
+                }
+                if (arguments.isEmpty()) {
+                    if (expected == Star) {
+                        diagnostics.error("Type '${header.name}' expects ${kind.arity} type argument(s)", span)
+                        return TConst(header.name, kind)
+                    }
+                    checkKind(kind, expected, span)
+                    return TConst(header.name, kind)
+                }
+                checkKind(Star, expected, span)
+                TApp(TConst(header.name, kind), resolved)
+            }
+        }
+    }
+
+    private fun applyParameter(variable: TVar,
+                               arguments: List<TypeAST>,
+                               scope: TypeScope,
+                               expected: Kind,
+                               span: Span): Type {
+        if (arguments.isNotEmpty() && arguments.any { it is WildcardTypeAST }) {
+            diagnostics.error("Partial type application is not supported; write a type lambda (TODO)", span)
+        }
+        val kind = variable.kind
+        if (kind is Arrow) {
+            val resolved = arguments.map { resolve(it, scope, Star) }
+            if (arguments.size != kind.arity) {
+                diagnostics.error("Type constructor '${variable.name}' expects ${kind.arity} type argument(s), found ${arguments.size}", span)
+            }
+            if (arguments.isEmpty()) {
+                if (expected == Star) {
+                    diagnostics.error("Type constructor '${variable.name}' expects ${kind.arity} type argument(s)", span)
+                    return variable
+                }
+                checkKind(kind, expected, span)
+                return variable
+            }
+            checkKind(Star, expected, span)
+            return TApp(variable, resolved)
+        }
+
+        if (arguments.isNotEmpty()) {
+            diagnostics.error("Type '${variable.name}' does not take type arguments", span)
+        }
+        checkKind(kind, expected, span)
+        return variable
+    }
+
+    private fun resolveTypeLambda(type: TypeLambdaAST, scope: TypeScope, expected: Kind): Type {
+        val inner = TypeScope(scope)
+        val parameters = type.params.map { parameter ->
+            val variable = fresh.typeVar(level, kindOf(parameter), parameter.name, rigid = true)
+            inner.define(parameter.name, TypeParamInfo(variable))
+            variable
+        }
+        val body = resolve(type.body, inner, Star)
+        val kind = Arrow(parameters.size)
+        checkKind(kind, expected, type.span)
+        return TLambda(parameters, body)
+    }
+
+    private fun qualifiedHeader(name: QualifiedName): TypeHeader? {
+        val module = modules.find(name.parts.dropLast(1).joinToString(".")) ?: return null
+        val declaration = module.module.declarations.firstOrNull { declarationName(it) == name.parts.last() }
+            ?: return null
+        val parameters = typeParameters(declaration)
+        return TypeHeader.of(name.parts.last(), parameters.map { kindOf(it) })
+    }
+
+    private fun declarationName(decl: Decl): String? = when (decl) {
+        is EffectDecl -> decl.name
+        is EnumDecl   -> decl.name
+        is TraitDecl  -> decl.name
+        is ClassDecl  -> decl.name
+        else          -> null
+    }
+
+    private fun typeParameters(decl: Decl): List<TypeParam> = when (decl) {
+        is EffectDecl -> decl.typeParams
+        is EnumDecl   -> decl.typeParams
+        is TraitDecl  -> decl.typeParams
+        is ClassDecl  -> decl.typeParams
+        else          -> emptyList()
+    }
+
+    private fun kindOf(parameter: TypeParam): Kind
+        = if (parameter.kindParams.isEmpty()) Star else Arrow(parameter.kindParams.size)
+
+    private fun checkKind(actual: Kind, expected: Kind, span: Span) {
+        if (actual == Unknown || expected == Unknown || actual == expected)
+            return
+        diagnostics.error("Expected ${describe(expected)}, found ${describe(actual)}", span)
+    }
+
+    private fun describe(kind: Kind): String = when (kind) {
+        is Star    -> "a proper type"
+        is Arrow   -> "a type constructor of arity ${kind.arity}"
+        is Unknown -> "a type"
+    }
+}

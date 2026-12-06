@@ -694,10 +694,10 @@ class Parser(private val source: SourceFile,
             try {
                 val modifiers = parseModifiers()
                 when {
-                    atKeyword("def") -> members.add(parseFunction(modifiers))
-                    atKeyword("let") -> members.add(parseLet(modifiers, topLevel = false))
+                    atKeyword("def")                   -> members.add(parseFunction(modifiers))
+                    atKeyword("let")                   -> members.add(parseLet(modifiers, topLevel = false))
                     atKeyword("object") && allowObject -> members.add(parseObject(modifiers))
-                    else -> fail(current(), "Member blocks currently support only def/let")
+                    else                               -> fail(current(), "Member blocks currently support only def/let")
                 }
                 requireBoundary()
             } catch (_: ParseException) {
@@ -728,7 +728,8 @@ class Parser(private val source: SourceFile,
                 }
                 requireBoundary()
             } catch (_: ParseException) {
-                if (index == before) advance()
+                if (index == before)
+                    advance()
                 synchronizeBlock()
             }
             skipSeparators()
@@ -1315,6 +1316,9 @@ class Parser(private val source: SourceFile,
         }
 
         val label = expectIdentifier("effect name").text
+        if (label.first().isUpperCase()) {
+            return EffectAnnotation(false, emptyList(), label, Span(start, lastConsumedEnd()))
+        }
         return EffectAnnotation(false, listOf(label), null, Span(start, lastConsumedEnd()))
     }
 

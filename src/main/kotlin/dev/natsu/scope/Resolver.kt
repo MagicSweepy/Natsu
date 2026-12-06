@@ -1,0 +1,864 @@
+package dev.natsu.scope
+
+import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.source.SourceFile
+import dev.natsu.syntax.AssignExpr
+import dev.natsu.syntax.BinaryExpr
+import dev.natsu.syntax.BlockExpr
+import dev.natsu.syntax.BoolLiteralExpr
+import dev.natsu.syntax.ByNeedTypeAST
+import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CharLiteralExpr
+import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.ConstructorPattern
+import dev.natsu.syntax.Decl
+import dev.natsu.syntax.DeclStatement
+import dev.natsu.syntax.EffectAnnotation
+import dev.natsu.syntax.EffectDecl
+import dev.natsu.syntax.EnumDecl
+import dev.natsu.syntax.Expr
+import dev.natsu.syntax.ExprStatement
+import dev.natsu.syntax.ExposeDecl
+import dev.natsu.syntax.FieldAccessExpr
+import dev.natsu.syntax.FloatLiteralExpr
+import dev.natsu.syntax.FunctionDecl
+import dev.natsu.syntax.FunctionTypeAST
+import dev.natsu.syntax.HandleExpr
+import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.IntLiteralExpr
+import dev.natsu.syntax.LambdaExpr
+import dev.natsu.syntax.LetDecl
+import dev.natsu.syntax.LiteralPattern
+import dev.natsu.syntax.MatchExpr
+import dev.natsu.syntax.ModuleAST
+import dev.natsu.syntax.NamedTypeAST
+import dev.natsu.syntax.ObjectDecl
+import dev.natsu.syntax.OrPattern
+import dev.natsu.syntax.ParentRef
+import dev.natsu.syntax.Pattern
+import dev.natsu.syntax.QualifiedName
+import dev.natsu.syntax.Span
+import dev.natsu.syntax.StringInterpolationPart
+import dev.natsu.syntax.StringLiteralExpr
+import dev.natsu.syntax.SuperExpr
+import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.TupleExpr
+import dev.natsu.syntax.TupleIndexExpr
+import dev.natsu.syntax.TuplePattern
+import dev.natsu.syntax.TupleTypeAST
+import dev.natsu.syntax.TypeAST
+import dev.natsu.syntax.TypeLambdaAST
+import dev.natsu.syntax.UnaryExpr
+import dev.natsu.syntax.UnitLiteralExpr
+import dev.natsu.syntax.UnitTypeAST
+import dev.natsu.syntax.UsingDecl
+import dev.natsu.syntax.VariableExpr
+import dev.natsu.syntax.VariablePattern
+import dev.natsu.syntax.Visibility
+import dev.natsu.syntax.WildcardPattern
+import dev.natsu.syntax.WildcardTypeAST
+
+class Resolver(private val source: SourceFile,
+               private val diagnostics: DiagnosticPool,
+               private val modules: ModuleTable) {
+    private val file = source.path
+    private val values = Scope(null)
+    private val types = Scope(null)
+    private val imports = ImportScope()
+    private val enumCases = linkedMapOf<String, List<Symbol>>()
+    private val effectOperations = linkedMapOf<String, List<Symbol>>()
+    private val memberScopes = linkedMapOf<String, Scope>()
+    private val declaredMembers = linkedMapOf<String, MutableMap<String, Symbol>>()
+    private val supertypes = linkedMapOf<String, Set<String>>()
+    private val topLevelOrder = linkedMapOf<String, Int>()
+
+    private var namespace = ""
+    private var moduleId = file
+    private var access = AccessContext("", file, file)
+    private var topLevelIndex = -1
+
+    private companion object {
+        const val RESUME = "resume"
+
+        val BUILTIN_VALUES = setOf("println", "print", "readln")
+        val BUILTIN_TYPES = setOf(
+            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit",
+        )
+        val PRELUDE_TYPES = setOf("List")
+        val BUILTIN_EFFECTS = setOf("io", "exn")
+
+        val VALUE_KINDS = setOf(
+            SymbolKind.CONSTRUCTOR, SymbolKind.OBJECT, SymbolKind.EXPOSE,
+        )
+    }
+
+    fun resolve(module: ModuleAST): ModuleScope {
+        namespace = module.namespace?.name?.text ?: ""
+        moduleId = file
+        access = AccessContext(namespace, moduleId, file)
+
+        collectImports(module.usings)
+        module.declarations.forEachIndexed { index, decl -> declare(decl, index) }
+        collectSupertypes(module.declarations)
+        buildMemberScopes(module.declarations)
+        module.declarations.forEach { resolveDeclaration(it) }
+
+        return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports)
+    }
+
+    private fun collectImports(usings: List<UsingDecl>) {
+        usings.forEach { using ->
+            when {
+                using.wildcard           -> importWildcard(using)
+                using.names.isNotEmpty() -> using.names.forEach { importName(using.path.text, it, using.span) }
+                else                     -> {
+                    val modulePath = using.path.parts.dropLast(1).joinToString(".")
+                    val name = using.path.parts.last()
+                    importName(modulePath, name, using.span)
+                }
+            }
+        }
+    }
+
+    private fun importWildcard(using: UsingDecl) {
+        val module = modules.find(using.path.text)
+        if (module == null) {
+            imports.acceptsUnknownValues = true
+            imports.acceptsUnknownTypes = true
+            return
+        }
+        exportSymbols(module).forEach { imports.add(it) }
+    }
+
+    private fun importName(modulePath: String, name: String, span: Span) {
+        val module = modules.find(modulePath)
+        if (module == null) {
+            imports.addExternal(name, span)
+            return
+        }
+        val type = module.types.lookupLocal(name)
+        val symbols = arrayListOf<Symbol>()
+        module.values.lookupLocal(name)?.let { symbols.add(it) }
+        type?.let { symbols.add(it) }
+        if (type?.kind == SymbolKind.ENUM) {
+            module.enumCases[name]?.let { symbols.addAll(it) }
+        }
+        if (type?.kind == SymbolKind.EFFECT) {
+            module.effectOperations[name]?.let { symbols.addAll(it) }
+        }
+        if (symbols.isEmpty()) {
+            diagnostics.error("Unknown import '$name' in module '$modulePath'", span)
+            return
+        }
+        symbols.distinct().forEach { imports.add(it) }
+    }
+
+    private fun exportSymbols(module: ModuleScope): List<Symbol> {
+        val symbols = arrayListOf<Symbol>()
+        module.values.lookupLocalAll().forEach { symbols.add(it) }
+        module.types.lookupLocalAll().forEach { symbols.add(it) }
+        module.enumCases.values.forEach { symbols.addAll(it) }
+        module.effectOperations.values.forEach { symbols.addAll(it) }
+        return symbols.distinct()
+    }
+
+    private fun declare(decl: Decl, index: Int) {
+        when (decl) {
+            is FunctionDecl -> defineValue(topLevel(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility))
+            is LetDecl      -> {
+                if (decl.pattern != null) {
+                    declareTopLevelPattern(decl.pattern, index, decl.modifiers.visibility)
+                } else {
+                    topLevelOrder[decl.name] = index
+                    defineValue(topLevel(decl.name, SymbolKind.VALUE, decl.span, decl.modifiers.visibility))
+                }
+            }
+            is EffectDecl   -> {
+                defineType(topLevel(decl.name, SymbolKind.EFFECT, decl.span))
+                val operations = decl.operations.map { operation ->
+                    val symbol = member(operation.name, SymbolKind.OPERATION, operation.span, Visibility.PUBLIC, decl.name)
+                    defineValue(symbol)
+                    symbol
+                }
+                effectOperations[decl.name] = operations
+            }
+            is TraitDecl    -> defineType(topLevel(decl.name, SymbolKind.TRAIT, decl.span, decl.modifiers.visibility))
+            is ClassDecl    -> {
+                defineType(topLevel(decl.name, SymbolKind.CLASS, decl.span, decl.modifiers.visibility))
+                defineValue(topLevel(decl.name, SymbolKind.CONSTRUCTOR, decl.span, decl.constructorVisibility))
+            }
+            is ObjectDecl   -> defineValue(topLevel(decl.name, SymbolKind.OBJECT, decl.span, decl.modifiers.visibility))
+            is EnumDecl     -> {
+                defineType(topLevel(decl.name, SymbolKind.ENUM, decl.span, decl.modifiers.visibility))
+                val cases = decl.cases.map { case ->
+                    if (case.name == decl.name) {
+                        diagnostics.error("Constructor '${case.name}' cannot share the enum name", case.span)
+                    }
+                    val symbol = topLevel(case.name, SymbolKind.CONSTRUCTOR, case.span, Visibility.PUBLIC, decl.name)
+                    defineValue(symbol)
+                    symbol
+                }
+                enumCases[decl.name] = cases
+            }
+            is ExposeDecl   -> defineValue(topLevel(decl.name, SymbolKind.EXPOSE, decl.span, decl.modifiers.visibility))
+        }
+    }
+
+    private fun declareTopLevelPattern(pattern: Pattern, index: Int, visibility: Visibility) {
+        when (pattern) {
+            is VariablePattern    -> {
+                topLevelOrder[pattern.name] = index
+                defineValue(topLevel(pattern.name, SymbolKind.VALUE, pattern.span, visibility))
+            }
+            is ConstructorPattern -> pattern.arguments.forEach { declareTopLevelPattern(it, index, visibility) }
+            is TuplePattern       -> pattern.elements.forEach { declareTopLevelPattern(it, index, visibility) }
+            is OrPattern          -> declareTopLevelPattern(pattern.alternatives.first(), index, visibility)
+            else                  -> Unit
+        }
+    }
+
+    private fun topLevel(name: String,
+                         kind: SymbolKind,
+                         span: Span,
+                         visibility: Visibility = Visibility.PUBLIC,
+                         owner: String? = null): Symbol {
+        if (visibility == Visibility.PROTECTED) {
+            diagnostics.error("Top-level declarations cannot be protected", span)
+        }
+        return Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = true)
+    }
+
+    private fun member(name: String,
+                       kind: SymbolKind,
+                       span: Span,
+                       visibility: Visibility,
+                       owner: String): Symbol =
+        Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = false)
+
+    private fun defineValue(symbol: Symbol) {
+        val existing = values.lookupLocal(symbol.name)
+        if (existing != null) {
+            if (isCompanion(existing.kind, symbol.kind))
+                return
+            diagnostics.error("Duplicate declaration of '${symbol.name}'", symbol.span)
+            return
+        }
+        values.define(symbol)
+    }
+
+    private fun isCompanion(first: SymbolKind, second: SymbolKind): Boolean =
+        (first == SymbolKind.CONSTRUCTOR && second == SymbolKind.OBJECT) ||
+            (first == SymbolKind.OBJECT && second == SymbolKind.CONSTRUCTOR)
+
+    private fun defineType(symbol: Symbol) {
+        if (!types.define(symbol)) {
+            diagnostics.error("Duplicate declaration of '${symbol.name}'", symbol.span)
+        }
+    }
+
+    private fun collectSupertypes(declarations: List<Decl>) {
+        val spans = linkedMapOf<String, Span>()
+        declarations.forEach { decl ->
+            when (decl) {
+                is ClassDecl  -> {
+                    supertypes[decl.name] = decl.parents.map { it.name.text }.toSet()
+                    spans[decl.name] = decl.span
+                }
+                is ObjectDecl -> {
+                    supertypes[decl.name] = decl.parents.map { it.name.text }.toSet()
+                    spans[decl.name] = decl.span
+                }
+                is EnumDecl   -> {
+                    supertypes[decl.name] = decl.parents.map { it.name.text }.toSet()
+                    spans[decl.name] = decl.span
+                }
+                else          -> Unit
+            }
+        }
+        detectInheritanceCycles(spans)
+        supertypes.keys.forEach { supertypes[it] = supertypesOf(it, hashSetOf()) }
+    }
+
+    private fun detectInheritanceCycles(spans: Map<String, Span>) {
+        val done = hashSetOf<String>()
+        val stack = linkedSetOf<String>()
+
+        fun visit(name: String) {
+            if (name in done)
+                return
+            if (!stack.add(name)) {
+                diagnostics.error("Cyclic inheritance involving '$name'", spans[name] ?: Span.NONE)
+                return
+            }
+            supertypes[name].orEmpty().forEach { parent ->
+                if (supertypes.containsKey(parent)) {
+                    visit(parent)
+                }
+            }
+            stack.remove(name)
+            done.add(name)
+        }
+
+        spans.keys.forEach { visit(it) }
+    }
+
+    private fun supertypesOf(name: String, visiting: MutableSet<String> = hashSetOf()): Set<String> {
+        if (!visiting.add(name))
+            return emptySet()
+        val direct = supertypes[name] ?: emptySet()
+        val result = linkedSetOf<String>()
+        direct.forEach { parent ->
+            result.add(parent)
+            result.addAll(supertypesOf(parent, visiting))
+        }
+        return result
+    }
+
+    private fun buildMemberScopes(declarations: List<Decl>) {
+        declarations.forEach { decl ->
+            when (decl) {
+                is ClassDecl  -> buildClassMembers(decl)
+                is ObjectDecl -> buildObjectMembers(decl)
+                is TraitDecl  -> buildTraitMembers(decl)
+                is EnumDecl   -> buildEnumMembers(decl)
+                else          -> Unit
+            }
+        }
+    }
+
+    private fun buildClassMembers(decl: ClassDecl) {
+        val scope = Scope(values)
+        val members = linkedMapOf<String, Symbol>()
+        decl.params.filter { it.isField }.forEach { param ->
+            addMember(scope, members, member(param.name, SymbolKind.FIELD, param.span, param.visibility, decl.name))
+        }
+        decl.members.forEach { addMemberDeclaration(scope, members, it, decl.name) }
+        memberScopes["class:${decl.name}"] = scope
+        declaredMembers["class:${decl.name}"] = members
+    }
+
+    private fun buildObjectMembers(decl: ObjectDecl) {
+        val scope = Scope(values)
+        val members = linkedMapOf<String, Symbol>()
+        decl.members.forEach { addMemberDeclaration(scope, members, it, decl.name) }
+        memberScopes["object:${decl.name}"] = scope
+        declaredMembers["object:${decl.name}"] = members
+    }
+
+    private fun buildTraitMembers(decl: TraitDecl) {
+        val scope = Scope(values)
+        val members = linkedMapOf<String, Symbol>()
+        decl.members.forEach { addMemberDeclaration(scope, members, it, decl.name) }
+        memberScopes["trait:${decl.name}"] = scope
+        declaredMembers["trait:${decl.name}"] = members
+    }
+
+    private fun buildEnumMembers(decl: EnumDecl) {
+        val scope = Scope(values)
+        val members = linkedMapOf<String, Symbol>()
+        decl.members.forEach { addMemberDeclaration(scope, members, it, decl.name) }
+        memberScopes["enum:${decl.name}"] = scope
+        declaredMembers["enum:${decl.name}"] = members
+    }
+
+    private fun addMemberDeclaration(scope: Scope,
+                                     members: MutableMap<String, Symbol>,
+                                     decl: Decl,
+                                     owner: String) {
+        when (decl) {
+            is FunctionDecl -> addMember(
+                scope, members,
+                member(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility, owner),
+            )
+            is LetDecl      -> {
+                if (decl.pattern == null) {
+                    addMember(
+                        scope, members,
+                        member(decl.name, SymbolKind.VALUE, decl.span, decl.modifiers.visibility, owner),
+                    )
+                }
+            }
+            else            -> Unit
+        }
+    }
+
+    private fun addMember(scope: Scope, members: MutableMap<String, Symbol>, symbol: Symbol) {
+        if (!scope.define(symbol)) {
+            diagnostics.error("Duplicate declaration of '${symbol.name}'", symbol.span)
+        } else {
+            members[symbol.name] = symbol
+        }
+    }
+
+    private fun resolveDeclaration(decl: Decl) {
+        when (decl) {
+            is FunctionDecl -> resolveFunction(decl, values, emptySet())
+            is LetDecl      -> resolveLet(decl, values, emptySet())
+            is EffectDecl   -> resolveEffect(decl)
+            is TraitDecl    -> resolveTrait(decl)
+            is ClassDecl    -> resolveClass(decl)
+            is ObjectDecl   -> resolveObject(decl)
+            is EnumDecl     -> resolveEnum(decl)
+            is ExposeDecl   -> resolveExpose(decl)
+        }
+    }
+
+    private fun resolveLet(decl: LetDecl, scope: Scope, typeParams: Set<String>) {
+        decl.type?.let { resolveType(it, typeParams) }
+        val previousIndex = topLevelIndex
+        if (decl.isTopLevel) {
+            topLevelIndex = topLevelOrderOf(decl)
+        }
+        decl.initializer?.let { resolveExpr(it, scope) }
+        decl.byHandler?.let { resolveExpr(it.initial, scope) }
+        topLevelIndex = previousIndex
+        decl.pattern?.let { checkConstructors(it, scope) }
+    }
+
+    private fun topLevelOrderOf(decl: LetDecl): Int {
+        decl.pattern?.let { return topLevelOrderOf(it) }
+        return topLevelOrder[decl.name] ?: -1
+    }
+
+    private fun topLevelOrderOf(pattern: Pattern): Int {
+        return when (pattern) {
+            is VariablePattern    -> topLevelOrder[pattern.name] ?: -1
+            is ConstructorPattern -> pattern.arguments.map { topLevelOrderOf(it) }.minOrNull() ?: -1
+            is TuplePattern       -> pattern.elements.map { topLevelOrderOf(it) }.minOrNull() ?: -1
+            is OrPattern          -> topLevelOrderOf(pattern.alternatives.first())
+            else                  -> -1
+        }
+    }
+
+    private fun resolveFunction(decl: FunctionDecl, enclosing: Scope, extraTypes: Set<String>) {
+        val typeParams = extraTypes + decl.typeParams.map { it.name }
+        decl.params.forEach { resolveType(it.type, typeParams) }
+        decl.returnType?.let { resolveType(it, typeParams) }
+        decl.effect?.let { resolveEffectAnnotation(it) }
+
+        val scope = Scope(enclosing)
+        decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
+        decl.body?.let { resolveExpr(it, scope) }
+    }
+
+    private fun resolveEffect(decl: EffectDecl) {
+        val typeParams = decl.typeParams.map { it.name }.toSet()
+        decl.operations.forEach { operation ->
+            operation.params.forEach { resolveType(it.type, typeParams) }
+            resolveType(operation.returnType, typeParams)
+        }
+    }
+
+    private fun resolveTrait(decl: TraitDecl) {
+        val previous = access
+        access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
+        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val scope = memberScopes["trait:${decl.name}"] ?: Scope(values)
+        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        access = previous
+    }
+
+    private fun resolveClass(decl: ClassDecl) {
+        val previous = access
+        access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
+        val typeParams = decl.typeParams.map { it.name }.toSet()
+
+        decl.params.forEach { resolveType(it.type, typeParams) }
+        val constructorScope = Scope(values)
+        decl.params.forEach { constructorScope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
+        decl.parents.forEach { resolveParent(it, typeParams, constructorScope) }
+
+        val scope = memberScopes["class:${decl.name}"] ?: Scope(values)
+        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        access = previous
+    }
+
+    private fun resolveObject(decl: ObjectDecl) {
+        val previous = access
+        access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
+        decl.parents.forEach { resolveParent(it, emptySet(), values) }
+        val scope = memberScopes["object:${decl.name}"] ?: Scope(values)
+        decl.members.forEach { resolveMember(it, scope, emptySet()) }
+        access = previous
+    }
+
+    private fun resolveEnum(decl: EnumDecl) {
+        val previous = access
+        access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
+        val typeParams = decl.typeParams.map { it.name }.toSet()
+        decl.cases.forEach { case ->
+            case.fields.forEach { resolveType(it.type, typeParams) }
+        }
+        decl.parents.forEach { resolveParent(it, typeParams, values) }
+        val scope = memberScopes["enum:${decl.name}"] ?: Scope(values)
+        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        access = previous
+    }
+
+    private fun resolveExpose(decl: ExposeDecl) {
+        val previous = access
+        access = AccessContext(namespace, moduleId, file, decl.name)
+        val typeParams = decl.typeParams.map { it.name }.toSet()
+
+        decl.params.forEach { resolveType(it.type, typeParams) }
+        resolveType(decl.type, typeParams)
+
+        val scope = Scope(values)
+        decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
+        decl.members.forEach { member ->
+            if (member is FunctionDecl) {
+                scope.define(member(member.name, SymbolKind.FUNCTION, member.span, member.modifiers.visibility, decl.name))
+            } else if (member is LetDecl && member.pattern == null) {
+                scope.define(member(member.name, SymbolKind.VALUE, member.span, member.modifiers.visibility, decl.name))
+            }
+        }
+        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        access = previous
+    }
+
+    private fun resolveParent(parent: ParentRef, typeParams: Set<String>, scope: Scope) {
+        checkNamedType(parent.name, parent.span, typeParams)
+        parent.typeArguments.forEach { resolveType(it, typeParams) }
+        parent.arguments.forEach { resolveExpr(it.value, scope) }
+    }
+
+    private fun resolveMember(decl: Decl, scope: Scope, typeParams: Set<String>) {
+        when (decl) {
+            is FunctionDecl -> resolveFunction(decl, scope, typeParams)
+            is LetDecl      -> resolveLet(decl, scope, typeParams)
+            else            -> Unit
+        }
+    }
+
+    private fun resolveExpr(expression: Expr, scope: Scope) {
+        when (expression) {
+            is IntLiteralExpr, is FloatLiteralExpr, is BoolLiteralExpr,
+            is CharLiteralExpr, is UnitLiteralExpr -> Unit
+            is VariableExpr     -> checkValue(expression.name, expression.span, scope)
+            is StringLiteralExpr -> expression.parts.forEach { part ->
+                if (part is StringInterpolationPart) {
+                    resolveExpr(part.expression, scope)
+                }
+            }
+            is FieldAccessExpr  -> resolveFieldAccess(expression, scope)
+            is CallExpr         -> {
+                resolveExpr(expression.callee, scope)
+                expression.arguments.forEach { resolveExpr(it.value, scope) }
+            }
+            is UnaryExpr        -> resolveExpr(expression.operand, scope)
+            is BinaryExpr       -> {
+                resolveExpr(expression.left, scope)
+                resolveExpr(expression.right, scope)
+            }
+            is AssignExpr       -> {
+                resolveExpr(expression.target, scope)
+                resolveExpr(expression.value, scope)
+            }
+            is BlockExpr        -> resolveBlock(expression, scope)
+            is IfExpr           -> {
+                resolveExpr(expression.condition, scope)
+                resolveExpr(expression.thenBranch, scope)
+                expression.elseBranch?.let { resolveExpr(it, scope) }
+            }
+            is LambdaExpr       -> {
+                val inner = Scope(scope)
+                expression.params.forEach { inner.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
+                resolveExpr(expression.body, inner)
+            }
+            is HandleExpr       -> {
+                resolveExpr(expression.action, scope)
+                expression.clauses.forEach { clause ->
+                    val inner = Scope(scope)
+                    clause.params.forEach { inner.define(Symbol(it, SymbolKind.PARAMETER, clause.span)) }
+                    inner.define(Symbol(RESUME, SymbolKind.LOCAL, clause.span))
+                    resolveExpr(clause.body, inner)
+                }
+            }
+            is MatchExpr        -> {
+                resolveExpr(expression.scrutinee, scope)
+                expression.branches.forEach { branch ->
+                    val inner = Scope(scope)
+                    branch.pattern?.let { declarePattern(it, inner) }
+                    branch.pattern?.let { checkConstructors(it, inner) }
+                    branch.guard?.let { resolveExpr(it, inner) }
+                    resolveExpr(branch.body, inner)
+                }
+            }
+            is TupleExpr        -> expression.elements.forEach { resolveExpr(it, scope) }
+            is TupleIndexExpr   -> resolveExpr(expression.receiver, scope)
+            is SuperExpr        -> expression.traitName?.let { checkType(it, expression.span) }
+        }
+    }
+
+    private fun resolveFieldAccess(expression: FieldAccessExpr, scope: Scope) {
+        val receiver = expression.receiver
+        if (receiver is SuperExpr) {
+            receiver.traitName?.let { checkType(it, receiver.span) }
+            val member = findSuperMember(receiver.traitName, expression.name)
+            if (member == null) {
+                diagnostics.error("Unknown member '${expression.name}' in supertype", expression.span)
+            } else {
+                checkAccess(member, expression.span)
+            }
+            return
+        }
+        if (receiver is VariableExpr) {
+            val symbol = checkValue(receiver.name, receiver.span, scope)
+            if (symbol != null && symbol.kind in VALUE_KINDS) {
+                findStaticMember(symbol.name, expression.name)?.let { checkAccess(it, expression.span) }
+            }
+            return
+        }
+        resolveExpr(receiver, scope)
+    }
+
+    private fun findStaticMember(owner: String, name: String): Symbol? =
+        declaredMembers["object:$owner"]?.get(name)
+            ?: declaredMembers["class:$owner"]?.get(name)
+            ?: declaredMembers["enum:$owner"]?.get(name)
+            ?: declaredMembers["expose:$owner"]?.get(name)
+
+    private fun findSuperMember(traitName: String?, name: String): Symbol? {
+        val owner = access.owner ?: return null
+        val parents = if (traitName != null) {
+            setOf(traitName)
+        } else {
+            supertypes[owner].orEmpty().filter { parent ->
+                declaredMembers.containsKey("class:$parent") || declaredMembers.containsKey("trait:$parent")
+            }.toSet()
+        }
+        parents.forEach { parent ->
+            declaredMembers["class:$parent"]?.get(name)?.let { return it }
+            declaredMembers["trait:$parent"]?.get(name)?.let { return it }
+        }
+        return null
+    }
+
+    private fun checkConstructors(pattern: Pattern, scope: Scope) {
+        when (pattern) {
+            is ConstructorPattern -> {
+                checkValue(pattern.name, pattern.span, scope)
+                pattern.arguments.forEach { checkConstructors(it, scope) }
+            }
+            is TuplePattern       -> pattern.elements.forEach { checkConstructors(it, scope) }
+            is OrPattern          -> pattern.alternatives.forEach { checkConstructors(it, scope) }
+            is LiteralPattern     -> resolveExpr(pattern.expression, scope)
+            else                  -> Unit
+        }
+    }
+
+    private fun resolveBlock(block: BlockExpr, outer: Scope) {
+        val scope = Scope(outer)
+        block.statements.forEach { statement ->
+            when (statement) {
+                is ExprStatement -> resolveExpr(statement.expression, scope)
+                is DeclStatement -> {
+                    val decl = statement.declaration
+                    checkLocalVisibility(decl)
+                    when (decl) {
+                        is LetDecl      -> {
+                            decl.type?.let { resolveType(it, emptySet()) }
+                            decl.initializer?.let { resolveExpr(it, scope) }
+                            decl.byHandler?.let { resolveExpr(it.initial, scope) }
+                            if (decl.pattern != null) {
+                                declarePattern(decl.pattern, scope)
+                                checkConstructors(decl.pattern, scope)
+                            } else {
+                                scope.define(Symbol(decl.name, SymbolKind.LOCAL, decl.span))
+                            }
+                        }
+                        is FunctionDecl -> {
+                            scope.define(Symbol(decl.name, SymbolKind.FUNCTION, decl.span))
+                            resolveFunction(decl, scope, emptySet())
+                        }
+                        is ObjectDecl   -> {
+                            scope.define(Symbol(decl.name, SymbolKind.OBJECT, decl.span))
+                            resolveObject(decl)
+                        }
+                        is ExposeDecl   -> {
+                            scope.define(Symbol(decl.name, SymbolKind.EXPOSE, decl.span))
+                            resolveExpose(decl)
+                        }
+                        else            -> resolveDeclaration(decl)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkLocalVisibility(decl: Decl) {
+        val modifiers = when (decl) {
+            is FunctionDecl -> decl.modifiers
+            is LetDecl      -> decl.modifiers
+            else            -> return
+        }
+        if (modifiers.visibility != Visibility.PUBLIC) {
+            diagnostics.error("Local declarations cannot have a visibility modifier", modifiers.span)
+        }
+    }
+
+    private fun declarePattern(pattern: Pattern, scope: Scope) {
+        when (pattern) {
+            is WildcardPattern    -> Unit
+            is VariablePattern    -> scope.define(Symbol(pattern.name, SymbolKind.LOCAL, pattern.span))
+            is ConstructorPattern -> pattern.arguments.forEach { declarePattern(it, scope) }
+            is TuplePattern       -> pattern.elements.forEach { declarePattern(it, scope) }
+            is OrPattern          -> declarePattern(pattern.alternatives.first(), scope)
+            is LiteralPattern     -> Unit
+        }
+    }
+
+    private fun checkValue(name: String, span: Span, scope: Scope): Symbol? {
+        val local = scope.lookup(name)
+            ?: lookupInherited(name)
+        if (local != null) {
+            checkAccess(local, span)
+            checkForwardReference(local, span)
+            return local
+        }
+        val imported = imports.values(name)
+        if (imported.size > 1) {
+            diagnostics.error("Ambiguous import '$name'", span)
+            return imported.first()
+        }
+        if (imported.size == 1) {
+            val symbol = imported.first()
+            checkAccess(symbol, span)
+            return symbol
+        }
+        if (imports.acceptsUnknownValues)
+            return null
+        if (name in BUILTIN_VALUES)
+            return null
+        diagnostics.error("Unknown name '$name'", span)
+        return null
+    }
+
+    private fun lookupInherited(name: String): Symbol? {
+        val owner = access.owner ?: return null
+        val candidates = listOf(owner) + access.supertypes
+        candidates.forEach { parent ->
+            declaredMembers["class:$parent"]?.get(name)?.let { return it }
+            declaredMembers["trait:$parent"]?.get(name)?.let { return it }
+        }
+        return null
+    }
+
+    private fun checkForwardReference(symbol: Symbol, span: Span) {
+        if (topLevelIndex < 0 || !symbol.isTopLevel || symbol.kind != SymbolKind.VALUE)
+            return
+        val order = topLevelOrder[symbol.name] ?: return
+        if (order > topLevelIndex) {
+            diagnostics.error("Top-level value '${symbol.name}' cannot be referenced before its declaration", span)
+        }
+    }
+
+    private fun checkType(name: String, span: Span) {
+        if (name in BUILTIN_TYPES || name in PRELUDE_TYPES)
+            return
+        val local = types.lookup(name)
+        if (local != null) {
+            checkAccess(local, span)
+            return
+        }
+        val imported = imports.types(name)
+        if (imported.size > 1) {
+            diagnostics.error("Ambiguous import '$name'", span)
+            return
+        }
+        if (imported.size == 1) {
+            checkAccess(imported.first(), span)
+            return
+        }
+        if (imports.acceptsUnknownTypes)
+            return
+        diagnostics.error("Unknown type '$name'", span)
+    }
+
+    private fun checkNamedType(name: QualifiedName, span: Span, typeParams: Set<String>) {
+        if (name.parts.size == 1) {
+            val local = name.parts[0]
+            if (local !in typeParams) {
+                checkType(local, span)
+            }
+            return
+        }
+        val module = modules.find(name.parts.dropLast(1).joinToString("."))
+        if (module == null) {
+            diagnostics.error("Unknown type '${name.text}'", span)
+            return
+        }
+        val symbol = module.types.lookupLocal(name.parts.last())
+        if (symbol == null) {
+            diagnostics.error("Unknown type '${name.text}'", span)
+            return
+        }
+        checkAccess(symbol, span)
+    }
+
+    private fun resolveType(type: TypeAST, typeParams: Set<String>) {
+        when (type) {
+            is NamedTypeAST     -> {
+                checkNamedType(type.name, type.span, typeParams)
+                type.arguments.forEach { resolveType(it, typeParams) }
+            }
+            is FunctionTypeAST  -> {
+                type.params.forEach { resolveType(it, typeParams) }
+                resolveType(type.result, typeParams)
+                type.effect?.let { resolveEffectAnnotation(it) }
+            }
+            is TupleTypeAST     -> type.elements.forEach { resolveType(it, typeParams) }
+            is UnitTypeAST      -> Unit
+            is WildcardTypeAST  -> Unit
+            is TypeLambdaAST    -> {
+                val inner = typeParams + type.params.map { it.name }
+                resolveType(type.body, inner)
+            }
+            is ByNeedTypeAST    -> resolveType(type.type, typeParams)
+        }
+    }
+
+    private fun resolveEffectAnnotation(annotation: EffectAnnotation) {
+        annotation.labels.forEach { label ->
+            if (label in BUILTIN_EFFECTS)
+                return@forEach
+            val symbol = types.lookup(label) ?: imports.types(label).firstOrNull()
+            if (symbol == null) {
+                if (!imports.acceptsUnknownTypes) {
+                    diagnostics.error("Unknown effect '$label'", annotation.span)
+                }
+            } else if (symbol.kind != SymbolKind.EFFECT) {
+                diagnostics.error("'$label' is not an effect", annotation.span)
+            }
+        }
+    }
+
+    private fun checkAccess(symbol: Symbol, span: Span) {
+        when (symbol.visibility) {
+            Visibility.PUBLIC   -> Unit
+            Visibility.PRIVATE  -> {
+                if (symbol.isTopLevel) {
+                    if (symbol.file != access.file) {
+                        diagnostics.error("private name '${symbol.name}' is not accessible here", span)
+                    }
+                } else if (symbol.owner != null && symbol.owner != access.owner) {
+                    diagnostics.error("private member '${symbol.name}' is not accessible here", span)
+                }
+            }
+            Visibility.PROTECTED -> {
+                if (!symbol.isTopLevel && symbol.owner != null &&
+                    symbol.owner != access.owner && symbol.owner !in access.supertypes
+                ) {
+                    diagnostics.error("protected member '${symbol.name}' is not accessible here", span)
+                }
+            }
+            Visibility.PACKAGE  -> {
+                if (symbol.namespace != access.namespace) {
+                    val namespace = access.namespace.ifEmpty { "<default>" }
+                    diagnostics.error("package-visible name '${symbol.name}' is outside namespace $namespace", span)
+                }
+            }
+            Visibility.INTERNAL -> Unit
+        }
+    }
+}

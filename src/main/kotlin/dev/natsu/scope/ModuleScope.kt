@@ -1,0 +1,13 @@
+package dev.natsu.scope
+
+import dev.natsu.syntax.ModuleAST
+
+class ModuleScope(val namespace: String,
+                  val moduleId: String,
+                  val file: String,
+                  val module: ModuleAST,
+                  val values: Scope,
+                  val types: Scope,
+                  val enumCases: Map<String, List<Symbol>>,
+                  val effectOperations: Map<String, List<Symbol>>,
+                  val imports: ImportScope)
