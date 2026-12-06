@@ -1,0 +1,1191 @@
+package dev.natsu.syntax
+
+import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.source.SourceFile
+
+class Parser(private val source: SourceFile,
+             private val tokens: List<Token>,
+             private val diagnostics: DiagnosticPool) {
+    private var index: Int = 0
+
+    private companion object {
+        val MODIFIER_KEYWORDS = setOf("private", "protected", "public", "abstract", "open", "override")
+        val DECLARATION_KEYWORDS = setOf("let", "def", "object", "expose", "class", "trait", "effect", "enum")
+    }
+
+    fun parseModule(): ModuleAST {
+        skipSeparators()
+        val start = current().span.start
+        var namespace: NamespaceDecl? = null
+        val usings = arrayListOf<UsingDecl>()
+        val declarations = arrayListOf<Decl>()
+
+        while (!at(TokenKind.EOF)) {
+            val before = index
+            try {
+                when {
+                    atKeyword("namespace") -> {
+                        val parsed = parseNamespace()
+                        if (namespace != null) {
+                            diagnostics.error("Only one namespace declaration is allowed per file", parsed.span)
+                        } else {
+                            namespace = parsed
+                        }
+                    }
+                    atKeyword("using")     -> usings.add(parseUsing())
+                    else                   -> declarations.add(parseDeclaration(topLevel = true))
+                }
+                requireBoundary()
+            } catch (_: ParseException) {
+                if (index == before) {
+                    advance()
+                }
+                synchronizeTopLevel()
+            }
+            skipSeparators()
+        }
+
+        val end = if (index > 0) tokens[index - 1].span.end else start
+        return ModuleAST(namespace, usings, declarations, Span(start, end))
+    }
+
+    private fun parseNamespace(): NamespaceDecl {
+        val start = expectKeyword("namespace").span.start
+        val name = parseQualifiedName()
+        return NamespaceDecl(name, Span(start, name.span.end))
+    }
+
+    private fun parseUsing(): UsingDecl {
+        val start = expectKeyword("using").span.start
+        val parts = arrayListOf<String>()
+        var wildcard = false
+        val names = arrayListOf<String>()
+
+        parts.add(expectIdentifier("import path").text)
+        while (match(TokenKind.DOT)) {
+            when {
+                match(TokenKind.STAR)   -> {
+                    wildcard = true
+                    break
+                }
+                match(TokenKind.LBRACE) -> {
+                    parseNameList(names)
+                    break
+                }
+                else                    -> parts.add(expectIdentifier("import path segment").text)
+            }
+        }
+
+        if (parts.isEmpty()) {
+            fail(current(), "Expected an import path after using")
+        }
+        val end = lastConsumedEnd()
+        return UsingDecl(QualifiedName(parts, Span(start, end)), wildcard, names, Span(start, end))
+    }
+
+    private fun parseNameList(target: MutableList<String>) {
+        skipNewlines()
+        if (at(TokenKind.RBRACE)) {
+            fail(current(), "Import name list cannot be empty")
+        }
+        while (true) {
+            target.add(expectIdentifier("import name").text)
+            if (match(TokenKind.COMMA)) {
+                skipNewlines()
+                if (at(TokenKind.RBRACE))
+                    break
+            } else {
+                break
+            }
+        }
+        expect(TokenKind.RBRACE, "Expected '}' to close the import name list")
+    }
+
+    private fun parseDeclaration(topLevel: Boolean): Decl {
+        val modifiers = parseModifiers()
+        return parseDeclarationAfterModifiers(modifiers, topLevel)
+    }
+
+    private fun parseDeclarationAfterModifiers(modifiers: Modifiers, topLevel: Boolean): Decl = when {
+        atKeyword("def")    -> parseFunction(modifiers)
+        atKeyword("let")    -> parseLet(modifiers, topLevel)
+        atKeyword("effect") -> {
+            if (!topLevel) {
+                unsupported(current(), "local effect declaration")
+            }
+            parseEffect(modifiers)
+        }
+        atKeyword("trait")  -> {
+            if (!topLevel) {
+                unsupported(current(), "local trait declaration")
+            }
+            parseTrait(modifiers)
+        }
+        atKeyword("class")  -> {
+            if (!topLevel) {
+                unsupported(current(), "local class declaration")
+            }
+            parseClass(modifiers)
+        }
+        atKeyword("object") -> parseObject(modifiers)
+        atKeyword("expose") -> parseExpose(modifiers)
+        atKeyword("enum")   -> unsupported(current(), "enum/ADT declaration")
+        atKeyword("match")  -> unsupported(current(), "match expression")
+        atKeyword("var")    -> unsupported(current(), "var binding")
+        else                -> fail(current(), "Expected a declaration, found ${current().describe()}")
+    }
+
+    private fun parseModifiers(): Modifiers {
+        val start = current().span.start
+        var visibility = Visibility.PUBLIC
+        var isAbstract = false
+        var isOpen = false
+        var isOverride = false
+        var sawAny = false
+
+        while (at(TokenKind.KEYWORD)) {
+            when (current().text) {
+                "private"   -> {
+                    visibility = Visibility.PRIVATE
+                    sawAny = true
+                    advance()
+                }
+                "protected" -> {
+                    visibility = Visibility.PROTECTED
+                    sawAny = true
+                    advance()
+                }
+                "public"    -> {
+                    visibility = Visibility.PUBLIC
+                    sawAny = true
+                    advance()
+                }
+                "abstract"  -> {
+                    isAbstract = true
+                    sawAny = true
+                    advance()
+                }
+                "open"      -> {
+                    isOpen = true
+                    sawAny = true
+                    advance()
+                }
+                "override"  -> {
+                    isOverride = true
+                    sawAny = true
+                    advance()
+                }
+                else        -> break
+            }
+        }
+
+        val end = if (sawAny) lastConsumedEnd() else start
+        return Modifiers(visibility, isAbstract, isOpen, isOverride, Span(start, end))
+    }
+
+    private fun parseFunction(modifiers: Modifiers): FunctionDecl {
+        val start = expectKeyword("def").span.start
+        val name = expectIdentifier("function name").text
+        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        val params = parseParameterList(isConstructor = false)
+
+        var returnType: TypeAST? = null
+        if (match(TokenKind.COLON)) {
+            returnType = parseType()
+        }
+        val effect = if (at(TokenKind.AT)) parseEffect() else null
+
+        var body: Expr? = null
+        when {
+            match(TokenKind.EQUAL) -> {
+                skipNewlines()
+                body = parseExpression()
+            }
+            at(TokenKind.LBRACE)   -> body = parseBlock()
+        }
+
+        return FunctionDecl(modifiers, name, typeParams, params, returnType, effect, body, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseParameterList(isConstructor: Boolean): List<Parameter> {
+        expect(TokenKind.LPAREN, "parameter list '('")
+        skipNewlines()
+        val params = arrayListOf<Parameter>()
+        if (!at(TokenKind.RPAREN)) {
+            while (true) {
+                params.add(parseParameter(isConstructor))
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RPAREN))
+                        break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RPAREN, "parameter list ')'")
+        return params
+    }
+
+    private fun parseParameter(isConstructor: Boolean): Parameter {
+        val start = current().span.start
+        var visibility = Visibility.PUBLIC
+        var isField = false
+
+        if (isConstructor) {
+            when {
+                atKeyword("private")   -> {
+                    visibility = Visibility.PRIVATE
+                    advance()
+                }
+                atKeyword("protected") -> {
+                    visibility = Visibility.PROTECTED
+                    advance()
+                }
+                atKeyword("public")    -> advance()
+            }
+            if (atKeyword("let")) {
+                isField = true
+                advance()
+            }
+        }
+
+        val name = expectIdentifier("parameter name").text
+        expect(TokenKind.COLON, "':' before parameter type")
+        val type = parseType()
+        return Parameter(name, type, isField, visibility, Span(start, type.span.end))
+    }
+
+    private fun parseTypeParams(): List<TypeParam> {
+        expect(TokenKind.LBRACKET, "type parameter list '['")
+        skipNewlines()
+        val params = arrayListOf<TypeParam>()
+        if (!at(TokenKind.RBRACKET)) {
+            while (true) {
+                params.add(parseTypeParam())
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RBRACKET))
+                        break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RBRACKET, "type parameter list ']'")
+        return params
+    }
+
+    private fun parseTypeParam(): TypeParam {
+        val start = current().span.start
+        val variance = when {
+            match(TokenKind.PLUS)  -> Variance.COVARIANT
+            match(TokenKind.MINUS) -> Variance.CONTRAVARIANT
+            else                   -> Variance.INVARIANT
+        }
+        val name = expectIdentifier("type parameter name").text
+        val kindParams = ArrayList<KindParam>()
+        if (match(TokenKind.LBRACKET)) {
+            skipNewlines()
+            if (at(TokenKind.RBRACKET)) {
+                fail(current(), "Type constructor parameter list cannot be empty")
+            }
+            while (true) {
+                val kindStart = current().span.start
+                val kindVariance = when {
+                    match(TokenKind.PLUS)  -> Variance.COVARIANT
+                    match(TokenKind.MINUS) -> Variance.CONTRAVARIANT
+                    else                   -> Variance.INVARIANT
+                }
+                val underscore = expectIdentifier("'_' in type constructor parameter")
+                if (underscore.text != "_") {
+                    diagnostics.error("Type constructor parameters must be written as '_'", underscore.span)
+                }
+                kindParams.add(KindParam(kindVariance, Span(kindStart, underscore.span.end)))
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RBRACKET))
+                        break
+                } else {
+                    break
+                }
+            }
+            expect(TokenKind.RBRACKET, "type constructor parameter list ']'")
+        }
+        return TypeParam(name, variance, kindParams, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseLet(modifiers: Modifiers, topLevel: Boolean): LetDecl {
+        val start = expectKeyword("let").span.start
+        val name = expectIdentifier("binding name").text
+        val type = if (match(TokenKind.COLON)) parseType() else null
+
+        var initializer: Expr? = null
+        var byHandler: StateHandler? = null
+        when {
+            match(TokenKind.EQUAL) -> {
+                skipNewlines()
+                initializer = parseExpression()
+            }
+            atKeyword("by")        -> {
+                advance()
+                byHandler = parseStateHandler()
+            }
+            else                   -> fail(current(), "A let binding requires '=' initializer or 'by state(...)'")
+        }
+
+        if (topLevel && byHandler != null) {
+            diagnostics.error("by state(...) is only allowed for local bindings (D22)", byHandler.span)
+        }
+
+        return LetDecl(modifiers, name, type, initializer, byHandler, topLevel, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseStateHandler(): StateHandler {
+        val start = current().span.start
+        val name = expectIdentifier("handler name").text
+        if (name != "state") {
+            diagnostics.error("by currently supports only state(...) (D22)", Span(start, lastConsumedEnd()))
+        }
+        expect(TokenKind.LPAREN, "state(...) '('")
+        skipNewlines()
+        val initial: Expr = if (at(TokenKind.IDENTIFIER) && peek(1).kind == TokenKind.EQUAL) {
+            val argumentName = advance().text
+            advance()
+            skipNewlines()
+            val value = parseExpression()
+            if (argumentName != "initial") {
+                diagnostics.error("state supports only the named argument initial", Span(start, value.span.end))
+            }
+            value
+        } else {
+            parseExpression()
+        }
+        if (match(TokenKind.COMMA)) {
+            diagnostics.error("state(...) accepts only one initial value argument", Span(start, lastConsumedEnd()))
+            while (!at(TokenKind.RPAREN) && !at(TokenKind.EOF)) {
+                advance()
+            }
+        }
+        expect(TokenKind.RPAREN, "state(...) ')'")
+        return StateHandler(initial, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseEffect(modifiers: Modifiers): EffectDecl {
+        val start = expectKeyword("effect").span.start
+        val name = expectIdentifier("effect name").text
+        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        skipNewlines()
+        val operations = arrayListOf<OperationDecl>()
+
+        expect(TokenKind.LBRACE, "effect body '{'")
+        skipSeparators()
+        while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
+            val before = index
+            try {
+                operations.add(parseOperation())
+                requireBoundary()
+            } catch (_: ParseException) {
+                if (index == before)
+                    advance()
+                synchronizeBlock()
+            }
+            skipSeparators()
+        }
+        expect(TokenKind.RBRACE, "effect body '}'")
+
+        if (modifiers.visibility != Visibility.PUBLIC || modifiers.isAbstract
+            || modifiers.isOpen || modifiers.isOverride) {
+            diagnostics.error("effect declarations do not support these modifiers", modifiers.span)
+        }
+        return EffectDecl(name, typeParams, operations, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseOperation(): OperationDecl {
+        val start = expectKeyword("def").span.start
+        val name = expectIdentifier("operation name").text
+        val params = parseParameterList(isConstructor = false)
+        expect(TokenKind.COLON, "':' before operation return type")
+        val returnType = parseType()
+        if (at(TokenKind.EQUAL) || at(TokenKind.LBRACE)) {
+            diagnostics.error("Effect operations declare a signature only and cannot have a body", Span(start, lastConsumedEnd()))
+        }
+        return OperationDecl(name, params, returnType, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseTrait(modifiers: Modifiers): TraitDecl {
+        val start = expectKeyword("trait").span.start
+        val name = expectIdentifier("trait name").text
+        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        val members = parseMembers(allowObject = false)
+        return TraitDecl(modifiers, name, typeParams, members, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseClass(modifiers: Modifiers): ClassDecl {
+        val start = expectKeyword("class").span.start
+        val name = expectIdentifier("class name").text
+        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+
+        var constructorVisibility = Visibility.PUBLIC
+        if (atKeyword("private") || atKeyword("protected") || atKeyword("public")) {
+            constructorVisibility = when (current().text) {
+                "private"   -> Visibility.PRIVATE
+                "protected" -> Visibility.PROTECTED
+                else        -> Visibility.PUBLIC
+            }
+            advance()
+        }
+
+        val hasConstructorParameterList = at(TokenKind.LPAREN)
+        val params = if (hasConstructorParameterList) {
+            parseParameterList(isConstructor = true)
+        } else {
+            emptyList()
+        }
+
+        val parents = if (match(TokenKind.COLON_COLON)) {
+            parseParents()
+        } else {
+            emptyList()
+        }
+
+        val members = parseMembers(allowObject = false)
+        return ClassDecl(modifiers, name, typeParams, constructorVisibility, hasConstructorParameterList, params,
+                         parents, members, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseObject(modifiers: Modifiers): ObjectDecl {
+        val start = expectKeyword("object").span.start
+        val name = expectIdentifier("object name").text
+
+        if (at(TokenKind.LBRACKET)) {
+            diagnostics.error("object cannot have type parameters", current().span)
+        }
+        if (at(TokenKind.LPAREN)) {
+            diagnostics.error("object cannot have constructor parameters", current().span)
+        }
+
+        val parents = if (match(TokenKind.COLON_COLON)) {
+            parseParents()
+        } else {
+            emptyList()
+        }
+
+        val members = parseMembers(allowObject = false)
+        return ObjectDecl(modifiers, name, parents, members, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseExpose(modifiers: Modifiers): ExposeDecl {
+        val start = expectKeyword("expose").span.start
+        val name = expectIdentifier("expose name").text
+        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        val hasParameterList = at(TokenKind.LPAREN)
+        val params = if (hasParameterList) {
+            parseParameterList(isConstructor = false)
+        } else {
+            emptyList()
+        }
+        expect(TokenKind.COLON, "':' before expose type")
+        val type = parseType()
+        val members = parseMembers(allowObject = false, required = true)
+        return ExposeDecl(modifiers, name, typeParams, hasParameterList, params, type, members,
+                          Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseParents(): List<ParentRef> {
+        skipNewlines()
+        val parents = arrayListOf<ParentRef>()
+        while (true) {
+            parents.add(parseParentRef())
+            if (match(TokenKind.COMMA)) {
+                skipNewlines()
+                if (at(TokenKind.LBRACE) || at(TokenKind.NEWLINE)) {
+                    fail(current(), "Parent list cannot end with a comma")
+                }
+            } else {
+                break
+            }
+        }
+        return parents
+    }
+
+    private fun parseParentRef(): ParentRef {
+        val start = current().span.start
+        val name = parseQualifiedName()
+        val typeArguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
+        val arguments = if (at(TokenKind.LPAREN)) parseArguments() else emptyList()
+        return ParentRef(name, typeArguments, arguments, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseMembers(allowObject: Boolean, required: Boolean = false): List<Decl> {
+        if (!at(TokenKind.LBRACE)) {
+            if (required) {
+                skipNewlines()
+                if (!at(TokenKind.LBRACE)) {
+                    fail(current(), "Expected a member block starting with '{'")
+                }
+            } else {
+                val saved = index
+                skipNewlines()
+                if (!at(TokenKind.LBRACE)) {
+                    index = saved
+                    return emptyList()
+                }
+            }
+        }
+
+        expect(TokenKind.LBRACE, "member block '{'")
+        skipSeparators()
+        val members = arrayListOf<Decl>()
+        while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
+            val before = index
+            try {
+                val modifiers = parseModifiers()
+                when {
+                    atKeyword("def") -> members.add(parseFunction(modifiers))
+                    atKeyword("let") -> members.add(parseLet(modifiers, topLevel = false))
+                    atKeyword("object") && allowObject -> members.add(parseObject(modifiers))
+                    else -> fail(current(), "Member blocks currently support only def/let")
+                }
+                requireBoundary()
+            } catch (_: ParseException) {
+                if (index == before)
+                    advance()
+                synchronizeBlock()
+            }
+            skipSeparators()
+        }
+        expect(TokenKind.RBRACE, "member block '}'")
+        return members
+    }
+
+    private fun parseBlock(): BlockExpr {
+        val start = expect(TokenKind.LBRACE, "block '{'").span.start
+        skipSeparators()
+        val statements = arrayListOf<BlockStatement>()
+
+        while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
+            val before = index
+            try {
+                if (startsDeclaration()) {
+                    val declaration = parseDeclaration(topLevel = false)
+                    statements.add(DeclStatement(declaration, declaration.span))
+                } else {
+                    val expression = parseExpression()
+                    statements.add(ExprStatement(expression, expression.span))
+                }
+                requireBoundary()
+            } catch (_: ParseException) {
+                if (index == before) advance()
+                synchronizeBlock()
+            }
+            skipSeparators()
+        }
+        expect(TokenKind.RBRACE, "block '}'")
+        return BlockExpr(statements, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseExpression(): Expr = parseAssignment()
+
+    private fun parseAssignment(): Expr {
+        val left = parseBinary(1)
+        if (at(TokenKind.EQUAL)) {
+            advance()
+            if (left !is VariableExpr && left !is FieldAccessExpr) {
+                diagnostics.error("Assignment target must be a variable or field", left.span)
+            }
+            skipNewlines()
+            val value = parseAssignment()
+            return AssignExpr(left, value, Span(left.span.start, value.span.end))
+        }
+        return left
+    }
+
+    private fun parseBinary(minPrecedence: Int): Expr {
+        var left = parseUnary()
+        while (true) {
+            val operator = binaryOperator(current()) ?: break
+            if (operator.precedence < minPrecedence)
+                break
+            advance()
+            val right = parseBinary(operator.precedence + 1)
+            left = BinaryExpr(left, operator, right, Span(left.span.start, right.span.end))
+        }
+        return left
+    }
+
+    private fun parseUnary(): Expr {
+        val operator = when (current().kind) {
+            TokenKind.BANG  -> UnaryOperator.NOT
+            TokenKind.MINUS -> UnaryOperator.NEGATE
+            TokenKind.PLUS  -> UnaryOperator.POSITIVE
+            else            -> null
+        }
+        if (operator != null) {
+            val start = current().span.start
+            advance()
+            val operand = parseUnary()
+            return UnaryExpr(operator, operand, Span(start, operand.span.end))
+        }
+        return parsePostfix()
+    }
+
+    private fun parsePostfix(): Expr {
+        var expression = parsePrimary()
+        while (true) {
+            when {
+                match(TokenKind.DOT) -> {
+                    val name = expectIdentifier("member name").text
+                    expression = FieldAccessExpr(expression, name, Span(expression.span.start, lastConsumedEnd()))
+                }
+                at(TokenKind.LPAREN) -> {
+                    val arguments = parseArguments()
+                    expression = CallExpr(expression, arguments, Span(expression.span.start, lastConsumedEnd()))
+                }
+                else                 -> return expression
+            }
+        }
+    }
+
+    private fun parseArguments(): List<Argument> {
+        expect(TokenKind.LPAREN, "argument list '('")
+        skipNewlines()
+        val arguments = arrayListOf<Argument>()
+        if (!at(TokenKind.RPAREN)) {
+            while (true) {
+                val start = current().span.start
+                val name = if (at(TokenKind.IDENTIFIER) && peek(1).kind == TokenKind.EQUAL) {
+                    val argumentName = advance().text
+                    advance()
+                    argumentName
+                } else {
+                    null
+                }
+                skipNewlines()
+                val value = parseExpression()
+                arguments.add(Argument(name, value, Span(start, value.span.end)))
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RPAREN))
+                        break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RPAREN, "argument list ')'")
+        return arguments
+    }
+
+    private fun parsePrimary(): Expr {
+        val token = current()
+        return when (token.kind) {
+            TokenKind.INT_LITERAL   -> {
+                advance()
+                IntLiteralExpr(token.text, token.span)
+            }
+            TokenKind.FLOAT_LITERAL -> {
+                advance()
+                FloatLiteralExpr(token.text, token.span)
+            }
+            TokenKind.CHAR_LITERAL  -> {
+                advance()
+                CharLiteralExpr(token.text.firstOrNull() ?: '\uFFFD', token.span)
+            }
+            TokenKind.STRING_START  -> parseStringLiteral()
+            TokenKind.LPAREN        -> {
+                if (looksLikeLambda()) {
+                    parseLambda()
+                } else {
+                    parseParenthesized()
+                }
+            }
+            TokenKind.LBRACE        -> parseBlock()
+            TokenKind.KEYWORD       -> when (token.text) {
+                "true"   -> {
+                    advance()
+                    BoolLiteralExpr(true, token.span)
+                }
+                "false"  -> {
+                    advance()
+                    BoolLiteralExpr(false, token.span)
+                }
+                "if"     -> parseIf()
+                "handle" -> parseHandle()
+                "super"  -> parseSuper()
+                "match"  -> unsupported(token, "match expression")
+                "enum"   -> unsupported(token, "enum/ADT expression")
+                "var"    -> unsupported(token, "var binding")
+                else     -> fail(token, "Expected an expression, found ${token.describe()}")
+            }
+            TokenKind.IDENTIFIER    -> {
+                advance()
+                VariableExpr(token.text, token.span)
+            }
+            else                    -> fail(token, "Expected an expression, found ${token.describe()}")
+        }
+    }
+
+    private fun parseParenthesized(): Expr {
+        expect(TokenKind.LPAREN, "'('")
+        if (match(TokenKind.RPAREN)) {
+            return UnitLiteralExpr(Span(tokens[index - 2].span.start, tokens[index - 1].span.end))
+        }
+        val expression = parseExpression()
+        if (at(TokenKind.COMMA)) {
+            unsupported(current(), "tuple expression")
+        }
+        expect(TokenKind.RPAREN, "')'")
+        return expression
+    }
+
+    private fun parseLambda(): Expr {
+        val start = expect(TokenKind.LPAREN, "lambda parameter list '('").span.start
+        val params = arrayListOf<LambdaParameter>()
+        skipNewlines()
+        if (!at(TokenKind.RPAREN)) {
+            while (true) {
+                val paramStart = current().span.start
+                val name = expectIdentifier("lambda parameter name").text
+                val type = if (match(TokenKind.COLON)) parseType() else null
+                params.add(LambdaParameter(name, type, Span(paramStart, lastConsumedEnd())))
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RPAREN)) break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RPAREN, "lambda parameter list ')'")
+        expect(TokenKind.FAT_ARROW, "lambda '=>'")
+        skipNewlines()
+        val body = parseExpression()
+        return LambdaExpr(params, body, Span(start, body.span.end))
+    }
+
+    private fun parseIf(): Expr {
+        val start = expectKeyword("if").span.start
+        expect(TokenKind.LPAREN, "if condition '('")
+        val condition = parseExpression()
+        expect(TokenKind.RPAREN, "if condition ')'")
+
+        val thenBranch = parseExpression()
+        skipNewlines()
+        var elseBranch: Expr? = null
+        if (matchKeyword("else")) {
+            skipNewlines()
+            elseBranch = parseExpression()
+        } else {
+            diagnostics.error("An if expression must have an else branch", Span(start, lastConsumedEnd()))
+        }
+        return IfExpr(condition, thenBranch, elseBranch, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseHandle(): Expr {
+        val start = expectKeyword("handle").span.start
+        if (!at(TokenKind.LBRACE)) {
+            fail(current(), "handle must be followed by a '{' action block")
+        }
+        val action = parseBlock()
+        skipNewlines()
+        expectKeyword("with")
+        skipNewlines()
+        expect(TokenKind.LBRACE, "handler clause '{'")
+        skipSeparators()
+
+        val clauses = arrayListOf<HandlerClause>()
+        while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
+            val before = index
+            try {
+                clauses.add(parseHandlerClause())
+                requireBoundary()
+            } catch (_: ParseException) {
+                if (index == before) advance()
+                synchronizeBlock()
+            }
+            skipSeparators()
+        }
+        expect(TokenKind.RBRACE, "handler clause '}'")
+        return HandleExpr(action, clauses, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseHandlerClause(): HandlerClause {
+        val start = current().span.start
+        val operation = expectIdentifier("operation name").text
+        expect(TokenKind.LPAREN, "operation parameter list '('")
+        val params = arrayListOf<String>()
+        skipNewlines()
+        if (!at(TokenKind.RPAREN)) {
+            while (true) {
+                params.add(expectIdentifier("operation parameter name").text)
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RPAREN)) break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RPAREN, "operation parameter list ')'")
+        expect(TokenKind.ARROW, "handler clause '->'")
+        skipNewlines()
+        val body = parseExpression()
+        return HandlerClause(operation, params, body, Span(start, body.span.end))
+    }
+
+    private fun parseSuper(): Expr {
+        val start = expectKeyword("super").span.start
+        var traitName: String? = null
+        if (match(TokenKind.LBRACKET)) {
+            traitName = expectIdentifier("trait name").text
+            expect(TokenKind.RBRACKET, "super[Trait] ']'")
+        }
+        return SuperExpr(traitName, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseStringLiteral(): Expr {
+        val start = expect(TokenKind.STRING_START, "string start").span.start
+        val parts = arrayListOf<StringPart>()
+        while (true) {
+            when (current().kind) {
+                TokenKind.STRING_TEXT         -> {
+                    val token = advance()
+                    parts.add(StringTextPart(token.text, token.span))
+                }
+                TokenKind.STRING_INTERP_START -> {
+                    val interpolationStart = advance()
+                    skipNewlines()
+                    val expression = parseExpression()
+                    skipNewlines()
+                    val end = expect(TokenKind.STRING_INTERP_END, "end of string interpolation")
+                    parts.add(StringInterpolationPart(expression, Span(interpolationStart.span.start, end.span.end)))
+                }
+                TokenKind.STRING_END          -> {
+                    val end = advance()
+                    return StringLiteralExpr(parts, Span(start, end.span.end))
+                }
+                else                          -> fail(current(), "Unexpected token in string literal: ${current().describe()}")
+            }
+        }
+    }
+
+    private fun parseType(): TypeAST {
+        val left = parsePrimaryType()
+        if (!at(TokenKind.ARROW)) {
+            if (left is TupleTypeAST) {
+                diagnostics.error("Tuple types are not implemented (TODO)", left.span)
+                throw ParseException()
+            }
+            return left
+        }
+
+        advance()
+        val params = when (left) {
+            is TupleTypeAST -> left.elements
+            is UnitTypeAST  -> emptyList()
+            else            -> listOf(left)
+        }
+        val result = parseType()
+        val effect = if (at(TokenKind.AT)) parseEffect() else null
+        val end = effect?.span?.end ?: result.span.end
+        return FunctionTypeAST(params, result, effect, Span(left.span.start, end))
+    }
+
+    private fun parsePrimaryType(): TypeAST {
+        val token = current()
+        return when {
+            token.kind == TokenKind.LPAREN                          -> parseParenthesizedType()
+            token.kind == TokenKind.LBRACKET                        -> parseTypeLambda()
+            token.kind == TokenKind.IDENTIFIER && token.text == "_" -> {
+                advance()
+                WildcardTypeAST(token.span)
+            }
+            token.kind == TokenKind.IDENTIFIER                      -> parseNamedType()
+            else                                                    -> fail(token, "Expected a type, found ${token.describe()}")
+        }
+    }
+
+    private fun parseParenthesizedType(): TypeAST {
+        val start = expect(TokenKind.LPAREN, "type parenthesis '('").span.start
+        skipNewlines()
+        if (match(TokenKind.RPAREN)) {
+            return UnitTypeAST(Span(start, lastConsumedEnd()))
+        }
+        val first = parseType()
+        if (match(TokenKind.COMMA)) {
+            val elements = ArrayList<TypeAST>()
+            elements.add(first)
+            while (true) {
+                skipNewlines()
+                elements.add(parseType())
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RPAREN)) break
+                } else {
+                    break
+                }
+            }
+            expect(TokenKind.RPAREN, "tuple type ')'")
+            return TupleTypeAST(elements, Span(start, lastConsumedEnd()))
+        }
+        expect(TokenKind.RPAREN, "type parenthesis ')'")
+        return first
+    }
+
+    private fun parseTypeLambda(): TypeAST {
+        val start = expect(TokenKind.LBRACKET, "type lambda '['").span.start
+        val params = arrayListOf<TypeParam>()
+        skipNewlines()
+        if (at(TokenKind.RBRACKET)) {
+            fail(current(), "A type lambda requires at least one parameter")
+        }
+        while (true) {
+            params.add(parseTypeParam())
+            if (match(TokenKind.COMMA)) {
+                skipNewlines()
+                if (at(TokenKind.RBRACKET))
+                    break
+            } else {
+                break
+            }
+        }
+        expect(TokenKind.RBRACKET, "type lambda parameter list ']'")
+        expect(TokenKind.TYPE_LAMBDA_ARROW, "type lambda '=>>'")
+        skipNewlines()
+        val body = parseType()
+        return TypeLambdaAST(params, body, Span(start, body.span.end))
+    }
+
+    private fun parseNamedType(): NamedTypeAST {
+        val name = parseQualifiedName()
+        val arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
+        return NamedTypeAST(name, arguments, Span(name.span.start, lastConsumedEnd()))
+    }
+
+    private fun parseTypeArguments(): List<TypeAST> {
+        expect(TokenKind.LBRACKET, "type argument '['")
+        skipNewlines()
+        val arguments = arrayListOf<TypeAST>()
+        if (!at(TokenKind.RBRACKET)) {
+            while (true) {
+                arguments.add(parseType())
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    if (at(TokenKind.RBRACKET)) break
+                } else {
+                    break
+                }
+            }
+        }
+        expect(TokenKind.RBRACKET, "type argument ']'")
+        return arguments
+    }
+
+    private fun parseEffect(): EffectAnnotation {
+        val start = expect(TokenKind.AT, "effect annotation '@'").span.start
+        if (atKeyword("pure")) {
+            advance()
+            return EffectAnnotation(true, emptyList(), null, Span(start, lastConsumedEnd()))
+        }
+
+        if (match(TokenKind.LPAREN)) {
+            skipNewlines()
+            val labels = arrayListOf<String>()
+            var rowVariable: String? = null
+
+            while (!at(TokenKind.RPAREN) && !at(TokenKind.EOF)) {
+                if (match(TokenKind.PIPE)) {
+                    skipNewlines()
+                    rowVariable = expectIdentifier("effect row variable").text
+                    break
+                }
+                labels.add(expectIdentifier("effect name").text)
+                if (match(TokenKind.COMMA)) {
+                    skipNewlines()
+                    continue
+                }
+                if (at(TokenKind.PIPE)) {
+                    continue
+                }
+                break
+            }
+            expect(TokenKind.RPAREN, "effect row ')'")
+            if (labels.isEmpty() && rowVariable == null) {
+                diagnostics.error("Effect row cannot be empty", Span(start, lastConsumedEnd()))
+            }
+            return EffectAnnotation(false, labels, rowVariable, Span(start, lastConsumedEnd()))
+        }
+
+        val label = expectIdentifier("effect name").text
+        return EffectAnnotation(false, listOf(label), null, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseQualifiedName(): QualifiedName {
+        val start = current().span.start
+        val parts = arrayListOf<String>()
+        parts.add(expectIdentifier("name").text)
+        while (at(TokenKind.DOT) && peek(1).kind == TokenKind.IDENTIFIER) {
+            advance()
+            parts.add(expectIdentifier("name segment").text)
+        }
+        return QualifiedName(parts, Span(start, lastConsumedEnd()))
+    }
+
+    private fun startsDeclaration(): Boolean {
+        var lookahead = index
+        while (lookahead < tokens.size && isModifierToken(tokens[lookahead])) {
+            lookahead++
+        }
+        val token = tokens.getOrNull(lookahead) ?: return false
+        return token.kind == TokenKind.KEYWORD && token.text in DECLARATION_KEYWORDS
+    }
+
+    private fun isModifierToken(token: Token): Boolean
+        = token.kind == TokenKind.KEYWORD && token.text in MODIFIER_KEYWORDS
+
+    private fun looksLikeLambda(): Boolean {
+        if (!at(TokenKind.LPAREN))
+            return false
+        var depth = 0
+        var lookahead = index
+        while (lookahead < tokens.size) {
+            when (tokens[lookahead].kind) {
+                TokenKind.LPAREN -> depth++
+                TokenKind.RPAREN -> {
+                    depth--
+                    if (depth == 0) {
+                        return tokens.getOrNull(lookahead + 1)?.kind == TokenKind.FAT_ARROW
+                    }
+                }
+                TokenKind.EOF    -> return false
+                else             -> Unit
+            }
+            lookahead++
+        }
+        return false
+    }
+
+    private fun binaryOperator(token: Token): BinaryOperator? = when (token.kind) {
+        TokenKind.OROR      -> BinaryOperator.OR
+        TokenKind.ANDAND    -> BinaryOperator.AND
+        TokenKind.EQEQ      -> BinaryOperator.EQUAL
+        TokenKind.BANGEQ    -> BinaryOperator.NOT_EQUAL
+        TokenKind.LT        -> BinaryOperator.LESS
+        TokenKind.LTE       -> BinaryOperator.LESS_EQUAL
+        TokenKind.GT        -> BinaryOperator.GREATER
+        TokenKind.GTE       -> BinaryOperator.GREATER_EQUAL
+        TokenKind.PLUS      -> BinaryOperator.ADD
+        TokenKind.MINUS     -> BinaryOperator.SUBTRACT
+        TokenKind.STAR      -> BinaryOperator.MULTIPLY
+        TokenKind.SLASH     -> BinaryOperator.DIVIDE
+        TokenKind.PERCENT   -> BinaryOperator.REMAINDER
+        TokenKind.PIPE      -> BinaryOperator.BIT_OR
+        TokenKind.AMPERSAND -> BinaryOperator.BIT_AND
+        else                -> null
+    }
+
+    private fun synchronizeTopLevel() {
+        while (!at(TokenKind.EOF)) {
+            if (at(TokenKind.NEWLINE) || at(TokenKind.SEMICOLON)) {
+                advance()
+                return
+            }
+            if (startsDeclaration() || atKeyword("namespace") || atKeyword("using")) {
+                return
+            }
+            advance()
+        }
+    }
+
+    private fun synchronizeBlock() {
+        while (!at(TokenKind.EOF) && !at(TokenKind.RBRACE)) {
+            if (at(TokenKind.NEWLINE) || at(TokenKind.SEMICOLON)) {
+                advance()
+                return
+            }
+            advance()
+        }
+    }
+
+    private fun requireBoundary() {
+        if (!at(TokenKind.EOF) && !at(TokenKind.NEWLINE)
+            && !at(TokenKind.SEMICOLON) && !at(TokenKind.RBRACE)) {
+            diagnostics.error("Statements must be separated by a newline or semicolon", current().span)
+            throw ParseException()
+        }
+    }
+
+    private fun skipSeparators() {
+        while (at(TokenKind.NEWLINE) || at(TokenKind.SEMICOLON)) {
+            advance()
+        }
+    }
+
+    private fun skipNewlines() {
+        while (at(TokenKind.NEWLINE)) {
+            advance()
+        }
+    }
+
+    private fun current(): Token = tokens[index.coerceAtMost(tokens.lastIndex)]
+
+    private fun peek(distance: Int): Token = tokens[(index + distance).coerceAtMost(tokens.lastIndex)]
+
+    private fun advance(): Token {
+        val token = current()
+        if (index < tokens.lastIndex) {
+            index++
+        }
+        return token
+    }
+
+    private fun at(kind: TokenKind): Boolean = current().kind == kind
+
+    private fun atKeyword(text: String): Boolean = current().kind == TokenKind.KEYWORD && current().text == text
+
+    private fun match(kind: TokenKind): Boolean {
+        if (!at(kind))
+            return false
+        advance()
+        return true
+    }
+
+    private fun matchKeyword(text: String): Boolean {
+        if (!atKeyword(text))
+            return false
+        advance()
+        return true
+    }
+
+    private fun expect(kind: TokenKind, description: String): Token {
+        if (at(kind))
+            return advance()
+        fail(current(), "Expected $description, found ${current().describe()}")
+    }
+
+    private fun expectKeyword(text: String): Token {
+        if (atKeyword(text))
+            return advance()
+        fail(current(), "Expected keyword '$text', found ${current().describe()}")
+    }
+
+    private fun expectIdentifier(description: String): Token {
+        if (at(TokenKind.IDENTIFIER))
+            return advance()
+        fail(current(), "Expected $description, found ${current().describe()}")
+    }
+
+    private fun lastConsumedEnd(): Int
+        = if (index > 0) tokens[index - 1].span.end else current().span.end
+
+    private fun fail(token: Token, message: String): Nothing {
+        diagnostics.error(message, token.span)
+        throw ParseException()
+    }
+
+    private fun unsupported(token: Token, feature: String): Nothing {
+        diagnostics.error("$feature is not implemented (TODO)", token.span)
+        throw ParseException()
+    }
+}
