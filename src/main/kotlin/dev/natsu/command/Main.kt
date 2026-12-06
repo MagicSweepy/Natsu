@@ -3,6 +3,7 @@ package dev.natsu.command
 import dev.natsu.diagnostic.Diagnostic
 import dev.natsu.diagnostic.DiagnosticRenderer
 import dev.natsu.diagnostic.WarningLevel
+import dev.natsu.resolve.Resolve
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ASTDumper
 import dev.natsu.syntax.Syntax
@@ -23,15 +24,17 @@ fun main(args: Array<String>) {
 
     when (val command = args[0]) {
         "--version", "-v" -> {
-            println("natsu $VERSION (M1a)")
+            println("natsu $VERSION (M2a)")
         }
         "--help", "-h", "help" -> printUsage()
         "check" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
             val result = Syntax.parse(source)
-            printDiagnostics(source, result.diagnostics)
-            if (result.diagnostics.any { it.isError }) {
+            val diagnostics = result.diagnostics +
+                if (result.diagnostics.none { it.isError }) Resolve.resolve(result.module).diagnostics else emptyList()
+            printDiagnostics(source, diagnostics)
+            if (diagnostics.any { it.isError }) {
                 exitProcess(1)
             }
             println("OK ${source.path}")
@@ -89,7 +92,7 @@ private fun printUsage() {
         natsu $VERSION
 
         Usage:
-          natsu check <file.nat>   lex and parse check
+          natsu check <file.nat>   lex, parse and resolve check
           natsu parse <file.nat>   print AST
           natsu --version
         """.trimIndent(),
