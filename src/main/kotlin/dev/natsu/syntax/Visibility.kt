@@ -3,5 +3,7 @@ package dev.natsu.syntax
 enum class Visibility {
     PUBLIC,
     PRIVATE,
-    PROTECTED
+    PROTECTED,
+    PACKAGE,
+    INTERNAL
 }

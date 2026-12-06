@@ -366,6 +366,8 @@ class ASTDumper {
         Visibility.PUBLIC    -> "public"
         Visibility.PRIVATE   -> "private"
         Visibility.PROTECTED -> "protected"
+        Visibility.PACKAGE   -> "package"
+        Visibility.INTERNAL  -> "internal"
     }
 
     private fun variancePrefix(variance: Variance): String = when (variance) {

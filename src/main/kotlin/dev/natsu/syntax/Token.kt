@@ -17,6 +17,7 @@ val KEYWORDS: Set<String> = setOf(
     "match",
     "enum",
     "case",
+    "default",
     "trait",
     "class",
     "object",
@@ -27,6 +28,8 @@ val KEYWORDS: Set<String> = setOf(
     "private",
     "protected",
     "public",
+    "package",
+    "internal",
     "super",
     "pure",
     "extern")

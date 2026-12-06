@@ -9,7 +9,8 @@ class Parser(private val source: SourceFile,
     private var index: Int = 0
 
     private companion object {
-        val MODIFIER_KEYWORDS = setOf("private", "protected", "public", "abstract", "open", "override")
+        val MODIFIER_KEYWORDS = setOf("private", "protected", "public", "package", "internal",
+                                      "abstract", "open", "override")
         val DECLARATION_KEYWORDS = setOf("let", "def", "object", "expose", "class", "trait", "effect", "enum")
     }
 
@@ -160,6 +161,16 @@ class Parser(private val source: SourceFile,
                     sawAny = true
                     advance()
                 }
+                "package"   -> {
+                    visibility = Visibility.PACKAGE
+                    sawAny = true
+                    advance()
+                }
+                "internal"  -> {
+                    visibility = Visibility.INTERNAL
+                    sawAny = true
+                    advance()
+                }
                 "abstract"  -> {
                     isAbstract = true
                     sawAny = true
@@ -240,6 +251,14 @@ class Parser(private val source: SourceFile,
                 }
                 atKeyword("protected") -> {
                     visibility = Visibility.PROTECTED
+                    advance()
+                }
+                atKeyword("package")   -> {
+                    visibility = Visibility.PACKAGE
+                    advance()
+                }
+                atKeyword("internal")  -> {
+                    visibility = Visibility.INTERNAL
                     advance()
                 }
                 atKeyword("public")    -> advance()
@@ -427,10 +446,13 @@ class Parser(private val source: SourceFile,
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
 
         var constructorVisibility = Visibility.PUBLIC
-        if (atKeyword("private") || atKeyword("protected") || atKeyword("public")) {
+        if (atKeyword("private") || atKeyword("protected") || atKeyword("public")
+            || atKeyword("package") || atKeyword("internal")) {
             constructorVisibility = when (current().text) {
                 "private"   -> Visibility.PRIVATE
                 "protected" -> Visibility.PROTECTED
+                "package"   -> Visibility.PACKAGE
+                "internal"  -> Visibility.INTERNAL
                 else        -> Visibility.PUBLIC
             }
             advance()
