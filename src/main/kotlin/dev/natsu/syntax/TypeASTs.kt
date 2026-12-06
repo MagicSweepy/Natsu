@@ -14,3 +14,5 @@ data class UnitTypeAST(override val span: Span) : TypeAST
 data class WildcardTypeAST(override val span: Span) : TypeAST
 
 data class TypeLambdaAST(val params: List<TypeParam>, val body: TypeAST, override val span: Span) : TypeAST
+
+data class ByNeedTypeAST(val type: TypeAST, override val span: Span) : TypeAST

@@ -39,3 +39,9 @@ data class IfExpr(val condition: Expr, val thenBranch: Expr, val elseBranch: Exp
 data class LambdaExpr(val params: List<LambdaParameter>, val body: Expr, override val span: Span) : Expr
 
 data class HandleExpr(val action: Expr, val clauses: List<HandlerClause>, override val span: Span) : Expr
+
+data class MatchExpr(val scrutinee: Expr, val branches: List<MatchBranch>, override val span: Span) : Expr
+
+data class TupleExpr(val elements: List<Expr>, override val span: Span) : Expr
+
+data class TupleIndexExpr(val receiver: Expr, val index: Int, override val span: Span) : Expr

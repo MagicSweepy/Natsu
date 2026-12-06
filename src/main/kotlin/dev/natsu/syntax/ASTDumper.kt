@@ -31,6 +31,7 @@ class ASTDumper {
             is ClassDecl    -> dumpClass(decl)
             is ObjectDecl   -> dumpObject(decl)
             is ExposeDecl   -> dumpExpose(decl)
+            is EnumDecl     -> dumpEnum(decl)
         }
     }
 
@@ -56,7 +57,11 @@ class ASTDumper {
         val prefix = buildString {
             append(modifiersText(decl.modifiers))
             append("let ")
-            append(decl.name)
+            if (decl.pattern != null) {
+                append(patternText(decl.pattern))
+            } else {
+                append(decl.name)
+            }
             decl.type?.let { append(": ").append(typeText(it)) }
         }
         when {
@@ -70,6 +75,37 @@ class ASTDumper {
                 indent--
             }
             else                     -> line(prefix)
+        }
+    }
+
+    private fun dumpEnum(decl: EnumDecl) {
+        val header = buildString {
+            append(modifiersText(decl.modifiers))
+            append("enum ")
+            append(decl.name)
+            append(typeParamsText(decl.typeParams))
+            if (decl.parents.isNotEmpty()) {
+                append(" :: ")
+                append(decl.parents.joinToString(", ") { parentText(it) })
+            }
+        }
+        line(header)
+        indent++
+        decl.cases.forEach { case ->
+            line("case " + caseText(case))
+        }
+        decl.members.forEach { dumpDecl(it) }
+        indent--
+    }
+
+    private fun caseText(case: CaseDecl): String = buildString {
+        append(case.name)
+        if (case.fields.isNotEmpty()) {
+            append(
+                case.fields.joinToString(", ", prefix = "(", postfix = ")") { field ->
+                    (field.name?.let { "$it: " } ?: "") + typeText(field.type)
+                },
+            )
         }
     }
 
@@ -249,6 +285,39 @@ class ASTDumper {
                 }
                 indent--
             }
+            is MatchExpr -> {
+                line("match")
+                indent++
+                dumpExpr(expression.scrutinee)
+                expression.branches.forEach { branch ->
+                    val header = buildString {
+                        if (branch.pattern == null) {
+                            append("default")
+                        } else {
+                            append("case ").append(patternText(branch.pattern))
+                            branch.guard?.let { append(" if ").append(inlineExpr(it)) }
+                        }
+                        append(" ->")
+                    }
+                    line(header)
+                    indent++
+                    dumpExpr(branch.body)
+                    indent--
+                }
+                indent--
+            }
+            is TupleExpr -> {
+                line("tuple")
+                indent++
+                expression.elements.forEach { dumpExpr(it) }
+                indent--
+            }
+            is TupleIndexExpr -> {
+                line("tuple index ${expression.index}")
+                indent++
+                dumpExpr(expression.receiver)
+                indent--
+            }
         }
     }
 
@@ -290,6 +359,21 @@ class ASTDumper {
             val params = type.params.joinToString(", ") { typeParamText(it) }
             "[$params] =>> ${typeText(type.body)}"
         }
+        is ByNeedTypeAST   -> "=> ${typeText(type.type)}"
+    }
+
+    private fun patternText(pattern: Pattern): String = when (pattern) {
+        is WildcardPattern    -> "_"
+        is VariablePattern    -> pattern.name
+        is LiteralPattern     -> inlineExpr(pattern.expression)
+        is ConstructorPattern -> buildString {
+            append(pattern.name)
+            if (pattern.arguments.isNotEmpty()) {
+                append(pattern.arguments.joinToString(", ", prefix = "(", postfix = ")") { patternText(it) })
+            }
+        }
+        is TuplePattern       -> pattern.elements.joinToString(", ", prefix = "(", postfix = ")") { patternText(it) }
+        is OrPattern          -> pattern.alternatives.joinToString(" | ") { patternText(it) }
     }
 
     private fun typeParamsText(params: List<TypeParam>): String
@@ -360,6 +444,10 @@ class ASTDumper {
             append("open ")
         if (modifiers.isOverride)
             append("override ")
+        if (modifiers.isLazy)
+            append("lazy ")
+        if (modifiers.isTailrec)
+            append("tailrec ")
     }
 
     private fun visibilityText(visibility: Visibility): String = when (visibility) {
@@ -403,6 +491,9 @@ class ASTDumper {
         is IfExpr            -> "<if>"
         is LambdaExpr        -> "<lambda>"
         is HandleExpr        -> "<handle>"
+        is MatchExpr         -> "<match>"
+        is TupleExpr         -> expression.elements.joinToString(", ", prefix = "(", postfix = ")") { inlineExpr(it) }
+        is TupleIndexExpr    -> inlineExpr(expression.receiver) + "." + expression.index
     }
 
     private fun quote(text: String): String = "\"" + escapeString(text) + "\""

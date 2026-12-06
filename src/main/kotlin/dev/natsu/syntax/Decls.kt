@@ -22,7 +22,8 @@ data class LetDecl(val modifiers: Modifiers,
                    val initializer: Expr?,
                    val byHandler: StateHandler?,
                    val isTopLevel: Boolean,
-                   override val span: Span) : Decl
+                   override val span: Span,
+                   val pattern: Pattern? = null) : Decl
 
 data class EffectDecl(val name: String,
                       val typeParams: List<TypeParam>,
@@ -64,3 +65,15 @@ data class ExposeDecl(val modifiers: Modifiers,
                       val type: TypeAST,
                       val members: List<Decl>,
                       override val span: Span) : Decl
+
+data class EnumDecl(val modifiers: Modifiers,
+                    val name: String,
+                    val typeParams: List<TypeParam>,
+                    val parents: List<ParentRef>,
+                    val cases: List<CaseDecl>,
+                    val members: List<Decl>,
+                    override val span: Span) : Decl
+
+data class CaseDecl(val name: String,
+                    val fields: List<Field>,
+                    override val span: Span) : ASTNode
