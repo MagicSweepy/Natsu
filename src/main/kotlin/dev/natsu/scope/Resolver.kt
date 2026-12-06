@@ -423,8 +423,8 @@ class Resolver(private val source: SourceFile,
     private fun topLevelOrderOf(pattern: Pattern): Int {
         return when (pattern) {
             is VariablePattern    -> topLevelOrder[pattern.name] ?: -1
-            is ConstructorPattern -> pattern.arguments.map { topLevelOrderOf(it) }.minOrNull() ?: -1
-            is TuplePattern       -> pattern.elements.map { topLevelOrderOf(it) }.minOrNull() ?: -1
+            is ConstructorPattern -> pattern.arguments.minOfOrNull { topLevelOrderOf(it) } ?: -1
+            is TuplePattern       -> pattern.elements.minOfOrNull { topLevelOrderOf(it) } ?: -1
             is OrPattern          -> topLevelOrderOf(pattern.alternatives.first())
             else                  -> -1
         }
