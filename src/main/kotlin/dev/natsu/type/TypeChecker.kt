@@ -73,6 +73,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private val localFunctionSignatureMap = IdentityHashMap<FunctionDecl, FunctionSignature>()
     private val localExposeParameterMap = IdentityHashMap<ExposeDecl, List<Type>>()
     private val localObjectInfos = linkedMapOf<String, ObjectInfo>()
+    private val exceptionType: TVar = fresh.typeVar(0)
 
     val expressionTypes: Map<Expr, Type>
         get() = expressionTypeMap
@@ -1430,7 +1431,13 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun inferThrow(expression: ThrowExpr, env: TypeEnv, level: Int): Inferred {
         val value = infer(expression.value, env, level)
-        checkType(TConst("String"), value.type, expression.value.span)
+        val payload = TypeOps.prune(value.type)
+        when {
+            isNothing(payload)                                        -> Unit
+            TypeOps.freeTypeVars(payload).any { it.rigid }            ->
+                diagnostics.error("Exception payload cannot contain type parameters", expression.value.span)
+            else                                                      -> unifyAt(exceptionType, payload, expression.value.span)
+        }
         return Inferred(TConst("Nothing"), combineRows(listOf(value.row, ClosedRow(setOf("exn")))))
     }
 
@@ -1439,7 +1446,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val remaining = removeHandledRow(action.row, setOf("exn"), expression.span)
         val handlerEnv = env.child()
         if (expression.binding != "_") {
-            handlerEnv.define(expression.binding, ValueInfo(mono(TConst("String"))))
+            handlerEnv.define(expression.binding, ValueInfo(mono(exceptionType)))
         }
         val handler = infer(expression.handler, handlerEnv, level)
         val resultType = joinTypes(action.type, handler.type, expression.span)

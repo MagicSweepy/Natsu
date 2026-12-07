@@ -441,7 +441,7 @@ class Interpreter(private var program: CoreProgram,
         }
         is CApply        -> evalAtom(expression.callee, env, handlers) { callee, hs ->
             evalArguments(expression.arguments, 0, arrayListOf(), env, hs) { values, inner ->
-                apply(callee, values, inner, cont)
+                apply(callee, values, inner, cont, expression.span)
             }
         }
         is CTuple        -> evalAtoms(expression.elements, 0, arrayListOf(), env, handlers) { values, hs ->
@@ -473,12 +473,10 @@ class Interpreter(private var program: CoreProgram,
         }
         is CHandle       -> evalHandle(expression, env, handlers, cont)
         is CThrow        -> evalAtom(expression.value, env, handlers) { value, hs ->
-            val message = value as? VString
-                ?: throw RuntimeError("throw expects a String", expression.span)
             if (hs.none { it is HandlerFrame && it.clauses.containsKey(throwOperation) }) {
-                throw RuntimeError("Uncaught exception: ${message.value}", expression.span)
+                throw RuntimeError("Uncaught exception: ${render(value)}", expression.span)
             }
-            perform(throwOperation, listOf(message), hs, cont)
+            perform(throwOperation, listOf(value), hs, cont)
         }
         is CCatch        -> evalCatch(expression, env, handlers, cont)
         is CStateGet     -> {
@@ -613,11 +611,17 @@ class Interpreter(private var program: CoreProgram,
         }
     }
 
-    private fun apply(function: Value, arguments: List<Value>, handlers: HandlerStack, cont: Cont): Step = when (function) {
+    private fun apply(function: Value,
+                      arguments: List<Value>,
+                      handlers: HandlerStack,
+                      cont: Cont,
+                      span: Span = Span.NONE): Step = when (function) {
         is VClosure         -> enterClosure(function, arguments, handlers, cont)
         is VBuiltin         -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)
-                throw RuntimeError("Builtin '${function.name}' expects ${function.arity} argument(s)")
+                throw RuntimeError("Builtin '${function.name}' expects ${function.arity} argument(s)", span)
+            if (function.name == "panic")
+                throw RuntimeError("panic: ${render(values.first())}", span)
             bounce(cont, function.body(values), hs)
         }
         is VConstructor     -> forceAll(arguments, handlers) { values, hs ->
