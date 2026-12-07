@@ -178,7 +178,13 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 case.span,
             )
         }
-        return CEnum(declaration.name, info?.typeParams.orEmpty(), cases, declaration.span)
+        val traits = declaration.parents.mapNotNull { reference ->
+            reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }
+        }
+        val methods = declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
+        }
+        return CEnum(declaration.name, info?.typeParams.orEmpty(), traits, cases, methods, declaration.span)
     }
 
     private fun lowerEffect(declaration: EffectDecl): CEffect {
@@ -192,7 +198,10 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerObject(declaration: ObjectDecl): CObject {
         val (fields, fieldEnv) = lowerFields(declaration.members, emptyMap())
         val methods = lowerMethods(declaration.members, fieldEnv)
-        return CObject(declaration.name, fields, methods, declaration.span)
+        val traits = declaration.parents.mapNotNull { reference ->
+            reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }
+        }
+        return CObject(declaration.name, traits, fields, methods, declaration.span)
     }
 
     private fun lowerExpose(declaration: ExposeDecl): CExpose {

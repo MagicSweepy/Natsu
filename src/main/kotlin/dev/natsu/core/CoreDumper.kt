@@ -81,12 +81,14 @@ class CoreDumper {
     }
 
     private fun dumpEnum(type: CEnum) {
-        line("enum ${type.name}")
+        val header = if (type.traits.isEmpty()) "enum ${type.name}" else "enum ${type.name} :: ${type.traits.joinToString(", ")}"
+        line(header)
         indent++
         type.cases.forEach { case ->
             val fields = case.fields.joinToString(", ") { param(it) }
             line("case ${case.name}($fields)")
         }
+        type.methods.forEach { dumpMethod(it) }
         indent--
     }
 
@@ -100,7 +102,8 @@ class CoreDumper {
     }
 
     private fun dumpObject(type: CObject) {
-        line("object ${type.name}")
+        val header = if (type.traits.isEmpty()) "object ${type.name}" else "object ${type.name} :: ${type.traits.joinToString(", ")}"
+        line(header)
         indent++
         type.fields.forEach { field ->
             val lazyMarker = if (field.lazy) "lazy " else ""

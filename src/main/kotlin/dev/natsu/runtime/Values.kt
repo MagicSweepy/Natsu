@@ -57,7 +57,14 @@ class VOwner(val owner: MethodOwner) : Value
 
 class VMethodRef(val receiver: VInstance, val name: String) : Value
 
-class VObject(val fields: Map<String, Value>) : Value
+class VObject(val fields: Map<String, Value>,
+              val methodNames: Set<String>,
+              val traits: List<TraitRuntime>,
+              val baseEnv: Env) : Value
+
+class VObjectMethodRef(val receiver: VObject, val name: String) : Value
+
+class VEnumMethodRef(val receiver: VCtor, val name: String) : Value
 
 class VDict(val fields: Map<String, Value>) : Value
 

@@ -88,6 +88,7 @@ class Interpreter(private val program: CoreProgram,
     private val traitDeclarations = linkedMapOf<String, CTrait>()
     private val classRuntimes = linkedMapOf<String, ClassRuntime>()
     private val traitRuntimes = linkedMapOf<String, TraitRuntime>()
+    private val enumRuntimes = linkedMapOf<Int, EnumRuntime>()
     private val objectValues = linkedMapOf<String, VObject>()
     private val effectOperations = linkedSetOf<String>()
     private val emptyHandlers: HandlerStack = emptyList()
@@ -106,9 +107,9 @@ class Interpreter(private val program: CoreProgram,
     fun initialize() {
         prepareBuiltins()
         prepareEffects()
+        prepareClasses()
         prepareEnums()
         prepareFunctions()
-        prepareClasses()
         prepareObjects()
         prepareExposes()
         prepareValues()
@@ -144,11 +145,18 @@ class Interpreter(private val program: CoreProgram,
     private fun prepareEnums() {
         var nextTag = 0
         program.enums.forEach { declaration ->
+            val traits = declaration.traits.mapNotNull { traitRuntimes[it] }
+            val enumRuntime = EnumRuntime(
+                declaration.name,
+                declaration.methods.associate { it.name to MethodRuntime(it) },
+                traits,
+            )
             declaration.cases.forEach { case ->
                 val tag = nextTag++
                 val runtime = CtorRuntime(case.name, tag, case.fields.size)
                 constructors[case.name] = runtime
                 constructorNames[tag] = case.name
+                enumRuntimes[tag] = enumRuntime
                 if (case.fields.isEmpty()) {
                     globals[case.name] = VCtor(tag, emptyList())
                 } else {
@@ -174,6 +182,7 @@ class Interpreter(private val program: CoreProgram,
     private fun prepareClasses() {
         program.classes.forEach { classDeclarations[it.name] = it }
         program.traits.forEach { traitDeclarations[it.name] = it }
+        traitDeclarations.values.forEach { buildTraitRuntime(it) }
         classDeclarations.values.forEach { buildClassRuntime(it, linkedSetOf()) }
         classRuntimes.values.forEach { runtime ->
             globals[runtime.name] = VClass(runtime, emptyMap())
@@ -273,10 +282,60 @@ class Interpreter(private val program: CoreProgram,
             fields[field.name] = value
             fieldEnv = fieldEnv.define(field.name, value)
         }
-        declaration.methods.forEach { method ->
-            fields[method.name] = closure(method, fieldEnv)
+        val methods = declaration.methods
+        val traits = declaration.traits.mapNotNull { traitRuntimes[it] }
+        val value = VObject(fields, methods.map { it.name }.toSet(), traits, root)
+        val methodEnv = objectMethodEnv(value)
+        methods.forEach { method -> fields[method.name] = closure(method, methodEnv) }
+        return value
+    }
+
+    private fun objectMethodEnv(value: VObject): Env {
+        var env = value.baseEnv
+        value.fields.forEach { (name, fieldValue) ->
+            if (name !in value.methodNames)
+                env = env.define(name, fieldValue)
         }
-        return VObject(fields)
+        val names = linkedSetOf<String>()
+        names.addAll(value.methodNames)
+        value.traits.forEach { names.addAll(it.methods.keys) }
+        names.forEach { name -> env = env.define(name, VObjectMethodRef(value, name)) }
+        return env
+    }
+
+    private fun objectTraitMember(receiver: VObject, name: String, span: Span): Value {
+        receiver.traits.forEach { trait ->
+            trait.methods[name]?.let { method ->
+                val env = objectMethodEnv(receiver).define(ownerKey, VOwner(trait))
+                return VClosure(method.params, method.body, env, method.name)
+            }
+        }
+        throw RuntimeError("Object has no member '$name'", span)
+    }
+
+    private fun enumMember(receiver: VCtor, name: String, span: Span): Value {
+        val runtime = enumRuntimes[receiver.tag]
+            ?: throw RuntimeError("Unknown enum value", span)
+        runtime.methods[name]?.let { method ->
+            return enumMethodClosure(receiver, runtime, method)
+        }
+        runtime.traits.forEach { trait ->
+            trait.methods[name]?.let { method ->
+                return enumMethodClosure(receiver, trait, method)
+            }
+        }
+        throw RuntimeError("Enum '${runtime.name}' has no member '$name'", span)
+    }
+
+    private fun enumMethodClosure(receiver: VCtor, owner: MethodOwner, method: MethodRuntime): VClosure {
+        var env = root
+        val names = linkedSetOf<String>()
+        val runtime = enumRuntimes[receiver.tag]
+        runtime?.methods?.keys?.let { names.addAll(it) }
+        runtime?.traits?.forEach { names.addAll(it.methods.keys) }
+        names.forEach { name -> env = env.define(name, VEnumMethodRef(receiver, name)) }
+        env = env.define(ownerKey, VOwner(owner))
+        return VClosure(method.params, method.body, env, method.name)
     }
 
     private fun bindTopLevel(pattern: CPattern, value: Value) {
@@ -545,6 +604,8 @@ class Interpreter(private val program: CoreProgram,
                 ?: throw RuntimeError("Instance '${function.receiver.runtime.name}' has no member '${function.name}'")
             apply(methodClosure(function.receiver, resolved), values, hs, cont)
         }
+        is VObjectMethodRef -> apply(field(function.receiver, function.name, Span.NONE), arguments, handlers, cont)
+        is VEnumMethodRef   -> apply(field(function.receiver, function.name, Span.NONE), arguments, handlers, cont)
         is VExposeFactory -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.params.size)
                 throw RuntimeError("Expose factory expects ${function.params.size} argument(s)")
@@ -834,11 +895,12 @@ class Interpreter(private val program: CoreProgram,
                                   handlers: HandlerStack,
                                   cont: Cont): Step {
         val fields = linkedMapOf<String, Value>()
-        return evalObjectFields(expression.fields, 0, env, fields, handlers) { values, fieldEnv, hs ->
-            expression.methods.forEach { method ->
-                values[method.name] = closure(method, fieldEnv)
-            }
-            bounce(cont, VObject(values), hs)
+        return evalObjectFields(expression.fields, 0, env, fields, handlers) { values, _, hs ->
+            val methods = expression.methods
+            val value = VObject(values, methods.map { it.name }.toSet(), emptyList(), env)
+            val methodEnv = objectMethodEnv(value)
+            methods.forEach { method -> values[method.name] = closure(method, methodEnv) }
+            bounce(cont, value, hs)
         }
     }
 
@@ -874,7 +936,8 @@ class Interpreter(private val program: CoreProgram,
 
     private fun field(receiver: Value, name: String, span: Span): Value = when (receiver) {
         is VDict     -> receiver.fields[name] ?: throw RuntimeError("Dictionary has no member '$name'", span)
-        is VObject   -> receiver.fields[name] ?: throw RuntimeError("Object has no member '$name'", span)
+        is VObject   -> receiver.fields[name] ?: objectTraitMember(receiver, name, span)
+        is VCtor     -> enumMember(receiver, name, span)
         is VClass    -> receiver.companion[name] ?: throw RuntimeError("Class has no companion member '$name'", span)
         is VInstance -> receiver.fields[name] ?: instanceMethod(receiver, name, span)
         is VSuper    -> superMember(receiver, name, span)
@@ -1107,6 +1170,8 @@ class Interpreter(private val program: CoreProgram,
         is VSuper         -> "<super ${value.owner.name}>"
         is VOwner         -> "<owner ${value.owner.name}>"
         is VMethodRef     -> "<method ${value.name}>"
+        is VObjectMethodRef -> "<method ${value.name}>"
+        is VEnumMethodRef -> "<method ${value.name}>"
         is VClass         -> "<class ${value.runtime.name}>"
         is VClosure       -> "<function>"
         is VBuiltin       -> "<builtin ${value.name}>"

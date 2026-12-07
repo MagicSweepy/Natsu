@@ -14,4 +14,8 @@ class ClassRuntime(override val name: String,
 class TraitRuntime(override val name: String,
                    override val methods: Map<String, MethodRuntime>) : MethodOwner
 
+class EnumRuntime(override val name: String,
+                  override val methods: Map<String, MethodRuntime>,
+                  val traits: List<TraitRuntime>) : MethodOwner
+
 class FieldRuntime(val name: String, val initializer: CExpr, val isLazy: Boolean)

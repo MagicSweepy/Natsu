@@ -43,7 +43,9 @@ data class CEnumCase(val name: String, val fields: List<CParam>, val span: Span)
 
 data class CEnum(val name: String,
                  val typeParams: List<TVar>,
+                 val traits: List<String>,
                  val cases: List<CEnumCase>,
+                 val methods: List<CMethod>,
                  val span: Span)
 
 data class COperation(val name: String, val arity: Int, val span: Span)
@@ -53,7 +55,11 @@ data class CEffect(val name: String,
                    val operations: List<COperation>,
                    val span: Span)
 
-data class CObject(val name: String, val fields: List<CField>, val methods: List<CMethod>, val span: Span)
+data class CObject(val name: String,
+                   val traits: List<String>,
+                   val fields: List<CField>,
+                   val methods: List<CMethod>,
+                   val span: Span)
 
 data class CExpose(val name: String,
                    val typeParams: List<TVar>,
