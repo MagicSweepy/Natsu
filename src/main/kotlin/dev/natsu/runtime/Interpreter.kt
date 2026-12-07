@@ -74,6 +74,7 @@ class Interpreter(private val module: ModuleAST,
     private val selfKey = "\$self"
     private val ownerKey = "\$owner"
     private val throwOperation = "\$throw"
+    private var stateCounter = 0
 
     fun execute(): Value {
         initialize()
@@ -293,9 +294,7 @@ class Interpreter(private val module: ModuleAST,
             return
         }
         if (decl.byHandler != null) {
-            val value = run(eval(decl.byHandler.initial, root, emptyHandlers, done))
-            globals[decl.name] = VCell(value)
-            return
+            throw RuntimeError("State bindings are only allowed inside functions", decl.span)
         }
         val initializer = decl.initializer ?: return
         if (decl.modifiers.isLazy) {
@@ -416,10 +415,15 @@ class Interpreter(private val module: ModuleAST,
         val value = env.lookup(expression.name)
             ?: throw RuntimeError("Unknown value '${expression.name}'", expression.span)
         return when (value) {
-            is VCell   -> bounce(cont, value.value, handlers)
-            is VByName -> eval(value.expression, value.env, handlers, cont)
-            is VThunk  -> forceThunk(value, handlers, cont)
-            else       -> bounce(cont, value, handlers)
+            is VStateBinding -> {
+                val frame = handlers.asReversed()
+                    .firstOrNull { it is StateFrame && it.key == value.key } as? StateFrame
+                    ?: throw RuntimeError("State binding '${value.name}' is out of scope", expression.span)
+                bounce(cont, frame.state, handlers)
+            }
+            is VByName       -> eval(value.expression, value.env, handlers, cont)
+            is VThunk        -> forceThunk(value, handlers, cont)
+            else             -> bounce(cont, value, handlers)
         }
     }
 
@@ -503,8 +507,7 @@ class Interpreter(private val module: ModuleAST,
             if (arguments.size != 1)
                 throw RuntimeError("resume expects one argument")
             val activation = function.frame.activate(cont)
-            val handlers = function.handlers.map { if (it === function.frame) activation else it }
-            bounce(function.continuation, arguments.first(), handlers)
+            bounce(function.continuation, arguments.first(), resumeHandlers(function, activation, handlers))
         }
         is VMethodRef    -> {
             val resolved = lookupMethod(function.receiver.runtime, function.name)
@@ -524,6 +527,30 @@ class Interpreter(private val module: ModuleAST,
             bounce(cont, VDict(fields), handlers)
         }
         else             -> throw RuntimeError("Value is not callable")
+    }
+
+    private fun clauseHandlers(frame: HandlerFrame, current: HandlerStack): HandlerStack {
+        val states = current.filterIsInstance<StateFrame>().associateBy { it.key }
+        val outer = frame.outerHandlers.map { handler ->
+            if (handler is StateFrame) states[handler.key] ?: handler else handler
+        }
+        val outerKeys = outer.filterIsInstance<StateFrame>().map { it.key }.toSet()
+        return outer + current.filterIsInstance<StateFrame>().filter { it.key !in outerKeys }
+    }
+
+    private fun resumeHandlers(resume: VResume,
+                               activation: HandlerFrame,
+                               current: HandlerStack): HandlerStack {
+        val states = current.filterIsInstance<StateFrame>().associateBy { it.key }
+        val resumed = resume.handlers.map { frame ->
+            when {
+                frame === resume.frame -> activation
+                frame is StateFrame     -> states[frame.key] ?: frame
+                else                    -> frame
+            }
+        }
+        val resumedKeys = resumed.filterIsInstance<StateFrame>().map { it.key }.toSet()
+        return resumed + current.filterIsInstance<StateFrame>().filter { it.key !in resumedKeys }
     }
 
     private fun instantiateClass(runtime: ClassRuntime,
@@ -622,7 +649,9 @@ class Interpreter(private val module: ModuleAST,
     }
 
     private fun perform(name: String, arguments: List<Value>, handlers: HandlerStack, cont: Cont): Step {
-        val frame = handlers.asReversed().firstOrNull { it.clauses.containsKey(name) }
+        val frame = handlers.asReversed()
+            .filterIsInstance<HandlerFrame>()
+            .firstOrNull { it.clauses.containsKey(name) }
             ?: throw RuntimeError("Unhandled effect operation '$name'")
         val clause = frame.clauses[name] ?: throw RuntimeError("Missing clause for operation '$name'")
         if (clause.params.size != arguments.size)
@@ -632,15 +661,16 @@ class Interpreter(private val module: ModuleAST,
             clauseEnv = clauseEnv.define(parameter, arguments[index])
         }
         clauseEnv = clauseEnv.define("resume", VResume(cont, handlers, frame))
-        return eval(clause.body, clauseEnv, frame.outerHandlers, frame.exitContinuation)
+        return eval(clause.body, clauseEnv, clauseHandlers(frame, handlers), frame.exitContinuation)
     }
 
     private fun evalHandle(expression: HandleExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
         val clauses = linkedMapOf<String, HandlerClause>()
         expression.clauses.forEach { clauses[it.operation] = it }
         val frame = HandlerFrame(clauses, env, handlers, cont)
-        val actionCont: Cont = { value, _ ->
-            bounce(frame.context.leave(), value, frame.outerHandlers)
+        val actionCont: Cont = { value, hs ->
+            val outer = hs.filterNot { it is HandlerFrame && it.context === frame.context }
+            bounce(frame.context.leave(), value, outer)
         }
         return eval(expression.action, env, handlers.push(frame), actionCont)
     }
@@ -649,7 +679,7 @@ class Interpreter(private val module: ModuleAST,
         = eval(expression.value, env, handlers) { value, hs ->
             val message = value as? VString
                 ?: throw RuntimeError("throw expects a String", expression.span)
-            if (hs.none { it.clauses.containsKey(throwOperation) }) {
+            if (hs.none { it is HandlerFrame && it.clauses.containsKey(throwOperation) }) {
                 throw RuntimeError("Uncaught exception: ${message.value}", expression.span)
             }
             perform(throwOperation, listOf(message), hs, cont)
@@ -663,8 +693,9 @@ class Interpreter(private val module: ModuleAST,
             expression.span,
         )
         val frame = HandlerFrame(mapOf(throwOperation to clause), env, handlers, cont)
-        val actionCont: Cont = { value, _ ->
-            bounce(frame.context.leave(), value, frame.outerHandlers)
+        val actionCont: Cont = { value, hs ->
+            val outer = hs.filterNot { it is HandlerFrame && it.context === frame.context }
+            bounce(frame.context.leave(), value, outer)
         }
         return eval(expression.action, env, handlers.push(frame), actionCont)
     }
@@ -796,36 +827,53 @@ class Interpreter(private val module: ModuleAST,
     }
 
     private fun evalBlock(expression: BlockExpr, outer: Env, handlers: HandlerStack, cont: Cont): Step
-        = evalStatements(expression.statements, 0, outer, handlers, cont)
+        = evalStatements(expression.statements, 0, outer, handlers, linkedSetOf(), cont)
 
     private fun evalStatements(statements: List<BlockStatement>,
                                index: Int,
                                env: Env,
                                handlers: HandlerStack,
+                               localStates: MutableSet<String>,
                                cont: Cont): Step {
         if (index == statements.size)
-            return bounce(cont, VUnit, handlers)
+            return bounce(cont, VUnit, leaveBlock(handlers, localStates))
         return when (val statement = statements[index]) {
             is ExprStatement -> eval(statement.expression, env, handlers) { value, hs ->
                 if (index == statements.lastIndex) {
-                    bounce(cont, value, hs)
+                    bounce(cont, value, leaveBlock(hs, localStates))
                 } else {
-                    evalStatements(statements, index + 1, env, hs, cont)
+                    evalStatements(statements, index + 1, env, hs, localStates, cont)
                 }
             }
-            is DeclStatement -> evalLocalDeclaration(statement.declaration, env, handlers) { nextEnv, hs ->
-                if (index == statements.lastIndex) {
-                    bounce(cont, VUnit, hs)
+            is DeclStatement -> {
+                val stateKey = if (statement.declaration is LetDecl && statement.declaration.byHandler != null) {
+                    nextStateKey()
                 } else {
-                    evalStatements(statements, index + 1, nextEnv, hs, cont)
+                    null
+                }
+                evalLocalDeclaration(statement.declaration, env, handlers, stateKey) { nextEnv, hs ->
+                    if (stateKey != null) {
+                        localStates.add(stateKey)
+                    }
+                    if (index == statements.lastIndex) {
+                        bounce(cont, VUnit, leaveBlock(hs, localStates))
+                    } else {
+                        evalStatements(statements, index + 1, nextEnv, hs, localStates, cont)
+                    }
                 }
             }
         }
     }
 
+    private fun leaveBlock(handlers: HandlerStack, localStates: Set<String>): HandlerStack
+        = handlers.filterNot { it is StateFrame && it.key in localStates }
+
+    private fun nextStateKey(): String = "\$state#${stateCounter++}"
+
     private fun evalLocalDeclaration(decl: Decl,
                                      env: Env,
                                      handlers: HandlerStack,
+                                     stateKey: String?,
                                      cont: (Env, HandlerStack) -> Step): Step = when (decl) {
         is LetDecl      -> {
             if (decl.pattern != null) {
@@ -837,8 +885,11 @@ class Interpreter(private val module: ModuleAST,
                     cont(bound, hs)
                 }
             } else if (decl.byHandler != null) {
+                val key = stateKey
+                    ?: throw RuntimeError("State binding is missing its handler key", decl.span)
                 eval(decl.byHandler.initial, env, handlers) { value, hs ->
-                    cont(env.define(decl.name, VCell(value)), hs)
+                    val binding = VStateBinding(key, decl.name)
+                    cont(env.define(decl.name, binding), hs.push(StateFrame(key, value)))
                 }
             } else {
                 val initializer = decl.initializer
@@ -972,10 +1023,15 @@ class Interpreter(private val module: ModuleAST,
             throw RuntimeError("Assignment target must be a binding", target.span)
         val current = env.lookup(target.name)
             ?: throw RuntimeError("Unknown value '${target.name}'", target.span)
-        val cell = current as? VCell ?: throw RuntimeError("Cannot assign to immutable binding '${target.name}'", target.span)
+        val binding = current as? VStateBinding
+            ?: throw RuntimeError("Cannot assign to immutable binding '${target.name}'", target.span)
         return eval(expression.value, env, handlers) { value, hs ->
-            cell.value = value
-            bounce(cont, VUnit, hs)
+            val index = hs.indexOfLast { it is StateFrame && it.key == binding.key }
+            if (index < 0)
+                throw RuntimeError("State binding '${target.name}' is out of scope", target.span)
+            val updated = hs.toMutableList()
+            updated[index] = StateFrame(binding.key, value)
+            bounce(cont, VUnit, updated)
         }
     }
 
@@ -1105,7 +1161,7 @@ class Interpreter(private val module: ModuleAST,
             if (value.fields.isEmpty()) name
             else value.fields.joinToString(", ", "$name(", ")") { render(it) }
         }
-        is VCell          -> render(value.value)
+        is VStateBinding  -> "<state ${value.name}>"
         is VDict          -> value.fields.keys.joinToString(", ", "{", "}")
         is VObject        -> value.fields.keys.joinToString(", ", "{", "}")
         is VInstance      -> "<${value.runtime.name}>"

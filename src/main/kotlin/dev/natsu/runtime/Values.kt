@@ -45,7 +45,7 @@ class VThunk(val expression: Expr,
 
 class VByName(val expression: Expr, val env: Env) : Value
 
-class VCell(var value: Value) : Value
+class VStateBinding(val key: String, val name: String) : Value
 
 class VInstance(val runtime: ClassRuntime, val fields: Map<String, Value>) : Value
 

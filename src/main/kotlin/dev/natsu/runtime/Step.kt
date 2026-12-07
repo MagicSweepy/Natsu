@@ -3,7 +3,7 @@ package dev.natsu.runtime
 import dev.natsu.syntax.HandlerClause
 
 typealias Cont = (Value, HandlerStack) -> Step
-typealias HandlerStack = List<HandlerFrame>
+typealias HandlerStack = List<RuntimeFrame>
 
 sealed interface Step
 
@@ -22,16 +22,21 @@ fun run(step: Step): Value {
     return (current as Done).value
 }
 
+sealed interface RuntimeFrame
+
 class HandlerFrame(val clauses: Map<String, HandlerClause>,
                    val env: Env,
                    val outerHandlers: HandlerStack,
                    val outerContinuation: Cont,
-                   val context: HandlerContext) {
+                   val context: HandlerContext) : RuntimeFrame {
     constructor(clauses: Map<String, HandlerClause>, env: Env, outerHandlers: HandlerStack, outerContinuation: Cont)
             : this(clauses, env, outerHandlers, outerContinuation, HandlerContext(outerContinuation))
 
-    val exitContinuation: Cont = { value, _ ->
-        bounce(context.leave(), value, outerHandlers)
+    private val outerStates = outerHandlers.filterIsInstance<StateFrame>().map { it.key }.toSet()
+
+    val exitContinuation: Cont = { value, handlers ->
+        val kept = handlers.filterNot { it is StateFrame && it.key !in outerStates }
+        bounce(context.leave(), value, kept)
     }
 
     fun activate(continuation: Cont): HandlerFrame {
@@ -50,4 +55,6 @@ class HandlerContext(private val base: Cont) {
     fun leave(): Cont = if (continuations.isEmpty()) base else continuations.removeAt(continuations.lastIndex)
 }
 
-fun HandlerStack.push(frame: HandlerFrame): HandlerStack = this + frame
+class StateFrame(val key: String, val state: Value) : RuntimeFrame
+
+fun HandlerStack.push(frame: RuntimeFrame): HandlerStack = this + frame
