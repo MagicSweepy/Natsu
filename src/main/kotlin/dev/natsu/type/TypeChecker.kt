@@ -30,6 +30,7 @@ import dev.natsu.syntax.LiteralPattern
 import dev.natsu.syntax.MatchExpr
 import dev.natsu.syntax.ObjectDecl
 import dev.natsu.syntax.OrPattern
+import dev.natsu.syntax.ParentRef
 import dev.natsu.syntax.Pattern
 import dev.natsu.syntax.Span
 import dev.natsu.syntax.StringInterpolationPart
@@ -278,7 +279,11 @@ class TypeChecker(private val universe: TypeUniverse,
             }
         }
         decl.parents.forEach { reference ->
-            reference.arguments.forEach { argument -> infer(argument.value, parentEnv, level) }
+            if (universe.classes.containsKey(reference.name.text.substringAfterLast('.'))) {
+                checkParentArguments(reference, info.parents, parentEnv)
+            } else {
+                reference.arguments.forEach { argument -> infer(argument.value, parentEnv, level) }
+            }
         }
         checkTraitParents(info.methods, info.parents, decl.span)
         checkAbstractImplementations(decl)
@@ -316,19 +321,25 @@ class TypeChecker(private val universe: TypeUniverse,
             val classInfo = universe.classes[name] ?: return@forEach
             if (!classInfo.isOpen)
                 diagnostics.error("Class '${classInfo.name}' is not open and cannot be inherited", reference.span)
-            val parentType = info.parents.firstOrNull { ownerName(it) == name }
-            val arguments = parentType?.let { argumentsOf(it) } ?: emptyList()
-            val constructor = classInfo.constructor ?: return@forEach
-            val type = TypeOps.prune(
-                TypeOps.substitute(constructor.type, parameterMap(classInfo.typeParams, arguments), emptyMap()),
-            ) as? TFun ?: return@forEach
-            if (reference.arguments.size != type.params.size)
-                diagnostics.error("Class '${classInfo.name}' expects ${type.params.size} argument(s), found ${reference.arguments.size}",
-                                  reference.span)
-            reference.arguments.forEachIndexed { index, argument ->
-                val value = infer(argument.value, env, level)
-                type.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
-            }
+            checkParentArguments(reference, info.parents, env)
+        }
+    }
+
+    private fun checkParentArguments(reference: ParentRef, parents: List<Type>, environment: TypeEnv) {
+        val name = reference.name.text.substringAfterLast('.')
+        val classInfo = universe.classes[name] ?: return
+        val parentType = parents.firstOrNull { ownerName(it) == name }
+        val arguments = parentType?.let { argumentsOf(it) } ?: emptyList()
+        val constructor = classInfo.constructor ?: return
+        val type = TypeOps.prune(
+            TypeOps.substitute(constructor.type, parameterMap(classInfo.typeParams, arguments), emptyMap()),
+        ) as? TFun ?: return
+        if (reference.arguments.size != type.params.size)
+            diagnostics.error("Class '${classInfo.name}' expects ${type.params.size} argument(s), found ${reference.arguments.size}",
+                              reference.span)
+        reference.arguments.forEachIndexed { index, argument ->
+            val value = infer(argument.value, environment, level)
+            type.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
         }
     }
 
