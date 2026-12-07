@@ -8,6 +8,8 @@ import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ASTDumper
 import dev.natsu.syntax.Syntax
 import dev.natsu.type.TypeCheck
+import dev.natsu.runtime.Interpreter
+import dev.natsu.runtime.RuntimeError
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -25,7 +27,7 @@ fun main(args: Array<String>) {
 
     when (val command = args[0]) {
         "--version", "-v" -> {
-            println("natsu $VERSION (M2d)")
+            println("natsu $VERSION (M3)")
         }
         "--help", "-h", "help" -> printUsage()
         "check" -> {
@@ -45,6 +47,29 @@ fun main(args: Array<String>) {
             }
             println("OK ${source.path}")
         }
+        "run" -> {
+            val path = requireFile(args, command)
+            val source = readSource(path) ?: exitProcess(2)
+            val parsed = Syntax.parse(source)
+            val resolved = if (parsed.diagnostics.none { it.isError }) Resolve.resolve(source, parsed.module) else null
+            val typeChecked = if (resolved != null && resolved.diagnostics.none { it.isError }) {
+                TypeCheck.check(resolved)
+            } else {
+                null
+            }
+            val diagnostics = parsed.diagnostics + resolved?.diagnostics.orEmpty() + typeChecked?.diagnostics.orEmpty()
+            printDiagnostics(source, diagnostics)
+            if (diagnostics.any { it.isError }) {
+                exitProcess(1)
+            }
+            try {
+                Interpreter(parsed.module).execute()
+            } catch (error: RuntimeError) {
+                printRuntimeError(source, error)
+                exitProcess(1)
+            }
+        }
+        "repl" -> Repl().start()
         "parse" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
@@ -87,6 +112,16 @@ private fun printDiagnostics(source: SourceFile, diagnostics: List<Diagnostic>) 
     }
 }
 
+private fun printRuntimeError(source: SourceFile, error: RuntimeError) {
+    val span = error.span
+    if (span == null) {
+        System.err.println("${source.path}: error: ${error.message}")
+        return
+    }
+    val position = source.position(span.start)
+    System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
+}
+
 private fun configureUtf8Console() {
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
@@ -99,6 +134,8 @@ private fun printUsage() {
 
         Usage:
           natsu check <file.nat>   lex, parse, resolve and type check
+          natsu run <file.nat>     check and run main
+          natsu repl               interactive expressions and declarations
           natsu parse <file.nat>   print AST
           natsu --version
         """.trimIndent(),
