@@ -5,6 +5,7 @@ import dev.natsu.syntax.AssignExpr
 import dev.natsu.syntax.BinaryExpr
 import dev.natsu.syntax.BlockExpr
 import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CatchExpr
 import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.Decl
 import dev.natsu.syntax.DeclStatement
@@ -24,6 +25,7 @@ import dev.natsu.syntax.ModuleAST
 import dev.natsu.syntax.ObjectDecl
 import dev.natsu.syntax.StringInterpolationPart
 import dev.natsu.syntax.StringLiteralExpr
+import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
@@ -93,6 +95,11 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
                 scanExpr(expression.action)
                 expression.clauses.forEach { scanExpr(it.body) }
             }
+            is ThrowExpr         -> scanExpr(expression.value)
+            is CatchExpr         -> {
+                scanExpr(expression.action)
+                scanExpr(expression.handler)
+            }
             is TupleExpr         -> expression.elements.forEach { scanExpr(it) }
             is TupleIndexExpr    -> scanExpr(expression.receiver)
             is StringLiteralExpr -> expression.parts.forEach { part ->
@@ -148,6 +155,11 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
             is HandleExpr        -> {
                 walk(expression.action, false, name, decl)
                 expression.clauses.forEach { walk(it.body, false, name, decl) }
+            }
+            is ThrowExpr         -> walk(expression.value, false, name, decl)
+            is CatchExpr         -> {
+                walk(expression.action, false, name, decl)
+                walk(expression.handler, false, name, decl)
             }
             is FieldAccessExpr   -> walk(expression.receiver, false, name, decl)
             is UnaryExpr         -> walk(expression.operand, false, name, decl)

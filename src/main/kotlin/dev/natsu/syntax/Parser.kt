@@ -878,6 +878,8 @@ class Parser(private val source: SourceFile,
                 }
                 "if"     -> parseIf()
                 "handle" -> parseHandle()
+                "throw"  -> parseThrow()
+                "catch"  -> parseCatch()
                 "match"  -> parseMatch()
                 "super"  -> parseSuper()
                 "var"    -> unsupported(token, "var binding")
@@ -953,6 +955,34 @@ class Parser(private val source: SourceFile,
             diagnostics.error("An if expression must have an else branch", Span(start, lastConsumedEnd()))
         }
         return IfExpr(condition, thenBranch, elseBranch, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseThrow(): Expr {
+        val start = expectKeyword("throw").span.start
+        skipNewlines()
+        val value = parseExpression()
+        return ThrowExpr(value, Span(start, value.span.end))
+    }
+
+    private fun parseCatch(): Expr {
+        val start = expectKeyword("catch").span.start
+        skipNewlines()
+        if (!at(TokenKind.LBRACE)) {
+            fail(current(), "catch must be followed by a '{' action block")
+        }
+        val action = parseBlock()
+        skipNewlines()
+        expectKeyword("with")
+        skipNewlines()
+        expect(TokenKind.LBRACE, "catch handler '{'")
+        skipSeparators()
+        val binding = expectIdentifier("catch binding").text
+        expect(TokenKind.ARROW, "catch handler '->'")
+        skipNewlines()
+        val handler = parseExpression()
+        skipSeparators()
+        expect(TokenKind.RBRACE, "catch handler '}'")
+        return CatchExpr(action, binding, handler, Span(start, lastConsumedEnd()))
     }
 
     private fun parseHandle(): Expr {

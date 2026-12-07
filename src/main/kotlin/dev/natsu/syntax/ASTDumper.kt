@@ -285,6 +285,20 @@ class ASTDumper {
                 }
                 indent--
             }
+            is ThrowExpr -> {
+                line("throw")
+                indent++
+                dumpExpr(expression.value)
+                indent--
+            }
+            is CatchExpr -> {
+                line("catch")
+                indent++
+                dumpExpr(expression.action)
+                line("binding ${expression.binding}")
+                dumpExpr(expression.handler)
+                indent--
+            }
             is MatchExpr -> {
                 line("match")
                 indent++
@@ -491,6 +505,8 @@ class ASTDumper {
         is IfExpr            -> "<if>"
         is LambdaExpr        -> "<lambda>"
         is HandleExpr        -> "<handle>"
+        is ThrowExpr         -> "<throw>"
+        is CatchExpr         -> "<catch>"
         is MatchExpr         -> "<match>"
         is TupleExpr         -> expression.elements.joinToString(", ", prefix = "(", postfix = ")") { inlineExpr(it) }
         is TupleIndexExpr    -> inlineExpr(expression.receiver) + "." + expression.index

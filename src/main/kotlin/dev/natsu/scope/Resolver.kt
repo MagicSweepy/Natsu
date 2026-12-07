@@ -8,6 +8,7 @@ import dev.natsu.syntax.BlockExpr
 import dev.natsu.syntax.BoolLiteralExpr
 import dev.natsu.syntax.ByNeedTypeAST
 import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CatchExpr
 import dev.natsu.syntax.CharLiteralExpr
 import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.ConstructorPattern
@@ -42,6 +43,7 @@ import dev.natsu.syntax.StringInterpolationPart
 import dev.natsu.syntax.StringLiteralExpr
 import dev.natsu.syntax.SuperExpr
 import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
 import dev.natsu.syntax.TuplePattern
@@ -83,7 +85,7 @@ class Resolver(private val source: SourceFile,
 
         val BUILTIN_VALUES = setOf("println", "print", "readln")
         val BUILTIN_TYPES = setOf(
-            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit",
+            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing",
         )
         val PRELUDE_TYPES = setOf("List")
         val BUILTIN_EFFECTS = setOf("io", "exn")
@@ -577,6 +579,15 @@ class Resolver(private val source: SourceFile,
                     inner.define(Symbol(RESUME, SymbolKind.LOCAL, clause.span))
                     resolveExpr(clause.body, inner)
                 }
+            }
+            is ThrowExpr        -> resolveExpr(expression.value, scope)
+            is CatchExpr        -> {
+                resolveExpr(expression.action, scope)
+                val inner = Scope(scope)
+                if (expression.binding != "_") {
+                    inner.define(Symbol(expression.binding, SymbolKind.PARAMETER, expression.span))
+                }
+                resolveExpr(expression.handler, inner)
             }
             is MatchExpr        -> {
                 resolveExpr(expression.scrutinee, scope)

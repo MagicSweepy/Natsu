@@ -14,6 +14,8 @@ val KEYWORDS: Set<String> = setOf(
     "effect",
     "handle",
     "with",
+    "throw",
+    "catch",
     "match",
     "enum",
     "case",

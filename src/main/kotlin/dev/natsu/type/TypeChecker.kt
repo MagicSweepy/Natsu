@@ -7,6 +7,7 @@ import dev.natsu.syntax.BinaryOperator
 import dev.natsu.syntax.BlockExpr
 import dev.natsu.syntax.BoolLiteralExpr
 import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CatchExpr
 import dev.natsu.syntax.CharLiteralExpr
 import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.ConstructorPattern
@@ -33,6 +34,7 @@ import dev.natsu.syntax.Span
 import dev.natsu.syntax.StringInterpolationPart
 import dev.natsu.syntax.StringLiteralExpr
 import dev.natsu.syntax.SuperExpr
+import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
@@ -524,6 +526,8 @@ class TypeChecker(private val universe: TypeUniverse,
         is IfExpr            -> inferIf(expression, env, level)
         is LambdaExpr        -> inferLambda(expression, env, level)
         is HandleExpr        -> inferHandle(expression, env, level)
+        is ThrowExpr         -> inferThrow(expression, env, level)
+        is CatchExpr         -> inferCatch(expression, env, level)
         is MatchExpr         -> inferMatch(expression, env, level)
         is TupleExpr         -> {
             val elements = expression.elements.map { infer(it, env, level) }
@@ -561,6 +565,8 @@ class TypeChecker(private val universe: TypeUniverse,
         }
 
         val target = infer(receiver, env, level)
+        if (isNothing(target.type))
+            return Inferred(TConst("Nothing"), target.row)
         val member = memberType(target.type, expression.name, level, expression.span)
         if (member == null) {
             diagnostics.error("Type ${TypePrinter.print(target.type)} has no member '${expression.name}'", expression.span)
@@ -596,6 +602,11 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val selfCall = callee is VariableExpr && callee.name == currentFunction
         val calleeType = infer(callee, env, level)
+        if (isNothing(calleeType.type)) {
+            val rows = arrayListOf(calleeType.row)
+            expression.arguments.forEach { rows.add(infer(it.value, env, level).row) }
+            return Inferred(TConst("Nothing"), combineRows(rows))
+        }
         val signature = functionType(calleeType.type, expression.arguments.size, expression.span)
         if (expression.arguments.size != signature.params.size) {
             diagnostics.error("Expected ${signature.params.size} argument(s), found ${expression.arguments.size}", expression.span)
@@ -631,6 +642,8 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun inferUnary(expression: UnaryExpr, env: TypeEnv, level: Int): Inferred {
         val operand = infer(expression.operand, env, level)
+        if (isNothing(operand.type))
+            return Inferred(TConst("Nothing"), operand.row)
         val type = TypeOps.prune(operand.type)
         when (expression.operator) {
             UnaryOperator.NOT      -> unifyAt(TConst("Bool"), type, expression.span)
@@ -644,6 +657,8 @@ class TypeChecker(private val universe: TypeUniverse,
         val left = infer(expression.left, env, level)
         val right = infer(expression.right, env, level)
         val row = combineRows(listOf(left.row, right.row))
+        if (isNothing(left.type) || isNothing(right.type))
+            return Inferred(TConst("Nothing"), row)
         when (expression.operator) {
             BinaryOperator.AND,
             BinaryOperator.OR            -> {
@@ -731,7 +746,7 @@ class TypeChecker(private val universe: TypeUniverse,
                     val value = infer(statement.expression, blockEnv, level)
                     rows.add(value.row)
                     if (!isLast) {
-                        unifyAt(TConst("Unit"), value.type, statement.expression.span)
+                        checkType(TConst("Unit"), value.type, statement.expression.span)
                     } else {
                         result = value.type
                     }
@@ -845,8 +860,8 @@ class TypeChecker(private val universe: TypeUniverse,
             return Inferred(thenBranch.type, combineRows(listOf(condition.row, thenBranch.row)))
         }
         val otherwise = infer(elseBranch, env, level)
-        unifyAt(thenBranch.type, otherwise.type, expression.span)
-        return Inferred(thenBranch.type, combineRows(listOf(condition.row, thenBranch.row, otherwise.row)))
+        val type = joinTypes(thenBranch.type, otherwise.type, expression.span)
+        return Inferred(type, combineRows(listOf(condition.row, thenBranch.row, otherwise.row)))
     }
 
     private fun inferLambda(expression: LambdaExpr, env: TypeEnv, level: Int): Inferred {
@@ -893,6 +908,7 @@ class TypeChecker(private val universe: TypeUniverse,
         var result: Type? = null
         val rows = arrayListOf(scrutinee.row)
         expression.branches.forEach { branch ->
+            val current = result
             val branchEnv = env.child()
             branch.pattern?.let { bindPattern(it, scrutinee.type, branchEnv, level) }
             branch.guard?.let { guard ->
@@ -902,11 +918,7 @@ class TypeChecker(private val universe: TypeUniverse,
             }
             val body = infer(branch.body, branchEnv, level)
             rows.add(body.row)
-            if (result == null) {
-                result = body.type
-            } else {
-                unifyAt(result, body.type, branch.body.span)
-            }
+            result = if (current == null) body.type else joinTypes(current, body.type, branch.body.span)
         }
         MatchChecker(universe, diagnostics).check(scrutinee.type, expression)
         return Inferred(result ?: fresh.typeVar(level), combineRows(rows))
@@ -938,6 +950,8 @@ class TypeChecker(private val universe: TypeUniverse,
         val handledEffects = operations.values.map { it.effect }.toSet()
         val remaining = removeHandledRow(action.row, handledEffects, expression.span)
         val clauseRows = arrayListOf<Row>()
+        val actionNothing = isNothing(action.type)
+        var resultConstrained = false
 
         expression.clauses.forEach { clause ->
             val operation = operations[clause.operation] ?: return@forEach
@@ -962,6 +976,8 @@ class TypeChecker(private val universe: TypeUniverse,
             val body = infer(clause.body, clauseEnv, level)
             clauseRows.add(body.row)
             checkType(resultType, body.type, clause.body.span)
+            if (!isNothing(body.type))
+                resultConstrained = true
         }
 
         handledEffects.forEach { effect ->
@@ -974,8 +990,31 @@ class TypeChecker(private val universe: TypeUniverse,
             }
         }
 
-        unifyAt(action.type, resultType, expression.span)
+        if (actionNothing) {
+            if (!resultConstrained)
+                unifyAt(resultType, TConst("Nothing"), expression.span)
+        } else {
+            unifyAt(action.type, resultType, expression.span)
+        }
         return Inferred(resultType, combineRows(listOf(remaining) + clauseRows))
+    }
+
+    private fun inferThrow(expression: ThrowExpr, env: TypeEnv, level: Int): Inferred {
+        val value = infer(expression.value, env, level)
+        checkType(TConst("String"), value.type, expression.value.span)
+        return Inferred(TConst("Nothing"), combineRows(listOf(value.row, ClosedRow(setOf("exn")))))
+    }
+
+    private fun inferCatch(expression: CatchExpr, env: TypeEnv, level: Int): Inferred {
+        val action = infer(expression.action, env, level)
+        val remaining = removeHandledRow(action.row, setOf("exn"), expression.span)
+        val handlerEnv = env.child()
+        if (expression.binding != "_") {
+            handlerEnv.define(expression.binding, ValueInfo(mono(TConst("String"))))
+        }
+        val handler = infer(expression.handler, handlerEnv, level)
+        val resultType = joinTypes(action.type, handler.type, expression.span)
+        return Inferred(resultType, combineRows(listOf(remaining, handler.row)))
     }
 
     private fun removeHandledRow(row: Row, handled: Set<String>, span: Span): Row =
@@ -1262,9 +1301,24 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
+    private fun joinTypes(first: Type, second: Type, span: Span): Type {
+        val left = TypeOps.prune(first)
+        val right = TypeOps.prune(second)
+        if (isNothing(left))
+            return right
+        if (isNothing(right))
+            return left
+        unifyAt(left, right, span)
+        return left
+    }
+
+    private fun isNothing(type: Type): Boolean = (TypeOps.prune(type) as? TConst)?.name == "Nothing"
+
     private fun checkType(expected: Type, actual: Type, span: Span) {
         val expectedType = TypeOps.prune(expected)
         val actualType = TypeOps.prune(actual)
+        if (isNothing(actualType))
+            return
         when {
             expectedType is TFun && actualType is TFun -> {
                 if (expectedType.params.size != actualType.params.size) {
@@ -1497,6 +1551,11 @@ class TypeChecker(private val universe: TypeUniverse,
             is HandleExpr     -> {
                 collectReferences(expression.action, target)
                 expression.clauses.forEach { collectReferences(it.body, target) }
+            }
+            is ThrowExpr      -> collectReferences(expression.value, target)
+            is CatchExpr      -> {
+                collectReferences(expression.action, target)
+                collectReferences(expression.handler, target)
             }
             is MatchExpr      -> {
                 collectReferences(expression.scrutinee, target)

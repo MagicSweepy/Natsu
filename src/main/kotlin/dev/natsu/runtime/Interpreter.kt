@@ -9,6 +9,7 @@ import dev.natsu.syntax.BlockStatement
 import dev.natsu.syntax.BoolLiteralExpr
 import dev.natsu.syntax.ByNeedTypeAST
 import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CatchExpr
 import dev.natsu.syntax.CharLiteralExpr
 import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.ConstructorPattern
@@ -40,6 +41,7 @@ import dev.natsu.syntax.StringLiteralExpr
 import dev.natsu.syntax.StringPart
 import dev.natsu.syntax.StringTextPart
 import dev.natsu.syntax.SuperExpr
+import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
@@ -71,6 +73,7 @@ class Interpreter(private val module: ModuleAST,
     private val done: Cont = { value, _ -> Done(value) }
     private val selfKey = "\$self"
     private val ownerKey = "\$owner"
+    private val throwOperation = "\$throw"
 
     fun execute(): Value {
         initialize()
@@ -392,6 +395,8 @@ class Interpreter(private val module: ModuleAST,
         }
         is LambdaExpr        -> bounce(cont, lambdaClosure(expression, env), handlers)
         is HandleExpr        -> evalHandle(expression, env, handlers, cont)
+        is ThrowExpr         -> evalThrow(expression, env, handlers, cont)
+        is CatchExpr         -> evalCatch(expression, env, handlers, cont)
         is MatchExpr         -> evalMatch(expression, env, handlers, cont)
         is TupleExpr         -> evalElements(expression.elements, env, handlers, arrayListOf()) { values, hs ->
             bounce(cont, VTuple(values), hs)
@@ -642,6 +647,28 @@ class Interpreter(private val module: ModuleAST,
                 bounce(cont, value, handlers)
             }
         }
+        return eval(expression.action, env, handlers.push(frame), actionCont)
+    }
+
+    private fun evalThrow(expression: ThrowExpr, env: Env, handlers: HandlerStack, cont: Cont): Step
+        = eval(expression.value, env, handlers) { value, hs ->
+            val message = value as? VString
+                ?: throw RuntimeError("throw expects a String", expression.span)
+            if (hs.none { it.clauses.containsKey(throwOperation) }) {
+                throw RuntimeError("Uncaught exception: ${message.value}", expression.span)
+            }
+            perform(throwOperation, listOf(message), hs, cont)
+        }
+
+    private fun evalCatch(expression: CatchExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
+        val clause = HandlerClause(
+            throwOperation,
+            listOf(expression.binding),
+            expression.handler,
+            expression.span,
+        )
+        val frame = HandlerFrame(mapOf(throwOperation to clause), env, handlers, cont)
+        val actionCont: Cont = { value, hs -> bounce(cont, value, hs) }
         return eval(expression.action, env, handlers.push(frame), actionCont)
     }
 

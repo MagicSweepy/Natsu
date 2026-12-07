@@ -38,7 +38,9 @@ class TypeUniverse(val moduleScope: ModuleScope,
     val letSchemes = linkedMapOf<String, Scheme>()
 
     private companion object {
-        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit")
+        val BUILTIN_TYPES = setOf(
+            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing",
+        )
     }
 
     fun build(): TypeUniverse {
