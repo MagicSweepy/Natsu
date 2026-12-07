@@ -70,8 +70,9 @@ class TypeUniverse(val moduleScope: ModuleScope,
         = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolve(type, scope, expected)
 
     fun resolveEffect(annotation: EffectAnnotation,
+                      scope: TypeScope = TypeScope(null),
                       rows: RowScope = RowScope(fresh, null)): Row
-        = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolveEffect(annotation)
+        = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolveEffect(annotation, scope)
 
     private fun registerHeaders() {
         BUILTIN_TYPES.forEach { environment.define(TypeHeader.of(it, emptyList())) }
@@ -238,7 +239,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
-        val row = decl.effect?.let { resolveEffect(it, rows) }
+        val row = decl.effect?.let { resolveEffect(it, scope, rows) }
             ?: if (decl.body == null) ClosedRow(emptySet()) else fresh.rowVar(1)
         val type = TFun(paramTypes, resultType, row)
         val scheme = Scheme(classParams + typeParams, rows.variables(), type)
@@ -303,7 +304,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
         globalEnv.define("println", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("print", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("readln", ValueInfo(Scheme(emptyList(), emptyList(), TFun(emptyList(), TConst("String"), io))))
-        globalEnv.define("panic", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Nothing"), ClosedRow(emptySet())))))
+        val panicPayload = fresh.typeVar(0)
+        globalEnv.define("panic", ValueInfo(Scheme(listOf(panicPayload), emptyList(), TFun(listOf(panicPayload), TConst("Nothing"), ClosedRow(emptySet())))))
     }
 
     private fun defineImportedValues() {

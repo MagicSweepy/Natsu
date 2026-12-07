@@ -1319,7 +1319,7 @@ class Parser(private val source: SourceFile,
 
         if (match(TokenKind.LPAREN)) {
             skipNewlines()
-            val labels = arrayListOf<String>()
+            val labels = arrayListOf<EffectLabel>()
             var rowVariable: String? = null
 
             while (!at(TokenKind.RPAREN) && !at(TokenKind.EOF)) {
@@ -1328,7 +1328,7 @@ class Parser(private val source: SourceFile,
                     rowVariable = expectIdentifier("effect row variable").text
                     break
                 }
-                labels.add(expectIdentifier("effect name").text)
+                labels.add(parseEffectLabel())
                 if (match(TokenKind.COMMA)) {
                     skipNewlines()
                     continue
@@ -1345,11 +1345,18 @@ class Parser(private val source: SourceFile,
             return EffectAnnotation(false, labels, rowVariable, Span(start, lastConsumedEnd()))
         }
 
-        val label = expectIdentifier("effect name").text
-        if (label.first().isUpperCase()) {
-            return EffectAnnotation(false, emptyList(), label, Span(start, lastConsumedEnd()))
+        val label = expectIdentifier("effect name")
+        if (label.text.first().isUpperCase()) {
+            return EffectAnnotation(false, emptyList(), label.text, Span(start, lastConsumedEnd()))
         }
-        return EffectAnnotation(false, listOf(label), null, Span(start, lastConsumedEnd()))
+        return EffectAnnotation(false, listOf(parseEffectLabel(label)), null, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseEffectLabel(): EffectLabel = parseEffectLabel(expectIdentifier("effect name"))
+
+    private fun parseEffectLabel(identifier: Token): EffectLabel {
+        val arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
+        return EffectLabel(identifier.text, arguments, Span(identifier.span.start, lastConsumedEnd()))
     }
 
     private fun parseQualifiedName(): QualifiedName {

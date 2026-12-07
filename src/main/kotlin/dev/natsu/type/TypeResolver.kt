@@ -7,6 +7,7 @@ import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.Decl
 import dev.natsu.syntax.EffectAnnotation
 import dev.natsu.syntax.EffectDecl
+import dev.natsu.syntax.EffectLabel
 import dev.natsu.syntax.EnumDecl
 import dev.natsu.syntax.FunctionTypeAST
 import dev.natsu.syntax.NamedTypeAST
@@ -31,7 +32,7 @@ class TypeResolver(private val fresh: Fresh,
         is FunctionTypeAST -> {
             val params = type.params.map { resolve(it, scope, Star) }
             val result = resolve(type.result, scope, Star)
-            val row = type.effect?.let { resolveEffect(it) } ?: ClosedRow(emptySet())
+            val row = type.effect?.let { resolveEffect(it, scope) } ?: ClosedRow(emptySet())
             checkKind(Star, expected, type.span)
             TFun(params, result, row)
         }
@@ -52,14 +53,35 @@ class TypeResolver(private val fresh: Fresh,
         is ByNeedTypeAST   -> resolve(type.type, scope, expected)
     }
 
-    fun resolveEffect(annotation: EffectAnnotation): Row {
-        val labels = annotation.labels.toSet()
+    fun resolveEffect(annotation: EffectAnnotation, scope: TypeScope): Row {
+        val labels = annotation.labels.map { label -> resolveEffectLabel(label, scope) }.toSet()
         val variable = annotation.rowVariable
         return if (variable == null) {
             ClosedRow(labels)
         } else {
             OpenRow(labels, rows.findOrCreate(variable, level, rigid = true))
         }
+    }
+
+    private fun resolveEffectLabel(label: EffectLabel, scope: TypeScope): String {
+        if (label.name != "exn") {
+            if (label.arguments.isNotEmpty()) {
+                diagnostics.error("Effect '${label.name}' does not take type parameters", label.span)
+            }
+            return label.name
+        }
+        val payload = when (label.arguments.size) {
+            0    -> TConst("String")
+            1    -> resolve(label.arguments[0], scope, Star)
+            else -> {
+                diagnostics.error("Exception effect takes one payload type", label.span)
+                TConst("String")
+            }
+        }
+        if (TypeOps.freeTypeVars(payload).any { it.rigid }) {
+            diagnostics.error("Exception payload cannot contain type parameters", label.span)
+        }
+        return environment.exceptionLabel(payload)
     }
 
     private fun resolveNamed(type: NamedTypeAST, scope: TypeScope, expected: Kind): Type {

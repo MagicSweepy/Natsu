@@ -437,7 +437,7 @@ class Resolver(private val source: SourceFile,
         currentTypeParams = typeParams
         decl.params.forEach { resolveType(it.type, typeParams) }
         decl.returnType?.let { resolveType(it, typeParams) }
-        decl.effect?.let { resolveEffectAnnotation(it) }
+        decl.effect?.let { resolveEffectAnnotation(it, typeParams) }
 
         val scope = Scope(enclosing)
         decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
@@ -841,7 +841,7 @@ class Resolver(private val source: SourceFile,
             is FunctionTypeAST  -> {
                 type.params.forEach { resolveType(it, typeParams) }
                 resolveType(type.result, typeParams)
-                type.effect?.let { resolveEffectAnnotation(it) }
+                type.effect?.let { resolveEffectAnnotation(it, typeParams) }
             }
             is TupleTypeAST     -> type.elements.forEach { resolveType(it, typeParams) }
             is UnitTypeAST      -> Unit
@@ -854,17 +854,18 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun resolveEffectAnnotation(annotation: EffectAnnotation) {
+    private fun resolveEffectAnnotation(annotation: EffectAnnotation, typeParams: Set<String>) {
         annotation.labels.forEach { label ->
-            if (label in BUILTIN_EFFECTS)
+            label.arguments.forEach { resolveType(it, typeParams) }
+            if (label.name in BUILTIN_EFFECTS)
                 return@forEach
-            val symbol = types.lookup(label) ?: imports.types(label).firstOrNull()
+            val symbol = types.lookup(label.name) ?: imports.types(label.name).firstOrNull()
             if (symbol == null) {
                 if (!imports.acceptsUnknownTypes) {
-                    diagnostics.error("Unknown effect '$label'", annotation.span)
+                    diagnostics.error("Unknown effect '${label.name}'", annotation.span)
                 }
             } else if (symbol.kind != SymbolKind.EFFECT) {
-                diagnostics.error("'$label' is not an effect", annotation.span)
+                diagnostics.error("'${label.name}' is not an effect", annotation.span)
             }
         }
     }

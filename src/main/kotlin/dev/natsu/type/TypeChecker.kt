@@ -73,7 +73,6 @@ class TypeChecker(private val universe: TypeUniverse,
     private val localFunctionSignatureMap = IdentityHashMap<FunctionDecl, FunctionSignature>()
     private val localExposeParameterMap = IdentityHashMap<ExposeDecl, List<Type>>()
     private val localObjectInfos = linkedMapOf<String, ObjectInfo>()
-    private val exceptionType: TVar = fresh.typeVar(0)
 
     val expressionTypes: Map<Expr, Type>
         get() = expressionTypeMap
@@ -855,9 +854,9 @@ class TypeChecker(private val universe: TypeUniverse,
         val signature = universe.signatureOf(main) ?: return
         val row = TypeOps.pruneRow(signature.row)
         val labels = TypeOps.rowLabels(row)
-        val extra = labels - setOf("io")
+        val extra = labels.filter { labelName(it) != "io" }
         extra.forEach { label ->
-            diagnostics.error("unhandled effect '$label' in main", main.span)
+            diagnostics.error("unhandled effect '${labelText(label)}' in main", main.span)
         }
         if (row is RowVar || row is OpenRow) {
             diagnostics.error("ambiguous effect row; add an annotation to main", main.span)
@@ -1266,7 +1265,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { universe.resolveType(it.type, typeScope, rows) }
         val resultType = decl.returnType?.let { universe.resolveType(it, typeScope, rows) } ?: fresh.typeVar(creationLevel)
-        val row = decl.effect?.let { universe.resolveEffect(it, rows) } ?: fresh.rowVar(creationLevel)
+        val row = decl.effect?.let { universe.resolveEffect(it, typeScope, rows) } ?: fresh.rowVar(creationLevel)
         val type = TFun(paramTypes, resultType, row)
         val scheme = Scheme(classParams + typeParams, rows.variables(), type)
         return FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, typeScope, owner, true)
@@ -1432,36 +1431,53 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun inferThrow(expression: ThrowExpr, env: TypeEnv, level: Int): Inferred {
         val value = infer(expression.value, env, level)
         val payload = TypeOps.prune(value.type)
-        when {
-            isNothing(payload)                                        -> Unit
-            TypeOps.freeTypeVars(payload).any { it.rigid }            ->
-                diagnostics.error("Exception payload cannot contain type parameters", expression.value.span)
-            else                                                      -> unifyAt(exceptionType, payload, expression.value.span)
+        if (TypeOps.freeTypeVars(payload).any { it.rigid }) {
+            diagnostics.error("Exception payload cannot contain type parameters", expression.value.span)
         }
-        return Inferred(TConst("Nothing"), combineRows(listOf(value.row, ClosedRow(setOf("exn")))))
+        val label = universe.environment.exceptionLabel(payload)
+        return Inferred(TConst("Nothing"), combineRows(listOf(value.row, ClosedRow(setOf(label)))))
     }
 
     private fun inferCatch(expression: CatchExpr, env: TypeEnv, level: Int): Inferred {
         val action = infer(expression.action, env, level)
+        val payload = exceptionPayload(action.row, expression.span)
         val remaining = removeHandledRow(action.row, setOf("exn"), expression.span)
         val handlerEnv = env.child()
         if (expression.binding != "_") {
-            handlerEnv.define(expression.binding, ValueInfo(mono(exceptionType)))
+            handlerEnv.define(expression.binding, ValueInfo(mono(payload)))
         }
         val handler = infer(expression.handler, handlerEnv, level)
         val resultType = joinTypes(action.type, handler.type, expression.span)
         return Inferred(resultType, combineRows(listOf(remaining, handler.row)))
     }
 
-    private fun removeHandledRow(row: Row, handled: Set<String>, span: Span): Row =
-        when (val pruned = TypeOps.pruneRow(row)) {
-            is ClosedRow -> ClosedRow(pruned.labels - handled)
+    private fun exceptionPayload(row: Row, span: Span): Type {
+        val payload = fresh.typeVar(level)
+        TypeOps.rowLabels(TypeOps.pruneRow(row))
+            .filter { labelName(it) == "exn" }
+            .sorted()
+            .forEach { label ->
+                universe.environment.exceptionPayload(label)?.let { type -> unifyAt(payload, type, span) }
+            }
+        return payload
+    }
+
+    private fun labelName(label: String): String = label.substringBefore(':')
+
+    private fun labelText(label: String): String =
+        if (label.startsWith("exn:")) "exn[${label.removePrefix("exn:")}]" else label
+
+    private fun removeHandledRow(row: Row, handled: Set<String>, span: Span): Row {
+        val pruned = TypeOps.pruneRow(row)
+        val present = TypeOps.rowLabels(pruned).map { labelName(it) }.toSet()
+        return when (pruned) {
+            is ClosedRow -> ClosedRow(pruned.labels.filterNot { labelName(it) in handled }.toSet())
             is OpenRow   -> {
-                val missing = handled - pruned.labels
+                val missing = handled - present
                 if (missing.isNotEmpty() && pruned.tail is RowVar) {
                     diagnostics.error("ambiguous effect row; add an effect annotation", span)
                 }
-                OpenRow(pruned.labels - handled, pruned.tail)
+                OpenRow(pruned.labels.filterNot { labelName(it) in handled }.toSet(), pruned.tail)
             }
             is RowVar    -> {
                 if (handled.isNotEmpty()) {
@@ -1470,6 +1486,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 pruned
             }
         }
+    }
 
     private fun checkIrrefutableLet(pattern: Pattern, span: Span) {
         if (!isIrrefutable(pattern)) {
@@ -1881,7 +1898,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val extra = actualLabels - expectedLabels
         if (expectedRow is ClosedRow) {
             if (extra.isNotEmpty()) {
-                diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                diagnostics.error("Unhandled effect '${labelText(extra.first())}'", span)
                 return
             }
             if (actualRow is OpenRow) {
@@ -1895,7 +1912,7 @@ class TypeChecker(private val universe: TypeUniverse,
             val tail = expectedOpen.tail
             if (extra.isNotEmpty()) {
                 if (tail is RowVar && tail.rigid) {
-                    diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                    diagnostics.error("Unhandled effect '${labelText(extra.first())}'", span)
                     return
                 }
                 try {
@@ -1916,7 +1933,7 @@ class TypeChecker(private val universe: TypeUniverse,
         if (extra.isNotEmpty()) {
             val tail = expectedOpen.tail
             if (tail is RowVar && tail.rigid) {
-                diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                diagnostics.error("Unhandled effect '${labelText(extra.first())}'", span)
                 return
             }
             val freshTail = fresh.rowVar(level)

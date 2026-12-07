@@ -22,5 +22,8 @@ object TypePrinter {
     }
 
     private fun formatRow(labels: Set<String>): String
-        = if (labels.size == 1) labels.first() else labels.sorted().joinToString(", ", "(", ")")
+        = if (labels.size == 1) formatLabel(labels.first()) else labels.map { formatLabel(it) }.sorted().joinToString(", ", "(", ")")
+
+    private fun formatLabel(label: String): String
+        = if (label.startsWith("exn:")) "exn[${label.removePrefix("exn:")}]" else label
 }

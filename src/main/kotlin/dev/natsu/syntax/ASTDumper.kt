@@ -439,14 +439,17 @@ class ASTDumper {
     private fun effectText(effect: EffectAnnotation): String = when {
         effect.pure                                           -> "@pure"
         effect.labels.isEmpty() && effect.rowVariable != null -> "@${effect.rowVariable}"
-        effect.rowVariable == null && effect.labels.size == 1 -> "@${effect.labels.first()}"
+        effect.rowVariable == null && effect.labels.size == 1 -> "@${effectLabelText(effect.labels.first())}"
         else                                                  -> buildString {
             append("@(")
-            append(effect.labels.joinToString(", "))
+            append(effect.labels.joinToString(", ") { effectLabelText(it) })
             effect.rowVariable?.let { append(" | ").append(it) }
             append(')')
         }
     }
+
+    private fun effectLabelText(label: EffectLabel): String
+        = label.name + if (label.arguments.isEmpty()) "" else label.arguments.joinToString(", ", "[", "]") { typeText(it) }
 
     private fun modifiersText(modifiers: Modifiers): String = buildString {
         if (modifiers.visibility != Visibility.PUBLIC) {
