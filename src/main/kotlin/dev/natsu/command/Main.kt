@@ -25,7 +25,7 @@ fun main(args: Array<String>) {
 
     when (val command = args[0]) {
         "--version", "-v" -> {
-            println("natsu $VERSION (M2b)")
+            println("natsu $VERSION (M2c)")
         }
         "--help", "-h", "help" -> printUsage()
         "check" -> {

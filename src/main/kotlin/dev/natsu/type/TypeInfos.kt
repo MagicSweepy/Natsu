@@ -36,6 +36,11 @@ class CaseInfo(val name: String,
                val scheme: Scheme,
                val fieldNames: List<String?>)
 
+class ExposeInfo(val name: String,
+                 val typeParams: List<TVar>,
+                 val target: Type,
+                 val methods: Map<String, MethodInfo>)
+
 class EffectInfo(val name: String,
                  val typeParams: List<TVar>,
                  val operations: Map<String, OperationInfo>)

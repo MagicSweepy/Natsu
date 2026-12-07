@@ -55,13 +55,57 @@ class TypeChecker(private val universe: TypeUniverse,
     private var currentTypes: TypeScope = TypeScope(null)
     private var currentClass: String? = null
     private val inferred = linkedMapOf<String, Type>()
+    private val checkedSignatures = arrayListOf<FunctionSignature>()
+    private val checkedRows = IdentityHashMap<FunctionSignature, Row>()
+    private val pendingRows = arrayListOf<PendingRow>()
+
+    private data class PendingRow(val actual: Row, val expected: Row, val span: Span)
 
     fun check(): Map<String, Type> {
         checkTopLevel()
         checkTypeMembers()
+        checkEffectRows()
+        checkPendingRows()
+        checkAmbiguousRows()
         checkMain()
         collectInferred()
         return inferred
+    }
+
+    private fun checkPendingRows() {
+        pendingRows.forEach { pending ->
+            val actual = TypeOps.pruneRow(pending.actual)
+            if (actual is RowVar || (actual is OpenRow && hasUnboundTail(actual.tail))) {
+                diagnostics.error("Ambiguous effect row; add an effect annotation", pending.span)
+            } else {
+                subsumeRow(pending.actual, pending.expected, pending.span, defer = false)
+            }
+        }
+    }
+
+    private fun hasUnboundTail(row: Row): Boolean = when (val pruned = TypeOps.pruneRow(row)) {
+        is RowVar    -> true
+        is OpenRow   -> hasUnboundTail(pruned.tail)
+        is ClosedRow -> false
+    }
+
+    private fun checkEffectRows() {
+        checkedSignatures.forEach { signature ->
+            if (signature.decl.effect == null || signature.decl.body == null)
+                return@forEach
+            val bodyRow = checkedRows[signature] ?: return@forEach
+            subsumeRow(bodyRow, signature.row, signature.decl.span)
+        }
+    }
+
+    private fun checkAmbiguousRows() {
+        checkedSignatures.forEach { signature ->
+            if (signature.decl.body == null || signature.decl.effect != null)
+                return@forEach
+            if (hasAmbiguousRow(signature.row, signature)) {
+                diagnostics.error("ambiguous effect row; add an effect annotation", signature.decl.span)
+            }
+        }
     }
 
     private fun checkTopLevel() {
@@ -118,19 +162,22 @@ class TypeChecker(private val universe: TypeUniverse,
         level = previousLevel
         currentTypes = previousTypes
 
-        unifyAt(signature.resultType, result.type, body.span)
+        checkedSignatures.add(signature)
+        checkedRows[signature] = result.row
+        checkType(signature.resultType, result.type, body.span)
         if (signature.decl.effect == null) {
             try {
                 unifier.unifyRow(signature.row, result.row)
             } catch (_: RowMismatchException) {
                 diagnostics.error("ambiguous effect row; add an effect annotation", signature.decl.span)
             }
-        } else {
-            checkRow(result.row, signature.row, signature.decl.span)
         }
     }
 
     private fun checkTopLevelLet(decl: LetDecl) {
+        if (decl.byHandler != null) {
+            diagnostics.error("Mutable state bindings are only allowed inside functions", decl.span)
+        }
         val previousLevel = level
         level = 1
         if (decl.pattern != null) {
@@ -145,7 +192,11 @@ class TypeChecker(private val universe: TypeUniverse,
             val initializer = decl.initializer
             if (initializer != null) {
                 val result = infer(initializer, env, level)
-                unifyAt(expected, result.type, initializer.span)
+                if (decl.type != null) {
+                    checkType(expected, result.type, initializer.span)
+                } else {
+                    unifyAt(expected, result.type, initializer.span)
+                }
                 if (decl.type == null && isValue(initializer)) {
                     env.define(decl.name, ValueInfo(generalizeValue(expected, info?.isMutable ?: false, 0)))
                 }
@@ -193,6 +244,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 else            -> Unit
             }
         }
+        checkTraitParents(info.methods, info.parents, decl.span)
         currentClass = previousClass
         currentTypes = previousTypes
     }
@@ -213,6 +265,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 else            -> Unit
             }
         }
+        checkTraitParents(info.methods, info.parents, decl.span)
         currentClass = previousClass
     }
 
@@ -250,38 +303,154 @@ class TypeChecker(private val universe: TypeUniverse,
                 universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
             }
         }
+        checkTraitParents(info.methods, info.parents, decl.span)
         currentClass = previousClass
         currentTypes = previousTypes
     }
 
     private fun checkExposeMembers(decl: ExposeDecl) {
-        val typeScope = TypeScope(null)
-        decl.typeParams.forEach { parameter ->
-            val kind = if (parameter.kindParams.isEmpty()) Star else Arrow(parameter.kindParams.size)
-            val variable = fresh.typeVar(level, kind, parameter.name, rigid = true)
-            typeScope.define(parameter.name, TypeParamInfo(variable))
-        }
+        val exposeInfo = universe.exposes[decl.name] ?: return
+        val typeScope = typeScopeFor(exposeInfo.typeParams)
         val memberEnv = env.child()
         decl.params.forEach { parameter ->
             val type = universe.resolveType(parameter.type, typeScope)
             memberEnv.define(parameter.name, ValueInfo(mono(type)))
         }
+        val signatures = linkedMapOf<String, FunctionSignature>()
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
-                val signature = localSignature(member, memberEnv, emptyList(), decl.name, typeScope)
-                checkFunctionBody(signature, memberEnv, 1)
-                memberEnv.define(member.name, ValueInfo(generalize(signature, 0)))
+                val signature = universe.signatureOf(member) ?: return@forEach
+                signatures[member.name] = signature
+                memberEnv.define(member.name, ValueInfo(signature.scheme))
             }
         }
+        signatures.values.forEach { checkFunctionBody(it, memberEnv, 1) }
+        checkExposeInterface(exposeInfo, decl.span)
+    }
+
+    private fun checkLocalExpose(decl: ExposeDecl, env: TypeEnv, level: Int) {
+        val typeScope = TypeScope(currentTypes)
+        val typeParams = decl.typeParams.map { parameter ->
+            val kind = if (parameter.kindParams.isEmpty()) Star else Arrow(parameter.kindParams.size)
+            val variable = fresh.typeVar(level, kind, parameter.name, rigid = true)
+            typeScope.define(parameter.name, TypeParamInfo(variable))
+            variable
+        }
+        val paramTypes = decl.params.map { universe.resolveType(it.type, typeScope) }
+        val target = universe.resolveType(decl.type, typeScope)
+        val valueType = if (decl.params.isNotEmpty() || decl.hasParameterList) {
+            TFun(paramTypes, target, ClosedRow(emptySet()))
+        } else {
+            target
+        }
+        env.define(decl.name, ValueInfo(Scheme(typeParams, emptyList(), valueType)))
+
+        val memberEnv = env.child()
+        decl.params.forEachIndexed { index, parameter ->
+            memberEnv.define(parameter.name, ValueInfo(mono(paramTypes[index])))
+        }
+        val signatures = linkedMapOf<String, FunctionSignature>()
+        decl.members.forEach { member ->
+            if (member is FunctionDecl) {
+                val signature = localSignature(member, memberEnv, typeParams, decl.name, typeScope)
+                signatures[member.name] = signature
+                memberEnv.define(member.name, ValueInfo(signature.scheme))
+            }
+        }
+        signatures.values.forEach { checkFunctionBody(it, memberEnv, level + 1) }
+        val methods = linkedMapOf<String, MethodInfo>()
+        signatures.forEach { (name, signature) ->
+            val method = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
+            methods[name] = MethodInfo(typeParams, signature.scheme, method.modifiers.visibility)
+        }
+        checkExposeInterface(ExposeInfo(decl.name, typeParams, target, methods), decl.span)
+    }
+
+    private fun checkExposeInterface(info: ExposeInfo, span: Span) {
+        val target = TypeOps.prune(info.target)
+        val traitName = traitNameOf(target) ?: return
+        val arguments = argumentsOf(target)
+        val trait = universe.traits[traitName]
+        if (trait == null) {
+            diagnostics.error("Expose target '$traitName' is not a trait", span)
+            return
+        }
+        if (arguments.size != trait.typeParams.size) {
+            diagnostics.error("Trait '$traitName' expects ${trait.typeParams.size} type argument(s), found ${arguments.size}", span)
+            return
+        }
+        trait.methods.forEach { (methodName, expected) ->
+            val actual = info.methods[methodName]
+            if (actual == null) {
+                diagnostics.error("Missing member '$methodName' for trait '$traitName'", span)
+                return@forEach
+            }
+            checkMethodConformance(expected, actual, trait, arguments, span)
+        }
+        info.methods.keys.forEach { methodName ->
+            if (trait.methods[methodName] == null) {
+                diagnostics.error("Member '$methodName' is not part of trait '$traitName'", span)
+            }
+        }
+    }
+
+    private fun checkTraitParents(methods: Map<String, MethodInfo>,
+                                  parents: List<Type>,
+                                  span: Span) {
+        parents.forEach { parent ->
+            val traitName = traitNameOf(TypeOps.prune(parent)) ?: return@forEach
+            val trait = universe.traits[traitName] ?: return@forEach
+            val arguments = argumentsOf(TypeOps.prune(parent))
+            if (arguments.size != trait.typeParams.size)
+                return@forEach
+            trait.methods.forEach { (methodName, expected) ->
+                val actual = methods[methodName]
+                if (actual == null) {
+                    diagnostics.error("Missing member '$methodName' for trait '$traitName'", span)
+                } else {
+                    checkMethodConformance(expected, actual, trait, arguments, span)
+                }
+            }
+        }
+    }
+
+    private fun checkMethodConformance(expected: MethodInfo,
+                                       actual: MethodInfo,
+                                       trait: TraitInfo,
+                                       arguments: List<Type>,
+                                       span: Span) {
+        val expectedType = TypeOps.substitute(expected.scheme.type, parameterMap(trait.typeParams, arguments), emptyMap())
+        val expectedVars = expected.scheme.typeVars - trait.typeParams.toSet()
+        val actualVars = actual.scheme.typeVars - actual.classParams.toSet()
+        val expectedInstance = instantiate(Scheme(expectedVars, expected.scheme.rowVars, expectedType), level)
+        val actualInstance = instantiate(Scheme(actualVars, actual.scheme.rowVars, actual.scheme.type), level)
+        checkType(expectedInstance, actualInstance, span)
+    }
+
+    private fun traitNameOf(type: Type): String? = when (type) {
+        is TConst -> type.name
+        is TApp   -> (TypeOps.prune(type.const) as? TConst)?.name
+        else      -> null
+    }
+
+    private fun argumentsOf(type: Type): List<Type> = when (type) {
+        is TApp  -> type.args
+        is TConst -> emptyList()
+        else     -> emptyList()
     }
 
     private fun checkMemberLet(decl: LetDecl, memberEnv: TypeEnv) {
         val initializer = decl.initializer ?: return
         val result = infer(initializer, memberEnv, level)
-        val expected = decl.type?.let { universe.resolveType(it) }
+        val annotation = decl.type?.let { universe.resolveType(it, currentTypes) }
+        val expected = annotation
             ?: memberEnv.lookupLocal(decl.name)?.scheme?.type
             ?: result.type
-        unifyAt(expected, result.type, initializer.span)
+        if (annotation != null) {
+            checkType(expected, result.type, initializer.span)
+        } else {
+            unifyAt(expected, result.type, initializer.span)
+        }
         memberEnv.define(decl.name, ValueInfo(mono(expected), isMutable = decl.byHandler != null))
     }
 
@@ -409,7 +578,7 @@ class TypeChecker(private val universe: TypeUniverse,
         expression.arguments.forEachIndexed { index, argument ->
             val value = infer(argument.value, env, level)
             rows.add(value.row)
-            signature.params.getOrNull(index)?.let { unifyAt(it, value.type, argument.value.span) }
+            signature.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
         }
         return Inferred(signature.result, combineRows(rows))
     }
@@ -514,7 +683,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 if (!info.isMutable) {
                     diagnostics.error("Cannot assign to immutable binding '${target.name}'", target.span)
                 }
-                unifyAt(info.scheme.type, value.type, expression.span)
+                checkType(info.scheme.type, value.type, expression.span)
             }
         } else {
             diagnostics.error("Assignment target must be a mutable local binding", target.span)
@@ -565,7 +734,11 @@ class TypeChecker(private val universe: TypeUniverse,
                     val initializer = decl.initializer ?: decl.byHandler?.initial
                     if (initializer != null) {
                         val value = infer(initializer, env, innerLevel)
-                        unifyAt(expected, value.type, initializer.span)
+                        if (annotation != null) {
+                            checkType(annotation, value.type, initializer.span)
+                        } else {
+                            unifyAt(expected, value.type, initializer.span)
+                        }
                         val scheme = if (decl.type == null && decl.byHandler == null && isValue(initializer)) {
                             generalizeValue(expected, false, level)
                         } else {
@@ -590,6 +763,11 @@ class TypeChecker(private val universe: TypeUniverse,
 
             is ObjectDecl   -> {
                 env.define(decl.name, ValueInfo(mono(TConst(decl.name))))
+                null
+            }
+
+            is ExposeDecl   -> {
+                checkLocalExpose(decl, env, level)
                 null
             }
 
@@ -706,6 +884,9 @@ class TypeChecker(private val universe: TypeUniverse,
         val action = infer(expression.action, env, level)
         val resultType = fresh.typeVar(level)
         val operations = linkedMapOf<String, OperationInfo>()
+        val actionRow = TypeOps.pruneRow(action.row)
+        val actionLabels = TypeOps.rowLabels(actionRow)
+        val actionClosed = actionRow is ClosedRow
 
         expression.clauses.forEach { clause ->
             val operation = findOperation(clause.operation)
@@ -713,11 +894,17 @@ class TypeChecker(private val universe: TypeUniverse,
                 diagnostics.error("Unknown effect operation '${clause.operation}'", clause.span)
             } else {
                 operations[clause.operation] = operation
+                if (actionClosed && operation.effect !in actionLabels) {
+                    diagnostics.warning(
+                        "unused handler clause for operation '${clause.operation}'",
+                        clause.span,
+                    )
+                }
             }
         }
 
         val handledEffects = operations.values.map { it.effect }.toSet()
-        val remaining = unifier.removeLabels(action.row, handledEffects)
+        val remaining = removeHandledRow(action.row, handledEffects, expression.span)
         val clauseRows = arrayListOf<Row>()
 
         expression.clauses.forEach { clause ->
@@ -742,10 +929,12 @@ class TypeChecker(private val universe: TypeUniverse,
             clauseEnv.define("resume", ValueInfo(mono(resume)))
             val body = infer(clause.body, clauseEnv, level)
             clauseRows.add(body.row)
-            unifyAt(resultType, body.type, clause.body.span)
+            checkType(resultType, body.type, clause.body.span)
         }
 
         handledEffects.forEach { effect ->
+            if (actionClosed && effect !in actionLabels)
+                return@forEach
             universe.effects[effect]?.operations?.keys?.forEach { operation ->
                 if (expression.clauses.none { it.operation == operation }) {
                     diagnostics.error("Missing clause for operation '$operation'", expression.span)
@@ -756,6 +945,24 @@ class TypeChecker(private val universe: TypeUniverse,
         unifyAt(action.type, resultType, expression.span)
         return Inferred(resultType, combineRows(listOf(remaining) + clauseRows))
     }
+
+    private fun removeHandledRow(row: Row, handled: Set<String>, span: Span): Row =
+        when (val pruned = TypeOps.pruneRow(row)) {
+            is ClosedRow -> ClosedRow(pruned.labels - handled)
+            is OpenRow   -> {
+                val missing = handled - pruned.labels
+                if (missing.isNotEmpty() && pruned.tail is RowVar) {
+                    diagnostics.error("ambiguous effect row; add an effect annotation", span)
+                }
+                OpenRow(pruned.labels - handled, pruned.tail)
+            }
+            is RowVar    -> {
+                if (handled.isNotEmpty()) {
+                    diagnostics.error("ambiguous effect row; add an effect annotation", span)
+                }
+                pruned
+            }
+        }
 
     private fun bindPattern(pattern: Pattern, expected: Type, env: TypeEnv, level: Int) {
         patternBindings(pattern, expected, level).forEach { (name, type) ->
@@ -1004,44 +1211,137 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-    private fun checkRow(actual: Row, expected: Row, span: Span) {
-        val left = TypeOps.pruneRow(actual)
-        val right = TypeOps.pruneRow(expected)
-        if (right is RowVar) {
+    private fun checkType(expected: Type, actual: Type, span: Span) {
+        val expectedType = TypeOps.prune(expected)
+        val actualType = TypeOps.prune(actual)
+        when {
+            expectedType is TFun && actualType is TFun -> {
+                if (expectedType.params.size != actualType.params.size) {
+                    diagnostics.error("Expected a function of ${expectedType.params.size} parameter(s), found ${actualType.params.size}", span)
+                    return
+                }
+                expectedType.params.zip(actualType.params).forEach { (expectedParam, actualParam) ->
+                    unifyAt(expectedParam, actualParam, span)
+                }
+                checkType(expectedType.result, actualType.result, span)
+                subsumeRow(actualType.row, expectedType.row, span, defer = true)
+            }
+            expectedType is TTuple && actualType is TTuple && expectedType.elements.size == actualType.elements.size -> {
+                expectedType.elements.zip(actualType.elements).forEach { (expectedElement, actualElement) ->
+                    checkType(expectedElement, actualElement, span)
+                }
+            }
+            else -> unifyAt(expectedType, actualType, span)
+        }
+    }
+
+    private fun subsumeRow(actual: Row, expected: Row, span: Span, defer: Boolean = false) {
+        val actualRow = TypeOps.pruneRow(actual)
+        val expectedRow = TypeOps.pruneRow(expected)
+        if (expectedRow is RowVar) {
             try {
-                unifier.unifyRow(left, right)
+                unifier.unifyRow(actualRow, expectedRow)
             } catch (_: RowMismatchException) {
                 diagnostics.error("Effect row mismatch", span)
             }
             return
         }
-
-        val actualLabels = TypeOps.rowLabels(left)
-        val expectedLabels = TypeOps.rowLabels(right)
-        val extra = actualLabels - expectedLabels
-        if (extra.isNotEmpty()) {
-            diagnostics.error("Unhandled effect '${extra.first()}'", span)
+        if (defer && expectedRow is ClosedRow) {
+            val labels = TypeOps.rowLabels(actualRow)
+            val extra = labels - TypeOps.rowLabels(expectedRow)
+            if (extra.isEmpty() && (actualRow is RowVar || (actualRow is OpenRow && hasUnboundTail(actualRow.tail)))) {
+                pendingRows.add(PendingRow(actual, expected, span))
+                return
+            }
+        }
+        if (actualRow is RowVar) {
+            diagnostics.error("Ambiguous effect row; add an effect annotation", span)
             return
         }
-        when {
-            left is OpenRow && right is ClosedRow -> {
+
+        val actualLabels = TypeOps.rowLabels(actualRow)
+        val expectedLabels = TypeOps.rowLabels(expectedRow)
+        val extra = actualLabels - expectedLabels
+        if (expectedRow is ClosedRow) {
+            if (extra.isNotEmpty()) {
+                diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                return
+            }
+            if (actualRow is OpenRow) {
                 diagnostics.error("Effect row is too open for the annotation; add an effect row variable", span)
             }
-            left is OpenRow && right is OpenRow   -> {
-                if (left.tail !== right.tail) {
-                    try {
-                        unifier.unifyRow(left.tail, right.tail)
-                    } catch (_: RowMismatchException) {
-                        diagnostics.error("Effect row mismatch", span)
-                    }
+            return
+        }
+
+        val expectedOpen = expectedRow as? OpenRow ?: return
+        if (actualRow is ClosedRow) {
+            val tail = expectedOpen.tail
+            if (extra.isNotEmpty()) {
+                if (tail is RowVar && tail.rigid) {
+                    diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                    return
+                }
+                try {
+                    unifier.unifyRow(tail, ClosedRow(extra))
+                } catch (_: RowMismatchException) {
+                    diagnostics.error("Effect row mismatch", span)
+                }
+            } else if (tail is RowVar && !tail.rigid) {
+                try {
+                    unifier.unifyRow(tail, ClosedRow(emptySet()))
+                } catch (_: RowMismatchException) {
+                    diagnostics.error("Effect row mismatch", span)
                 }
             }
-            left is ClosedRow && right is OpenRow -> Unit
-            left is RowVar                        -> {
-                diagnostics.error("Ambiguous effect row; add an effect annotation", span)
-            }
-            else                                  -> Unit
+            return
         }
+
+        if (extra.isNotEmpty()) {
+            val tail = expectedOpen.tail
+            if (tail is RowVar && tail.rigid) {
+                diagnostics.error("Unhandled effect '${extra.first()}'", span)
+                return
+            }
+            val freshTail = fresh.rowVar(level)
+            try {
+                unifier.unifyRow(tail, OpenRow(extra, freshTail))
+            } catch (_: RowMismatchException) {
+                diagnostics.error("Effect row mismatch", span)
+                return
+            }
+            if (actualRow is OpenRow) {
+                try {
+                    unifier.unifyRow(actualRow.tail, freshTail)
+                } catch (_: RowMismatchException) {
+                    diagnostics.error("Effect row mismatch", span)
+                }
+            }
+            return
+        }
+
+        if (actualRow is OpenRow) {
+            if (actualRow.tail !== expectedOpen.tail) {
+                try {
+                    unifier.unifyRow(actualRow.tail, expectedOpen.tail)
+                } catch (_: RowMismatchException) {
+                    diagnostics.error("Effect row mismatch", span)
+                }
+            }
+        }
+    }
+
+    private fun hasAmbiguousRow(row: Row, signature: FunctionSignature): Boolean {
+        val pruned = TypeOps.pruneRow(row)
+        val tail = when (pruned) {
+            is OpenRow -> pruned.tail
+            is RowVar  -> pruned
+            else       -> return false
+        }
+        if (tail !is RowVar)
+            return false
+        val allowed = linkedSetOf<RowVar>()
+        signature.paramTypes.forEach { allowed.addAll(freeRowVars(it)) }
+        return tail !in allowed
     }
 
     private fun generalize(signature: FunctionSignature, threshold: Int): Scheme {

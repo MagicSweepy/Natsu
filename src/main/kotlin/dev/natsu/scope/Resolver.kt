@@ -76,6 +76,7 @@ class Resolver(private val source: SourceFile,
     private var moduleId = file
     private var access = AccessContext("", file, file)
     private var topLevelIndex = -1
+    private var currentTypeParams: Set<String> = emptySet()
 
     private companion object {
         const val RESUME = "resume"
@@ -432,6 +433,8 @@ class Resolver(private val source: SourceFile,
 
     private fun resolveFunction(decl: FunctionDecl, enclosing: Scope, extraTypes: Set<String>) {
         val typeParams = extraTypes + decl.typeParams.map { it.name }
+        val previousTypes = currentTypeParams
+        currentTypeParams = typeParams
         decl.params.forEach { resolveType(it.type, typeParams) }
         decl.returnType?.let { resolveType(it, typeParams) }
         decl.effect?.let { resolveEffectAnnotation(it) }
@@ -439,6 +442,7 @@ class Resolver(private val source: SourceFile,
         val scope = Scope(enclosing)
         decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
         decl.body?.let { resolveExpr(it, scope) }
+        currentTypeParams = previousTypes
     }
 
     private fun resolveEffect(decl: EffectDecl) {
@@ -495,15 +499,15 @@ class Resolver(private val source: SourceFile,
         access = previous
     }
 
-    private fun resolveExpose(decl: ExposeDecl) {
+    private fun resolveExpose(decl: ExposeDecl, enclosing: Scope = values) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name)
-        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val typeParams = currentTypeParams + decl.typeParams.map { it.name }.toSet()
 
         decl.params.forEach { resolveType(it.type, typeParams) }
         resolveType(decl.type, typeParams)
 
-        val scope = Scope(values)
+        val scope = Scope(enclosing)
         decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
@@ -657,7 +661,7 @@ class Resolver(private val source: SourceFile,
                     checkLocalVisibility(decl)
                     when (decl) {
                         is LetDecl      -> {
-                            decl.type?.let { resolveType(it, emptySet()) }
+                            decl.type?.let { resolveType(it, currentTypeParams) }
                             decl.initializer?.let { resolveExpr(it, scope) }
                             decl.byHandler?.let { resolveExpr(it.initial, scope) }
                             if (decl.pattern != null) {
@@ -669,7 +673,7 @@ class Resolver(private val source: SourceFile,
                         }
                         is FunctionDecl -> {
                             scope.define(Symbol(decl.name, SymbolKind.FUNCTION, decl.span))
-                            resolveFunction(decl, scope, emptySet())
+                            resolveFunction(decl, scope, currentTypeParams)
                         }
                         is ObjectDecl   -> {
                             scope.define(Symbol(decl.name, SymbolKind.OBJECT, decl.span))
@@ -677,7 +681,7 @@ class Resolver(private val source: SourceFile,
                         }
                         is ExposeDecl   -> {
                             scope.define(Symbol(decl.name, SymbolKind.EXPOSE, decl.span))
-                            resolveExpose(decl)
+                            resolveExpose(decl, scope)
                         }
                         else            -> resolveDeclaration(decl)
                     }
@@ -690,6 +694,8 @@ class Resolver(private val source: SourceFile,
         val modifiers = when (decl) {
             is FunctionDecl -> decl.modifiers
             is LetDecl      -> decl.modifiers
+            is ObjectDecl   -> decl.modifiers
+            is ExposeDecl   -> decl.modifiers
             else            -> return
         }
         if (modifiers.visibility != Visibility.PUBLIC) {

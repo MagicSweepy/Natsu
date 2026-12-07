@@ -32,6 +32,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     val traits = linkedMapOf<String, TraitInfo>()
     val enums = linkedMapOf<String, EnumInfo>()
     val effects = linkedMapOf<String, EffectInfo>()
+    val exposes = linkedMapOf<String, ExposeInfo>()
     val signatures = arrayListOf<FunctionSignature>()
     val signatureIndex = IdentityHashMap<FunctionDecl, FunctionSignature>()
     val letSchemes = linkedMapOf<String, Scheme>()
@@ -194,8 +195,9 @@ class TypeUniverse(val moduleScope: ModuleScope,
             target
         }
         val scheme = Scheme(params, emptyList(), type)
+        val methods = buildMethods(decl.members, scope, params, decl.name)
+        exposes[decl.name] = ExposeInfo(decl.name, params, target, methods)
         globalEnv.define(decl.name, ValueInfo(scheme))
-        buildMethods(decl.members, scope, params, decl.name)
     }
 
     private fun buildMethods(members: List<Decl>,
@@ -226,7 +228,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
-        val row = decl.effect?.let { resolveEffect(it, rows) } ?: fresh.rowVar(1)
+        val row = decl.effect?.let { resolveEffect(it, rows) }
+            ?: if (decl.body == null) ClosedRow(emptySet()) else fresh.rowVar(1)
         val type = TFun(paramTypes, resultType, row)
         val scheme = Scheme(classParams + typeParams, rows.variables(), type)
         val signature = FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, scope, owner, isMethod)
