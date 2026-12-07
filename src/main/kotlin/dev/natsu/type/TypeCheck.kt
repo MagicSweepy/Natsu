@@ -11,7 +11,13 @@ object TypeCheck {
         val fresh = Fresh()
         val unifier = Unifier(fresh)
         val universe = TypeUniverse(resolved.moduleScope, modules, diagnostics, fresh).build()
-        val inferred = TypeChecker(universe, diagnostics, fresh, unifier).check()
-        return TypeCheckResult(diagnostics.items, inferred)
+        val checker = TypeChecker(universe, diagnostics, fresh, unifier)
+        val inferred = checker.check()
+        return TypeCheckResult(diagnostics.items,
+                               inferred,
+                               checker.expressionTypes,
+                               checker.lambdaParameterTypes,
+                               checker.localFunctionSignatures,
+                               universe)
     }
 }

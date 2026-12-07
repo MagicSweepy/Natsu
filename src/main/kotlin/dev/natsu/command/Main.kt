@@ -1,5 +1,8 @@
 package dev.natsu.command
 
+import dev.natsu.core.CoreDumper
+import dev.natsu.core.CoreLowering
+import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
 import dev.natsu.diagnostic.DiagnosticRenderer
 import dev.natsu.diagnostic.WarningLevel
@@ -80,6 +83,29 @@ fun main(args: Array<String>) {
             }
             println(ASTDumper().dump(result.module))
         }
+        "core" -> {
+            val path = requireFile(args, command)
+            val source = readSource(path) ?: exitProcess(2)
+            val parsed = Syntax.parse(source)
+            val resolved = if (parsed.diagnostics.none { it.isError }) Resolve.resolve(source, parsed.module) else null
+            val checked = if (resolved != null && resolved.diagnostics.none { it.isError }) {
+                TypeCheck.check(resolved)
+            } else {
+                null
+            }
+            val diagnostics = parsed.diagnostics + resolved?.diagnostics.orEmpty() + checked?.diagnostics.orEmpty()
+            printDiagnostics(source, diagnostics)
+            if (diagnostics.any { it.isError }) {
+                exitProcess(1)
+            }
+            try {
+                val program = CoreLowering(resolved!!, checked!!).lower()
+                println(CoreDumper().dump(program))
+            } catch (error: CoreLoweringException) {
+                printCoreError(source, error)
+                exitProcess(1)
+            }
+        }
         else -> {
             System.err.println("Unknown command: $command")
             printUsage()
@@ -122,6 +148,16 @@ private fun printRuntimeError(source: SourceFile, error: RuntimeError) {
     System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
 }
 
+private fun printCoreError(source: SourceFile, error: CoreLoweringException) {
+    val span = error.span
+    if (span == null) {
+        System.err.println("${source.path}: error: ${error.message}")
+        return
+    }
+    val position = source.position(span.start)
+    System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
+}
+
 private fun configureUtf8Console() {
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
@@ -137,6 +173,7 @@ private fun printUsage() {
           natsu run <file.nat>     check and run main
           natsu repl               interactive expressions and declarations
           natsu parse <file.nat>   print AST
+          natsu core <file.nat>    print typed ANF core
           natsu --version
         """.trimIndent(),
     )

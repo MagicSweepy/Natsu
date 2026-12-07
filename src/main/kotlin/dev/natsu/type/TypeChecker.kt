@@ -24,6 +24,7 @@ import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
 import dev.natsu.syntax.IntLiteralExpr
 import dev.natsu.syntax.LambdaExpr
+import dev.natsu.syntax.LambdaParameter
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.LiteralPattern
 import dev.natsu.syntax.MatchExpr
@@ -61,6 +62,16 @@ class TypeChecker(private val universe: TypeUniverse,
     private val checkedSignatures = arrayListOf<FunctionSignature>()
     private val checkedRows = IdentityHashMap<FunctionSignature, Row>()
     private val pendingRows = arrayListOf<PendingRow>()
+    private val expressionTypeMap = IdentityHashMap<Expr, Type>()
+    private val lambdaParameterTypeMap = IdentityHashMap<LambdaParameter, Type>()
+    private val localFunctionSignatureMap = IdentityHashMap<FunctionDecl, FunctionSignature>()
+
+    val expressionTypes: Map<Expr, Type>
+        get() = expressionTypeMap
+    val lambdaParameterTypes: Map<LambdaParameter, Type>
+        get() = lambdaParameterTypeMap
+    val localFunctionSignatures: Map<FunctionDecl, FunctionSignature>
+        get() = localFunctionSignatureMap
 
     private data class PendingRow(val actual: Row, val expected: Row, val span: Span)
 
@@ -508,7 +519,13 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-    private fun infer(expression: Expr, env: TypeEnv, level: Int): Inferred = when (expression) {
+    private fun infer(expression: Expr, env: TypeEnv, level: Int): Inferred {
+        val result = inferExpression(expression, env, level)
+        expressionTypeMap[expression] = result.type
+        return result
+    }
+
+    private fun inferExpression(expression: Expr, env: TypeEnv, level: Int): Inferred = when (expression) {
         is IntLiteralExpr    -> Inferred(TConst("Int"), emptyRow())
         is FloatLiteralExpr  -> Inferred(TConst("Double"), emptyRow())
         is BoolLiteralExpr   -> Inferred(TConst("Bool"), emptyRow())
@@ -800,6 +817,7 @@ class TypeChecker(private val universe: TypeUniverse,
 
             is FunctionDecl -> {
                 val signature = localSignature(decl, env, emptyList(), null, currentTypes, level + 1)
+                localFunctionSignatureMap[decl] = signature
                 env.define(decl.name, ValueInfo(signature.scheme))
                 checkFunctionBody(signature, env, level + 1)
                 env.define(decl.name, ValueInfo(generalize(signature, level)))
@@ -868,6 +886,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val lambdaEnv = env.child()
         val paramTypes = expression.params.map { parameter ->
             val type = parameter.type?.let { universe.resolveType(it, currentTypes) } ?: fresh.typeVar(level)
+            lambdaParameterTypeMap[parameter] = type
             lambdaEnv.define(parameter.name, ValueInfo(mono(type)))
             type
         }
