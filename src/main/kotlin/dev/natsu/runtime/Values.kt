@@ -49,6 +49,14 @@ class VCell(var value: Value) : Value
 
 class VInstance(val runtime: ClassRuntime, val fields: Map<String, Value>) : Value
 
+class VSuper(val receiver: VInstance,
+             val owner: MethodOwner,
+             val traitName: String?) : Value
+
+class VOwner(val owner: MethodOwner) : Value
+
+class VMethodRef(val receiver: VInstance, val name: String) : Value
+
 class VObject(val fields: Map<String, Value>) : Value
 
 class VDict(val fields: Map<String, Value>) : Value

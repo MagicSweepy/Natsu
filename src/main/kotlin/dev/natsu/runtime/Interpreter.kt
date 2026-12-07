@@ -40,6 +40,7 @@ import dev.natsu.syntax.StringLiteralExpr
 import dev.natsu.syntax.StringPart
 import dev.natsu.syntax.StringTextPart
 import dev.natsu.syntax.SuperExpr
+import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
 import dev.natsu.syntax.TuplePattern
@@ -60,11 +61,16 @@ class Interpreter(private val module: ModuleAST,
     private val root = Env(globals, null)
     private val constructors = linkedMapOf<String, CtorRuntime>()
     private val constructorNames = linkedMapOf<Int, String>()
+    private val classDeclarations = linkedMapOf<String, ClassDecl>()
+    private val traitDeclarations = linkedMapOf<String, TraitDecl>()
     private val classRuntimes = linkedMapOf<String, ClassRuntime>()
+    private val traitRuntimes = linkedMapOf<String, TraitRuntime>()
     private val objectValues = linkedMapOf<String, VObject>()
     private val effectOperations = linkedSetOf<String>()
     private val emptyHandlers: HandlerStack = emptyList()
     private val done: Cont = { value, _ -> Done(value) }
+    private val selfKey = "\$self"
+    private val ownerKey = "\$owner"
 
     fun execute(): Value {
         initialize()
@@ -143,22 +149,89 @@ class Interpreter(private val module: ModuleAST,
 
     private fun prepareClasses() {
         module.declarations.forEach { decl ->
-            if (decl is ClassDecl) {
-                val params = decl.params.map { RuntimeParameter(it.name, it.type is ByNeedTypeAST) }
-                val methods = linkedMapOf<String, MethodRuntime>()
-                decl.members.forEach { member ->
-                    if (member is FunctionDecl && member.body != null) {
-                        methods[member.name] = MethodRuntime(
-                            member.name,
-                            member.params.map { RuntimeParameter(it.name, it.type is ByNeedTypeAST) },
-                            member.body)
-                    }
-                }
-                val runtime = ClassRuntime(decl.name, params, methods)
-                classRuntimes[decl.name] = runtime
-                globals[decl.name] = VClass(runtime, emptyMap())
+            when (decl) {
+                is ClassDecl -> classDeclarations[decl.name] = decl
+                is TraitDecl -> traitDeclarations[decl.name] = decl
+                else         -> Unit
             }
         }
+        classDeclarations.values.forEach { buildClassRuntime(it, linkedSetOf()) }
+        classRuntimes.values.forEach { runtime ->
+            globals[runtime.name] = VClass(runtime, emptyMap())
+        }
+    }
+
+    private fun buildClassRuntime(decl: ClassDecl, visiting: MutableSet<String>): ClassRuntime {
+        classRuntimes[decl.name]?.let { return it }
+        if (!visiting.add(decl.name)) {
+            throw RuntimeError("Cyclic class inheritance involving '${decl.name}'", decl.span)
+        }
+
+        var parent: ClassRuntime? = null
+        var parentArguments: List<Argument> = emptyList()
+        val traits = arrayListOf<TraitRuntime>()
+        decl.parents.forEach { parentRef ->
+            val name = parentRef.name.text.substringAfterLast('.')
+            val parentDecl = classDeclarations[name]
+            if (parentDecl != null) {
+                if (parent != null) {
+                    throw RuntimeError("Class '${decl.name}' has more than one class parent", parentRef.span)
+                }
+                parent = buildClassRuntime(parentDecl, visiting)
+                parentArguments = parentRef.arguments
+            } else {
+                val traitDecl = traitDeclarations[name]
+                    ?: throw RuntimeError("Unknown parent '$name' for class '${decl.name}'", parentRef.span)
+                traits.add(buildTraitRuntime(traitDecl))
+            }
+        }
+
+        val params = decl.params.map { RuntimeParameter(it.name, it.type is ByNeedTypeAST) }
+        val methods = linkedMapOf<String, MethodRuntime>()
+        decl.members.forEach { member ->
+            if (member is FunctionDecl && member.body != null) {
+                methods[member.name] = MethodRuntime(
+                    member.name,
+                    member.params.map { RuntimeParameter(it.name, it.type is ByNeedTypeAST) },
+                    member.body)
+            }
+        }
+        val fieldInitializers = decl.members.mapNotNull { member ->
+            if (member is LetDecl && member.pattern == null && member.byHandler == null) {
+                member.initializer?.let { FieldRuntime(member.name, it, member.modifiers.isLazy) }
+            } else {
+                null
+            }
+        }
+        val runtime = ClassRuntime(
+            decl.name,
+            params,
+            decl.params.filter { it.isField }.map { it.name }.toSet(),
+            parent,
+            parentArguments,
+            traits,
+            fieldInitializers,
+            methods,
+        )
+        classRuntimes[decl.name] = runtime
+        visiting.remove(decl.name)
+        return runtime
+    }
+
+    private fun buildTraitRuntime(decl: TraitDecl): TraitRuntime {
+        traitRuntimes[decl.name]?.let { return it }
+        val methods = linkedMapOf<String, MethodRuntime>()
+        decl.members.forEach { member ->
+            if (member is FunctionDecl && member.body != null) {
+                methods[member.name] = MethodRuntime(
+                    member.name,
+                    member.params.map { RuntimeParameter(it.name, it.type is ByNeedTypeAST) },
+                    member.body)
+            }
+        }
+        val runtime = TraitRuntime(decl.name, methods)
+        traitRuntimes[decl.name] = runtime
+        return runtime
     }
 
     private fun prepareObjects() {
@@ -292,6 +365,7 @@ class Interpreter(private val module: ModuleAST,
                 bounce(cont, value, hs)
             }
         }
+        is SuperExpr         -> evalSuper(expression, env, handlers, cont)
         is CallExpr          -> evalCall(expression, env, handlers, cont)
         is UnaryExpr         -> {
             eval(expression.operand, env, handlers) { value, hs ->
@@ -331,7 +405,6 @@ class Interpreter(private val module: ModuleAST,
                 bounce(cont, tuple.fields[expression.index], hs)
             }
         }
-        is SuperExpr         -> throw RuntimeError("Super is not supported at runtime", expression.span)
     }
 
     private fun evalVariable(expression: VariableExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
@@ -343,6 +416,14 @@ class Interpreter(private val module: ModuleAST,
             is VThunk  -> forceThunk(value, handlers, cont)
             else       -> bounce(cont, value, handlers)
         }
+    }
+
+    private fun evalSuper(expression: SuperExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
+        val receiver = env.lookup(selfKey) as? VInstance
+            ?: throw RuntimeError("Super is only valid inside a class method", expression.span)
+        val owner = (env.lookup(ownerKey) as? VOwner)?.owner
+            ?: throw RuntimeError("Super is only valid inside a class method", expression.span)
+        return bounce(cont, VSuper(receiver, owner, expression.traitName), handlers)
     }
 
     private fun forceThunk(thunk: VThunk, handlers: HandlerStack, cont: Cont): Step {
@@ -407,15 +488,7 @@ class Interpreter(private val module: ModuleAST,
                 throw RuntimeError("Constructor '${function.name}' expects ${function.arity} argument(s)")
             bounce(cont, function.construct(arguments), handlers)
         }
-        is VClass        -> {
-            if (arguments.size != function.runtime.params.size)
-                throw RuntimeError("Class '${function.runtime.name}' expects ${function.runtime.params.size} argument(s)")
-            val fields = linkedMapOf<String, Value>()
-            function.runtime.params.forEachIndexed { index, parameter ->
-                fields[parameter.name] = arguments[index]
-            }
-            bounce(cont, VInstance(function.runtime, fields), handlers)
-        }
+        is VClass        -> instantiateClass(function.runtime, arguments, handlers, cont)
         is VOperation    -> {
             if (arguments.size != function.arity)
                 throw RuntimeError("Operation '${function.name}' expects ${function.arity} argument(s)")
@@ -426,6 +499,11 @@ class Interpreter(private val module: ModuleAST,
                 throw RuntimeError("resume expects one argument")
             function.frame.resumeContinuation = cont
             bounce(function.continuation, arguments.first(), function.handlers)
+        }
+        is VMethodRef    -> {
+            val resolved = lookupMethod(function.receiver.runtime, function.name)
+                ?: throw RuntimeError("Instance '${function.receiver.runtime.name}' has no member '${function.name}'")
+            apply(methodClosure(function.receiver, resolved), arguments, handlers, cont)
         }
         is VExposeFactory -> {
             if (arguments.size != function.params.size)
@@ -440,6 +518,101 @@ class Interpreter(private val module: ModuleAST,
             bounce(cont, VDict(fields), handlers)
         }
         else             -> throw RuntimeError("Value is not callable")
+    }
+
+    private fun instantiateClass(runtime: ClassRuntime,
+                                 arguments: List<Value>,
+                                 handlers: HandlerStack,
+                                 cont: Cont): Step {
+        if (arguments.size != runtime.params.size)
+            throw RuntimeError("Class '${runtime.name}' expects ${runtime.params.size} argument(s), found ${arguments.size}")
+        var constructorEnv = root
+        runtime.params.forEachIndexed { index, parameter ->
+            constructorEnv = constructorEnv.define(parameter.name, arguments[index])
+        }
+        return buildInstanceFields(runtime, constructorEnv, arguments, handlers) { fields, hs ->
+            bounce(cont, VInstance(runtime, fields), hs)
+        }
+    }
+
+    private fun buildInstanceFields(runtime: ClassRuntime,
+                                    constructorEnv: Env,
+                                    arguments: List<Value>,
+                                    handlers: HandlerStack,
+                                    cont: (Map<String, Value>, HandlerStack) -> Step): Step {
+        val parent = runtime.parent
+        if (parent == null) {
+            return finishInstanceFields(runtime, constructorEnv, arguments, linkedMapOf(), handlers, cont)
+        }
+        if (runtime.parentArguments.size != parent.params.size)
+            throw RuntimeError(
+                "Class '${runtime.name}' expects ${parent.params.size} parent argument(s), found ${runtime.parentArguments.size}")
+        return evalArgumentValues(runtime.parentArguments, parent.params, constructorEnv, handlers) { parentArguments, hs ->
+            var parentEnv = root
+            parent.params.forEachIndexed { index, parameter ->
+                parentEnv = parentEnv.define(parameter.name, parentArguments[index])
+            }
+            buildInstanceFields(parent, parentEnv, parentArguments, hs) { parentFields, inner ->
+                finishInstanceFields(runtime, constructorEnv, arguments, LinkedHashMap(parentFields), inner, cont)
+            }
+        }
+    }
+
+    private fun finishInstanceFields(runtime: ClassRuntime,
+                                     constructorEnv: Env,
+                                     arguments: List<Value>,
+                                     fields: LinkedHashMap<String, Value>,
+                                     handlers: HandlerStack,
+                                     cont: (Map<String, Value>, HandlerStack) -> Step): Step {
+        runtime.params.forEachIndexed { index, parameter ->
+            if (parameter.name in runtime.constructorFields) {
+                fields[parameter.name] = arguments[index]
+            }
+        }
+        var env = constructorEnv
+        fields.forEach { (name, value) -> env = env.define(name, value) }
+        return initializeFields(runtime.fieldInitializers, 0, env, fields, handlers, cont)
+    }
+
+    private fun initializeFields(fields: List<FieldRuntime>,
+                                 index: Int,
+                                 env: Env,
+                                 values: LinkedHashMap<String, Value>,
+                                 handlers: HandlerStack,
+                                 cont: (Map<String, Value>, HandlerStack) -> Step): Step {
+        if (index == fields.size)
+            return cont(values, handlers)
+        val field = fields[index]
+        if (field.isLazy) {
+            val thunk = VThunk(field.initializer, env)
+            values[field.name] = thunk
+            return initializeFields(fields, index + 1, env.define(field.name, thunk), values, handlers, cont)
+        }
+        return eval(field.initializer, env, handlers) { value, hs ->
+            values[field.name] = value
+            initializeFields(fields, index + 1, env.define(field.name, value), values, hs, cont)
+        }
+    }
+
+    private fun evalArgumentValues(arguments: List<Argument>,
+                                   params: List<RuntimeParameter>,
+                                   env: Env,
+                                   handlers: HandlerStack,
+                                   cont: (List<Value>, HandlerStack) -> Step): Step {
+        fun loop(index: Int, values: MutableList<Value>, stack: HandlerStack): Step {
+            if (index == arguments.size)
+                return cont(values, stack)
+            val argument = arguments[index]
+            if (params.getOrNull(index)?.byName == true) {
+                values.add(VByName(argument.value, env))
+                return loop(index + 1, values, stack)
+            }
+            return eval(argument.value, env, stack) { value, hs ->
+                values.add(value)
+                loop(index + 1, values, hs)
+            }
+        }
+        return loop(0, arrayListOf(), handlers)
     }
 
     private fun perform(name: String, arguments: List<Value>, handlers: HandlerStack, cont: Cont): Step {
@@ -685,17 +858,88 @@ class Interpreter(private val module: ModuleAST,
         is VDict     -> receiver.fields[name] ?: throw RuntimeError("Dictionary has no member '$name'", span)
         is VObject   -> receiver.fields[name] ?: throw RuntimeError("Object has no member '$name'", span)
         is VClass    -> receiver.companion[name] ?: throw RuntimeError("Class has no companion member '$name'", span)
-        is VInstance -> {
-            receiver.fields[name]
-                ?: receiver.runtime.methods[name]?.let { method ->
-                    val env = receiver.fields.entries.fold(root) { current, (fieldName, value) ->
-                        current.define(fieldName, value)
-                    }
-                    VClosure(method.params, method.body, env, method.name)
-                }
-                ?: throw RuntimeError("Instance '${receiver.runtime.name}' has no member '$name'", span)
-        }
+        is VInstance -> receiver.fields[name] ?: instanceMethod(receiver, name, span)
+        is VSuper    -> superMember(receiver, name, span)
         else         -> throw RuntimeError("Value has no member '$name'", span)
+    }
+
+    private fun instanceMethod(instance: VInstance, name: String, span: Span): Value {
+        val resolved = lookupMethod(instance.runtime, name)
+            ?: throw RuntimeError("Instance '${instance.runtime.name}' has no member '$name'", span)
+        return methodClosure(instance, resolved)
+    }
+
+    private fun lookupMethod(runtime: ClassRuntime, name: String): MethodRef? {
+        var current: ClassRuntime? = runtime
+        while (current != null) {
+            current.methods[name]?.let { return MethodRef(current, it) }
+            current = current.parent
+        }
+        current = runtime
+        while (current != null) {
+            current.traits.forEach { trait ->
+                trait.methods[name]?.let { return MethodRef(trait, it) }
+            }
+            current = current.parent
+        }
+        return null
+    }
+
+    private fun methodClosure(instance: VInstance, resolved: MethodRef): VClosure {
+        var env = root
+        instance.fields.forEach { (name, value) -> env = env.define(name, value) }
+        visibleMethodNames(instance.runtime).forEach { name ->
+            if (!instance.fields.containsKey(name)) {
+                env = env.define(name, VMethodRef(instance, name))
+            }
+        }
+        env = env.define(selfKey, instance)
+        env = env.define(ownerKey, VOwner(resolved.owner))
+        return VClosure(resolved.method.params, resolved.method.body, env, resolved.method.name)
+    }
+
+    private fun visibleMethodNames(runtime: ClassRuntime): Set<String> {
+        val names = linkedSetOf<String>()
+        var current: ClassRuntime? = runtime
+        while (current != null) {
+            names.addAll(current.methods.keys)
+            current.traits.forEach { names.addAll(it.methods.keys) }
+            current = current.parent
+        }
+        return names
+    }
+
+    private fun superMember(superValue: VSuper, name: String, span: Span): Value {
+        val owner = superValue.owner
+        val traitName = superValue.traitName
+        if (traitName != null) {
+            val trait = findTrait(owner, traitName)
+                ?: throw RuntimeError("Unknown supertype '$traitName'", span)
+            trait.methods[name]?.let { method ->
+                return methodClosure(superValue.receiver, MethodRef(trait, method))
+            }
+            throw RuntimeError("Supertype '$traitName' has no member '$name'", span)
+        }
+        val classOwner = owner as? ClassRuntime
+            ?: throw RuntimeError("Super is only valid inside a class method", span)
+        var current = classOwner.parent
+        while (current != null) {
+            current.methods[name]?.let { method ->
+                return methodClosure(superValue.receiver, MethodRef(current, method))
+            }
+            current = current.parent
+        }
+        superValue.receiver.fields[name]?.let { return it }
+        throw RuntimeError("Supertype of '${classOwner.name}' has no member '$name'", span)
+    }
+
+    private fun findTrait(owner: MethodOwner, name: String): TraitRuntime? {
+        var current: ClassRuntime? = owner as? ClassRuntime ?: return null
+        while (current != null) {
+            current.traits.firstOrNull { it.name == name }?.let { return it }
+            current = current.parent
+        }
+        return null
     }
 
     private fun evalAssign(expression: AssignExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
@@ -841,6 +1085,9 @@ class Interpreter(private val module: ModuleAST,
         is VDict          -> value.fields.keys.joinToString(", ", "{", "}")
         is VObject        -> value.fields.keys.joinToString(", ", "{", "}")
         is VInstance      -> "<${value.runtime.name}>"
+        is VSuper         -> "<super ${value.owner.name}>"
+        is VOwner         -> "<owner ${value.owner.name}>"
+        is VMethodRef     -> "<method ${value.name}>"
         is VClass         -> "<class ${value.runtime.name}>"
         is VClosure       -> "<function>"
         is VBuiltin       -> "<builtin ${value.name}>"

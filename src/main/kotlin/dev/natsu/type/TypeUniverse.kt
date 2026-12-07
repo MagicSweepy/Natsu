@@ -208,7 +208,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         members.forEach { member ->
             if (member is FunctionDecl) {
                 val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
-                methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility)
+                methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null)
             }
         }
         return methods

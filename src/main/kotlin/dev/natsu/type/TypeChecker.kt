@@ -366,7 +366,8 @@ class TypeChecker(private val universe: TypeUniverse,
         val methods = linkedMapOf<String, MethodInfo>()
         signatures.forEach { (name, signature) ->
             val method = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
-            methods[name] = MethodInfo(typeParams, signature.scheme, method.modifiers.visibility)
+            methods[name] = MethodInfo(
+                typeParams, signature.scheme, method.modifiers.visibility, method.body != null)
         }
         checkExposeInterface(ExposeInfo(decl.name, typeParams, target, methods), decl.span)
     }
@@ -409,14 +410,33 @@ class TypeChecker(private val universe: TypeUniverse,
             if (arguments.size != trait.typeParams.size)
                 return@forEach
             trait.methods.forEach { (methodName, expected) ->
-                val actual = methods[methodName]
+                val actual = methods[methodName] ?: inheritedMethod(currentClass, methodName)
                 if (actual == null) {
-                    diagnostics.error("Missing member '$methodName' for trait '$traitName'", span)
+                    if (!expected.hasBody) {
+                        diagnostics.error("Missing member '$methodName' for trait '$traitName'", span)
+                    }
                 } else {
                     checkMethodConformance(expected, actual, trait, arguments, span)
                 }
             }
         }
+    }
+
+    private fun inheritedMethod(className: String?, memberName: String): MethodInfo? {
+        var current = className ?: return null
+        val visited = hashSetOf<String>()
+        while (visited.add(current)) {
+            val info = universe.classes[current] ?: return null
+            info.parents.forEach { parent ->
+                val parentName = ownerName(parent) ?: return@forEach
+                universe.classes[parentName]?.methods?.get(memberName)?.takeIf { it.hasBody }?.let { return it }
+                universe.traits[parentName]?.methods?.get(memberName)?.takeIf { it.hasBody }?.let { return it }
+            }
+            current = info.parents.firstNotNullOfOrNull { parent ->
+                ownerName(parent)?.takeIf { universe.classes[it] != null }
+            } ?: return null
+        }
+        return null
     }
 
     private fun checkMethodConformance(expected: MethodInfo,
@@ -1221,7 +1241,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val typeMap = scheme.typeVars.associateWith { variable ->
             fresh.typeVar(level, variable.kind, variable.name)
         }
-        val rowMap = scheme.rowVars.associateWith { fresh.rowVar(level, it.name) }
+        val rowMap = scheme.rowVars.associateWith { it.binding ?: fresh.rowVar(level, it.name) }
         return TypeOps.substitute(scheme.type, typeMap, rowMap)
     }
 
@@ -1262,8 +1282,21 @@ class TypeChecker(private val universe: TypeUniverse,
                     checkType(expectedElement, actualElement, span)
                 }
             }
-            else -> unifyAt(expectedType, actualType, span)
+            else -> {
+                val actualName = typeNameOf(actualType)
+                val expectedName = typeNameOf(expectedType)
+                if (actualName == null || expectedName == null || actualName == expectedName ||
+                    expectedName !in supertypesOf(actualName)) {
+                    unifyAt(expectedType, actualType, span)
+                }
+            }
         }
+    }
+
+    private fun typeNameOf(type: Type): String? = when (val pruned = TypeOps.prune(type)) {
+        is TConst -> pruned.name
+        is TApp   -> (TypeOps.prune(pruned.const) as? TConst)?.name
+        else      -> null
     }
 
     private fun subsumeRow(actual: Row, expected: Row, span: Span, defer: Boolean = false) {

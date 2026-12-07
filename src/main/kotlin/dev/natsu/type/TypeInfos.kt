@@ -6,7 +6,8 @@ class FieldInfo(val type: Type, val visibility: Visibility)
 
 class MethodInfo(val classParams: List<TVar>,
                  val scheme: Scheme,
-                 val visibility: Visibility)
+                 val visibility: Visibility,
+                 val hasBody: Boolean = false)
 
 class ClassInfo(val name: String,
                 val typeParams: List<TVar>,
