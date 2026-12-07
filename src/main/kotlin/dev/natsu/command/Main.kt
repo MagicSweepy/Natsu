@@ -70,6 +70,9 @@ fun main(args: Array<String>) {
             } catch (error: RuntimeError) {
                 printRuntimeError(source, error)
                 exitProcess(1)
+            } catch (error: CoreLoweringException) {
+                printCoreError(source, error)
+                exitProcess(1)
             }
         }
         "repl" -> Repl().start()

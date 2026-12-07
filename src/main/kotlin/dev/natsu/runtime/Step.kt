@@ -1,6 +1,6 @@
 package dev.natsu.runtime
 
-import dev.natsu.syntax.HandlerClause
+import dev.natsu.core.CHandlerClause
 
 typealias Cont = (Value, HandlerStack) -> Step
 typealias HandlerStack = List<RuntimeFrame>
@@ -24,12 +24,12 @@ fun run(step: Step): Value {
 
 sealed interface RuntimeFrame
 
-class HandlerFrame(val clauses: Map<String, HandlerClause>,
+class HandlerFrame(val clauses: Map<String, CHandlerClause>,
                    val env: Env,
                    val outerHandlers: HandlerStack,
                    val outerContinuation: Cont,
                    val context: HandlerContext) : RuntimeFrame {
-    constructor(clauses: Map<String, HandlerClause>, env: Env, outerHandlers: HandlerStack, outerContinuation: Cont)
+    constructor(clauses: Map<String, CHandlerClause>, env: Env, outerHandlers: HandlerStack, outerContinuation: Cont)
             : this(clauses, env, outerHandlers, outerContinuation, HandlerContext(outerContinuation))
 
     private val outerStates = outerHandlers.filterIsInstance<StateFrame>().map { it.key }.toSet()

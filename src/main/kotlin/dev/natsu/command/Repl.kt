@@ -1,5 +1,6 @@
-﻿package dev.natsu.command
+package dev.natsu.command
 
+import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
 import dev.natsu.diagnostic.DiagnosticRenderer
 import dev.natsu.diagnostic.WarningLevel
@@ -51,7 +52,7 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
     }
 
     private fun evaluateExpression(text: String) {
-        val compiled = compile(declarations.toString() + "\nlet __repl = " + text, printWarnings = true)
+        val compiled = compile("$declarations\nlet __repl = $text", printWarnings = true)
             ?: return
         try {
             val interpreter = Interpreter(compiled.module, System.out, input)
@@ -62,7 +63,19 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
             println("${interpreter.display(value)}$renderedType")
         } catch (error: RuntimeError) {
             printRuntimeError(compiled.source, error)
+        } catch (error: CoreLoweringException) {
+            printCoreError(compiled.source, error)
         }
+    }
+
+    private fun printCoreError(source: SourceFile, error: CoreLoweringException) {
+        val span = error.span
+        if (span == null) {
+            System.err.println("${source.path}: error: ${error.message}")
+            return
+        }
+        val position = source.position(span.start)
+        System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
     }
 
     private fun parse(text: String): ParseResult? =
@@ -111,4 +124,3 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
 
     private data class Compiled(val source: SourceFile, val module: ModuleAST, val checked: TypeCheckResult)
 }
-

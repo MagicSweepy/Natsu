@@ -40,6 +40,7 @@ class CaseInfo(val name: String,
 
 class ExposeInfo(val name: String,
                  val typeParams: List<TVar>,
+                 val paramTypes: List<Type>,
                  val target: Type,
                  val methods: Map<String, MethodInfo>)
 

@@ -18,6 +18,7 @@ object TypeCheck {
                                checker.expressionTypes,
                                checker.lambdaParameterTypes,
                                checker.localFunctionSignatures,
+                               checker.localExposeParameters,
                                universe)
     }
 }

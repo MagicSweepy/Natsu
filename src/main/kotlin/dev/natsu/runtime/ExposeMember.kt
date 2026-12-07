@@ -1,5 +1,5 @@
 package dev.natsu.runtime
 
-import dev.natsu.syntax.Expr
+import dev.natsu.core.CExpr
 
-data class ExposeMember(val params: List<RuntimeParameter>, val body: Expr)
+data class ExposeMember(val params: List<RuntimeParameter>, val body: CExpr)

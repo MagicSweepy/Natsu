@@ -1,6 +1,6 @@
 package dev.natsu.runtime
 
-import dev.natsu.syntax.Expr
+import dev.natsu.core.CExpr
 
 data object VUnit : Value
 
@@ -19,7 +19,7 @@ data class VTuple(val fields: List<Value>) : Value
 data class VCtor(val tag: Int, val fields: List<Value>) : Value
 
 class VClosure(val params: List<RuntimeParameter>,
-               val body: Expr,
+               val body: CExpr,
                val env: Env,
                val selfName: String? = null) : Value
 
@@ -38,12 +38,12 @@ class VConstructor(val name: String,
                    val arity: Int,
                    val construct: (List<Value>) -> Value) : Value
 
-class VThunk(val expression: Expr,
+class VThunk(val expression: CExpr,
              val env: Env,
              var forced: Value? = null,
              var forcing: Boolean = false) : Value
 
-class VByName(val expression: Expr, val env: Env) : Value
+class VByName(val expression: CExpr, val env: Env) : Value
 
 class VStateBinding(val key: String, val name: String) : Value
 

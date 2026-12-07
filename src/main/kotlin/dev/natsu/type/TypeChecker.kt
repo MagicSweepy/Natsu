@@ -65,6 +65,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private val expressionTypeMap = IdentityHashMap<Expr, Type>()
     private val lambdaParameterTypeMap = IdentityHashMap<LambdaParameter, Type>()
     private val localFunctionSignatureMap = IdentityHashMap<FunctionDecl, FunctionSignature>()
+    private val localExposeParameterMap = IdentityHashMap<ExposeDecl, List<Type>>()
 
     val expressionTypes: Map<Expr, Type>
         get() = expressionTypeMap
@@ -72,6 +73,8 @@ class TypeChecker(private val universe: TypeUniverse,
         get() = lambdaParameterTypeMap
     val localFunctionSignatures: Map<FunctionDecl, FunctionSignature>
         get() = localFunctionSignatureMap
+    val localExposeParameters: Map<ExposeDecl, List<Type>>
+        get() = localExposeParameterMap
 
     private data class PendingRow(val actual: Row, val expected: Row, val span: Span)
 
@@ -262,6 +265,15 @@ class TypeChecker(private val universe: TypeUniverse,
                 else            -> Unit
             }
         }
+        val parentEnv = env.child()
+        (info.constructor?.type as? TFun)?.params?.forEachIndexed { index, type ->
+            decl.params.getOrNull(index)?.let { parameter ->
+                parentEnv.define(parameter.name, ValueInfo(mono(type)))
+            }
+        }
+        decl.parents.forEach { reference ->
+            reference.arguments.forEach { argument -> infer(argument.value, parentEnv, level) }
+        }
         checkTraitParents(info.methods, info.parents, decl.span)
         currentClass = previousClass
         currentTypes = previousTypes
@@ -284,6 +296,42 @@ class TypeChecker(private val universe: TypeUniverse,
             }
         }
         checkTraitParents(info.methods, info.parents, decl.span)
+        currentClass = previousClass
+    }
+
+    private fun checkLocalObjectMembers(decl: ObjectDecl, env: TypeEnv, level: Int) {
+        val memberEnv = env.child()
+        val fields = linkedMapOf<String, FieldInfo>()
+        decl.members.forEach { member ->
+            if (member is LetDecl && member.pattern == null) {
+                val type = member.type?.let { universe.resolveType(it, currentTypes) } ?: fresh.typeVar(level)
+                fields[member.name] = FieldInfo(type, member.modifiers.visibility)
+                memberEnv.define(member.name, ValueInfo(mono(type)))
+            }
+        }
+        val signatures = linkedMapOf<String, FunctionSignature>()
+        decl.members.forEach { member ->
+            if (member is FunctionDecl) {
+                val signature = localSignature(member, memberEnv, emptyList(), decl.name, currentTypes, level + 1)
+                signatures[member.name] = signature
+                localFunctionSignatureMap[member] = signature
+                memberEnv.define(member.name, ValueInfo(signature.scheme))
+            }
+        }
+        val methods = signatures.mapValues { (name, signature) ->
+            val member = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
+            MethodInfo(emptyList(), signature.scheme, member.modifiers.visibility, member.body != null)
+        }
+        env.define(decl.name, ValueInfo(mono(TConst(decl.name)), objectInfo = ObjectInfo(decl.name, fields, methods, emptyList())))
+        val previousClass = currentClass
+        currentClass = decl.name
+        decl.members.forEach { member ->
+            when (member) {
+                is LetDecl      -> if (member.pattern == null) checkMemberLet(member, memberEnv)
+                is FunctionDecl -> signatures[member.name]?.let { checkFunctionBody(it, memberEnv, level + 1) }
+                else            -> Unit
+            }
+        }
         currentClass = previousClass
     }
 
@@ -356,6 +404,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val paramTypes = decl.params.map { universe.resolveType(it.type, typeScope) }
         val target = universe.resolveType(decl.type, typeScope)
+        localExposeParameterMap[decl] = paramTypes
         val valueType = if (decl.params.isNotEmpty() || decl.hasParameterList) {
             TFun(paramTypes, target, ClosedRow(emptySet()))
         } else {
@@ -372,6 +421,7 @@ class TypeChecker(private val universe: TypeUniverse,
             if (member is FunctionDecl) {
                 val signature = localSignature(member, memberEnv, typeParams, decl.name, typeScope)
                 signatures[member.name] = signature
+                localFunctionSignatureMap[member] = signature
                 memberEnv.define(member.name, ValueInfo(signature.scheme))
             }
         }
@@ -382,7 +432,7 @@ class TypeChecker(private val universe: TypeUniverse,
             methods[name] = MethodInfo(
                 typeParams, signature.scheme, method.modifiers.visibility, method.body != null)
         }
-        checkExposeInterface(ExposeInfo(decl.name, typeParams, target, methods), decl.span)
+        checkExposeInterface(ExposeInfo(decl.name, typeParams, paramTypes, target, methods), decl.span)
     }
 
     private fun checkExposeInterface(info: ExposeInfo, span: Span) {
@@ -574,9 +624,15 @@ class TypeChecker(private val universe: TypeUniverse,
             return Inferred(type, emptyRow())
         }
         if (receiver is VariableExpr) {
+            val localObject = env.lookup(receiver.name)?.objectInfo
+            if (localObject != null) {
+                infer(receiver, env, level)
+                return staticObjectMember(localObject, expression.name, expression.span)
+            }
             val objectInfo = universe.objects[receiver.name]
             val shadowed = env !== universe.globalEnv && env.lookupLocal(receiver.name) != null
             if (objectInfo != null && !shadowed) {
+                infer(receiver, env, level)
                 return staticObjectMember(objectInfo, expression.name, expression.span)
             }
         }
@@ -825,7 +881,7 @@ class TypeChecker(private val universe: TypeUniverse,
             }
 
             is ObjectDecl   -> {
-                env.define(decl.name, ValueInfo(mono(TConst(decl.name))))
+                checkLocalObjectMembers(decl, env, level)
                 null
             }
 

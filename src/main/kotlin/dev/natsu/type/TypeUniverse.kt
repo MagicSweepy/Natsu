@@ -198,7 +198,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
         val scheme = Scheme(params, emptyList(), type)
         val methods = buildMethods(decl.members, scope, params, decl.name)
-        exposes[decl.name] = ExposeInfo(decl.name, params, target, methods)
+        exposes[decl.name] = ExposeInfo(decl.name, params, paramTypes, target, methods)
         globalEnv.define(decl.name, ValueInfo(scheme))
     }
 

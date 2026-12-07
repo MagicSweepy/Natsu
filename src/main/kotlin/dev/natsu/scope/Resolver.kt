@@ -479,13 +479,24 @@ class Resolver(private val source: SourceFile,
         access = previous
     }
 
-    private fun resolveObject(decl: ObjectDecl) {
+    private fun resolveObject(decl: ObjectDecl, enclosing: Scope = values) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
-        decl.parents.forEach { resolveParent(it, emptySet(), values) }
-        val scope = memberScopes["object:${decl.name}"] ?: Scope(values)
+        decl.parents.forEach { resolveParent(it, emptySet(), enclosing) }
+        val scope = if (enclosing === values) {
+            memberScopes["object:${decl.name}"] ?: localObjectScope(decl, enclosing)
+        } else {
+            localObjectScope(decl, enclosing)
+        }
         decl.members.forEach { resolveMember(it, scope, emptySet()) }
         access = previous
+    }
+
+    private fun localObjectScope(decl: ObjectDecl, enclosing: Scope): Scope {
+        val scope = Scope(enclosing)
+        val members = linkedMapOf<String, Symbol>()
+        decl.members.forEach { addMemberDeclaration(scope, members, it, decl.name) }
+        return scope
     }
 
     private fun resolveEnum(decl: EnumDecl) {
@@ -688,7 +699,7 @@ class Resolver(private val source: SourceFile,
                         }
                         is ObjectDecl   -> {
                             scope.define(Symbol(decl.name, SymbolKind.OBJECT, decl.span))
-                            resolveObject(decl)
+                            resolveObject(decl, scope)
                         }
                         is ExposeDecl   -> {
                             scope.define(Symbol(decl.name, SymbolKind.EXPOSE, decl.span))
