@@ -652,13 +652,40 @@ class TypeChecker(private val universe: TypeUniverse,
                 !member.modifiers.isOverride && inherited != null && !inherited.info.isOpen ->
                     diagnostics.error("Member '${member.name}' hides final member of '${inherited.owner}'", member.span)
             }
-            if (member.modifiers.isOverride && inherited != null && inherited.info.isOpen && !inherited.isTrait) {
-                val expected = inheritedMethodType(owner, member.name)
-                val actual = universe.signatureOf(member)?.type
-                if (expected != null && actual != null)
-                    checkType(expected, actual, member.span)
+            if (member.modifiers.isOverride && inherited != null && inherited.info.isOpen) {
+                checkOverrideVisibility(member, inherited)
+                if (!inherited.isTrait) {
+                    val expected = inheritedMethodType(owner, member.name)
+                    val actual = universe.signatureOf(member)?.type
+                    if (expected != null && actual != null)
+                        checkType(expected, actual, member.span)
+                }
             }
         }
+    }
+
+    private fun checkOverrideVisibility(member: FunctionDecl, inherited: InheritedMethod) {
+        val target = inherited.info.visibility
+        val actual = member.modifiers.visibility
+        if (widensVisibility(actual, target))
+            return
+        diagnostics.error("Member '${member.name}' cannot change visibility from '${visibilityText(target)}' to '${visibilityText(actual)}'",
+                          member.span)
+    }
+
+    private fun widensVisibility(actual: Visibility, target: Visibility): Boolean = when {
+        actual == target                                              -> true
+        actual == Visibility.PUBLIC                                   -> true
+        actual == Visibility.INTERNAL && target == Visibility.PACKAGE -> true
+        else                                                          -> false
+    }
+
+    private fun visibilityText(visibility: Visibility): String = when (visibility) {
+        Visibility.PUBLIC    -> "public"
+        Visibility.PRIVATE   -> "private"
+        Visibility.PROTECTED -> "protected"
+        Visibility.PACKAGE   -> "package"
+        Visibility.INTERNAL  -> "internal"
     }
 
     private fun inheritedMethodForOverride(owner: String, memberName: String): InheritedMethod? {
