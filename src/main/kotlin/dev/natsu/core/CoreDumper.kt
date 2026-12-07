@@ -102,9 +102,18 @@ class CoreDumper {
     }
 
     private fun dumpObject(type: CObject) {
-        val header = if (type.traits.isEmpty()) "object ${type.name}" else "object ${type.name} :: ${type.traits.joinToString(", ")}"
-        line(header)
+        val header = StringBuilder("object ${type.name}")
+        type.parent?.let { parent -> header.append(" :: ").append(parent.name) }
+        if (type.traits.isNotEmpty())
+            header.append(" :: ").append(type.traits.joinToString(", "))
+        line(header.toString())
         indent++
+        type.parent?.arguments?.forEach { argument ->
+            line("parent-arg")
+            indent++
+            dumpExpr(argument)
+            indent--
+        }
         type.fields.forEach { field ->
             val lazyMarker = if (field.lazy) "lazy " else ""
             line("${lazyMarker}field ${field.name}: ${TypePrinter.print(field.type)}")

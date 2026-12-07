@@ -56,6 +56,7 @@ data class CEffect(val name: String,
                    val span: Span)
 
 data class CObject(val name: String,
+                   val parent: CParentClass?,
                    val traits: List<String>,
                    val fields: List<CField>,
                    val methods: List<CMethod>,

@@ -2,6 +2,8 @@ package dev.natsu.runtime
 
 import dev.natsu.core.CExpr
 
+sealed interface MethodReceiver
+
 data object VUnit : Value
 
 data class VInt(val value: Long) : Value
@@ -16,7 +18,7 @@ data class VString(val value: String) : Value
 
 data class VTuple(val fields: List<Value>) : Value
 
-data class VCtor(val tag: Int, val fields: List<Value>) : Value
+data class VCtor(val tag: Int, val fields: List<Value>) : Value, MethodReceiver
 
 class VClosure(val params: List<RuntimeParameter>,
                val body: CExpr,
@@ -47,9 +49,9 @@ class VByName(val expression: CExpr, val env: Env) : Value
 
 class VStateBinding(val key: String, val name: String) : Value
 
-class VInstance(val runtime: ClassRuntime, val fields: Map<String, Value>) : Value
+class VInstance(val runtime: ClassRuntime, val fields: Map<String, Value>) : Value, MethodReceiver
 
-class VSuper(val receiver: VInstance,
+class VSuper(val receiver: MethodReceiver,
              val owner: MethodOwner,
              val traitName: String?) : Value
 
@@ -60,7 +62,7 @@ class VMethodRef(val receiver: VInstance, val name: String) : Value
 class VObject(val fields: Map<String, Value>,
               val methodNames: Set<String>,
               val traits: List<TraitRuntime>,
-              val baseEnv: Env) : Value
+              val baseEnv: Env) : Value, MethodReceiver
 
 class VObjectMethodRef(val receiver: VObject, val name: String) : Value
 

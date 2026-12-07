@@ -89,7 +89,7 @@ class Interpreter(private val program: CoreProgram,
     private val classRuntimes = linkedMapOf<String, ClassRuntime>()
     private val traitRuntimes = linkedMapOf<String, TraitRuntime>()
     private val enumRuntimes = linkedMapOf<Int, EnumRuntime>()
-    private val objectValues = linkedMapOf<String, VObject>()
+    private val objectValues = linkedMapOf<String, Value>()
     private val effectOperations = linkedSetOf<String>()
     private val emptyHandlers: HandlerStack = emptyList()
     private val done: Cont = { value, _ -> Done(value) }
@@ -97,6 +97,14 @@ class Interpreter(private val program: CoreProgram,
     private val ownerKey = "\$owner"
     private val throwOperation = "\$throw"
     private var stateCounter = 0
+
+    private companion object {
+        fun lower(module: ModuleAST): CoreProgram {
+            val resolved = Resolve.resolve(module)
+            val checked = TypeCheck.check(resolved)
+            return CoreLowering(resolved, checked).lower()
+        }
+    }
 
     fun execute(): Value {
         initialize()
@@ -236,7 +244,7 @@ class Interpreter(private val program: CoreProgram,
             val value = objectValue(declaration)
             objectValues[declaration.name] = value
             val classValue = globals[declaration.name]
-            if (classValue is VClass) {
+            if (classValue is VClass && value is VObject) {
                 globals[declaration.name] = VClass(classValue.runtime, value.fields)
             } else {
                 globals[declaration.name] = value
@@ -270,7 +278,16 @@ class Interpreter(private val program: CoreProgram,
         }
     }
 
-    private fun objectValue(declaration: CObject): VObject {
+    private fun objectValue(declaration: CObject): Value {
+        val traits = declaration.traits.mapNotNull { traitRuntimes[it] }
+        declaration.parent?.let { parent ->
+            val parentRuntime = classRuntimes[parent.name]
+                ?: throw RuntimeError("Unknown parent '${parent.name}' for object '${declaration.name}'", parent.span)
+            val runtime = ClassRuntime(declaration.name, emptyList(), emptySet(), parentRuntime, parent.arguments, traits,
+                                       declaration.fields.map { FieldRuntime(it.name, it.initializer, it.lazy) },
+                                       declaration.methods.associate { it.name to MethodRuntime(it) })
+            return run(instantiateClass(runtime, emptyList(), emptyHandlers, done))
+        }
         val fields = linkedMapOf<String, Value>()
         var fieldEnv = root
         declaration.fields.forEach { field ->
@@ -283,7 +300,6 @@ class Interpreter(private val program: CoreProgram,
             fieldEnv = fieldEnv.define(field.name, value)
         }
         val methods = declaration.methods
-        val traits = declaration.traits.mapNotNull { traitRuntimes[it] }
         val value = VObject(fields, methods.map { it.name }.toSet(), traits, root)
         val methodEnv = objectMethodEnv(value)
         methods.forEach { method -> fields[method.name] = closure(method, methodEnv) }
@@ -300,6 +316,8 @@ class Interpreter(private val program: CoreProgram,
         names.addAll(value.methodNames)
         value.traits.forEach { names.addAll(it.methods.keys) }
         names.forEach { name -> env = env.define(name, VObjectMethodRef(value, name)) }
+        env = env.define(selfKey, value)
+        env = env.define(ownerKey, VOwner(ObjectOwner))
         return env
     }
 
@@ -334,26 +352,27 @@ class Interpreter(private val program: CoreProgram,
         runtime?.methods?.keys?.let { names.addAll(it) }
         runtime?.traits?.forEach { names.addAll(it.methods.keys) }
         names.forEach { name -> env = env.define(name, VEnumMethodRef(receiver, name)) }
+        env = env.define(selfKey, receiver)
         env = env.define(ownerKey, VOwner(owner))
         return VClosure(method.params, method.body, env, method.name)
     }
 
     private fun bindTopLevel(pattern: CPattern, value: Value) {
         when (pattern) {
-            CWildcardPattern -> Unit
-            is CVarPattern   -> globals[pattern.name] = value
+            CWildcardPattern   -> Unit
+            is CVarPattern     -> globals[pattern.name] = value
             is CLiteralPattern -> {
                 if (!valuesEqual(literalValue(pattern.atom, root), value)) {
                     throw RuntimeError("Top-level pattern did not match", pattern.span)
                 }
             }
-            is CTuplePattern -> {
+            is CTuplePattern   -> {
                 val tuple = value as? VTuple ?: throw RuntimeError("Expected a tuple in top-level let", pattern.span)
                 if (tuple.fields.size != pattern.elements.size)
                     throw RuntimeError("Expected a tuple of ${pattern.elements.size} elements", pattern.span)
                 pattern.elements.forEachIndexed { index, element -> bindTopLevel(element, tuple.fields[index]) }
             }
-            is CCtorPattern -> {
+            is CCtorPattern    -> {
                 val ctor = value as? VCtor ?: throw RuntimeError("Expected a constructor in top-level let", pattern.span)
                 val runtime = constructors[pattern.name]
                     ?: throw RuntimeError("Unknown constructor '${pattern.name}'", pattern.span)
@@ -361,7 +380,7 @@ class Interpreter(private val program: CoreProgram,
                     throw RuntimeError("Top-level pattern did not match", pattern.span)
                 pattern.arguments.forEachIndexed { index, element -> bindTopLevel(element, ctor.fields[index]) }
             }
-            is COrPattern  -> bindTopLevel(pattern.alternatives.first(), value)
+            is COrPattern      -> bindTopLevel(pattern.alternatives.first(), value)
         }
     }
 
@@ -375,7 +394,7 @@ class Interpreter(private val program: CoreProgram,
         = VClosure(member.params, member.body, env, name)
 
     private fun eval(expression: CExpr, env: Env, handlers: HandlerStack, cont: Cont): Step = when (expression) {
-        is CAtomExpr    -> evalAtom(expression.atom, env, handlers, cont)
+        is CAtomExpr     -> evalAtom(expression.atom, env, handlers, cont)
         is CLet          -> eval(expression.value, env, handlers) { value, hs ->
             eval(expression.body, env.define(expression.name, value), hs, cont)
         }
@@ -395,7 +414,7 @@ class Interpreter(private val program: CoreProgram,
                 eval(expression.elseBranch, env, hs, cont)
             }
         }
-        is CApply       -> evalAtom(expression.callee, env, handlers) { callee, hs ->
+        is CApply        -> evalAtom(expression.callee, env, handlers) { callee, hs ->
             evalArguments(expression.arguments, 0, arrayListOf(), env, hs) { values, inner ->
                 apply(callee, values, inner, cont)
             }
@@ -467,13 +486,9 @@ class Interpreter(private val program: CoreProgram,
         }
         is CObjectLiteral -> evalObjectLiteral(expression, env, handlers, cont)
         is CExposeLiteral -> bounce(cont, exposeLiteral(expression, env), handlers)
-        is CLetFun       -> {
-            val function = VClosure(
-                expression.params.map { RuntimeParameter(it.name, it.byName) },
-                expression.body,
-                env,
-                expression.name,
-            )
+        is CLetFun        -> {
+            val function = VClosure(expression.params.map { RuntimeParameter(it.name, it.byName) },
+                                    expression.body, env, expression.name)
             eval(expression.rest, env.define(expression.name, function), handlers, cont)
         }
     }
@@ -502,10 +517,10 @@ class Interpreter(private val program: CoreProgram,
         }
         is CLambdaAtom  -> bounce(cont, VClosure(atom.params.map { RuntimeParameter(it.name, it.byName) }, atom.body, env), handlers)
         is CSuperAtom   -> {
-            val receiver = env.lookup(selfKey) as? VInstance
-                ?: throw RuntimeError("Super is only valid inside a class method", atom.span)
+            val receiver = env.lookup(selfKey) as? MethodReceiver
+                ?: throw RuntimeError("Super is only valid inside a class or enum method", atom.span)
             val owner = (env.lookup(ownerKey) as? VOwner)?.owner
-                ?: throw RuntimeError("Super is only valid inside a class method", atom.span)
+                ?: throw RuntimeError("Super is only valid inside a class or enum method", atom.span)
             bounce(cont, VSuper(receiver, owner, atom.traitName), handlers)
         }
     }
@@ -574,39 +589,39 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun apply(function: Value, arguments: List<Value>, handlers: HandlerStack, cont: Cont): Step = when (function) {
-        is VClosure      -> enterClosure(function, arguments, handlers, cont)
-        is VBuiltin      -> forceAll(arguments, handlers) { values, hs ->
+        is VClosure         -> enterClosure(function, arguments, handlers, cont)
+        is VBuiltin         -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)
                 throw RuntimeError("Builtin '${function.name}' expects ${function.arity} argument(s)")
             bounce(cont, function.body(values), hs)
         }
-        is VConstructor  -> forceAll(arguments, handlers) { values, hs ->
+        is VConstructor     -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)
                 throw RuntimeError("Constructor '${function.name}' expects ${function.arity} argument(s)")
             bounce(cont, function.construct(values), hs)
         }
-        is VClass        -> forceAll(arguments, handlers) { values, hs ->
+        is VClass           -> forceAll(arguments, handlers) { values, hs ->
             instantiateClass(function.runtime, values, hs, cont)
         }
-        is VOperation    -> forceAll(arguments, handlers) { values, hs ->
+        is VOperation       -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)
                 throw RuntimeError("Operation '${function.name}' expects ${function.arity} argument(s)")
             perform(function.name, values, hs, cont)
         }
-        is VResume       -> forceAll(arguments, handlers) { values, hs ->
+        is VResume          -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != 1)
                 throw RuntimeError("resume expects one argument")
             val activation = function.frame.activate(cont)
             bounce(function.continuation, values.first(), resumeHandlers(function, activation, hs))
         }
-        is VMethodRef    -> forceAll(arguments, handlers) { values, hs ->
+        is VMethodRef       -> forceAll(arguments, handlers) { values, hs ->
             val resolved = lookupMethod(function.receiver.runtime, function.name)
                 ?: throw RuntimeError("Instance '${function.receiver.runtime.name}' has no member '${function.name}'")
             apply(methodClosure(function.receiver, resolved), values, hs, cont)
         }
         is VObjectMethodRef -> apply(field(function.receiver, function.name, Span.NONE), arguments, handlers, cont)
         is VEnumMethodRef   -> apply(field(function.receiver, function.name, Span.NONE), arguments, handlers, cont)
-        is VExposeFactory -> forceAll(arguments, handlers) { values, hs ->
+        is VExposeFactory   -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.params.size)
                 throw RuntimeError("Expose factory expects ${function.params.size} argument(s)")
             var exposeEnv = function.env
@@ -618,7 +633,7 @@ class Interpreter(private val program: CoreProgram,
             }
             bounce(cont, VDict(fields), hs)
         }
-        else             -> forceAll(arguments, handlers) { _, _ -> throw RuntimeError("Value is not callable") }
+        else                -> forceAll(arguments, handlers) { _, _ -> throw RuntimeError("Value is not callable") }
     }
 
     private fun enterClosure(function: VClosure,
@@ -854,10 +869,10 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun matchPattern(pattern: CPattern, value: Value, env: Env): Env? = when (pattern) {
-        CWildcardPattern -> env
-        is CVarPattern   -> env.define(pattern.name, value)
+        CWildcardPattern   -> env
+        is CVarPattern     -> env.define(pattern.name, value)
         is CLiteralPattern -> if (valuesEqual(literalValue(pattern.atom, env), value)) env else null
-        is CTuplePattern -> {
+        is CTuplePattern   -> {
             val tuple = value as? VTuple
             if (tuple == null || tuple.fields.size != pattern.elements.size) {
                 null
@@ -870,7 +885,7 @@ class Interpreter(private val program: CoreProgram,
                 result
             }
         }
-        is CCtorPattern -> {
+        is CCtorPattern    -> {
             val ctor = value as? VCtor
             val runtime = constructors[pattern.name]
             if (ctor == null || runtime == null || ctor.tag != runtime.tag || ctor.fields.size != pattern.arguments.size) {
@@ -884,7 +899,7 @@ class Interpreter(private val program: CoreProgram,
                 result
             }
         }
-        is COrPattern    -> pattern.alternatives.firstNotNullOfOrNull { matchPattern(it, value, env) }
+        is COrPattern      -> pattern.alternatives.firstNotNullOfOrNull { matchPattern(it, value, env) }
     }
 
     private fun literalValue(atom: CAtom, env: Env): Value
@@ -993,11 +1008,51 @@ class Interpreter(private val program: CoreProgram,
     private fun superMember(superValue: VSuper, name: String, span: Span): Value {
         val owner = superValue.owner
         val traitName = superValue.traitName
+        return when (val receiver = superValue.receiver) {
+            is VInstance -> superClassMember(receiver, owner, traitName, name, span)
+            is VCtor     -> {
+                val enumRuntime = enumRuntimes[receiver.tag]
+                    ?: throw RuntimeError("Unknown enum value", span)
+                val trait = if (traitName == null) {
+                    enumRuntime.traits.firstOrNull()
+                        ?: throw RuntimeError("Enum '${enumRuntime.name}' has no supertype", span)
+                } else {
+                    findTrait(enumRuntime, traitName)
+                        ?: throw RuntimeError("Unknown supertype '$traitName'", span)
+                }
+                trait.methods[name]?.let { method ->
+                    return enumMethodClosure(receiver, trait, method)
+                }
+                throw RuntimeError("Supertype '${trait.name}' has no member '$name'", span)
+            }
+            is VObject   -> {
+                val trait = if (traitName == null) {
+                    receiver.traits.firstOrNull()
+                        ?: throw RuntimeError("Object has no supertype", span)
+                } else {
+                    receiver.traits.firstOrNull { it.name == traitName }
+                        ?: throw RuntimeError("Unknown supertype '$traitName'", span)
+                }
+                trait.methods[name]?.let { method ->
+                    val env = objectMethodEnv(receiver).define(ownerKey, VOwner(trait))
+                    return VClosure(method.params, method.body, env, method.name)
+                }
+                throw RuntimeError("Supertype '${trait.name}' has no member '$name'", span)
+            }
+            else         -> throw RuntimeError("Super is only valid inside a class or enum method", span)
+        }
+    }
+
+    private fun superClassMember(receiver: VInstance,
+                                 owner: MethodOwner,
+                                 traitName: String?,
+                                 name: String,
+                                 span: Span): Value {
         if (traitName != null) {
             val trait = findTrait(owner, traitName)
                 ?: throw RuntimeError("Unknown supertype '$traitName'", span)
             trait.methods[name]?.let { method ->
-                return methodClosure(superValue.receiver, MethodRef(trait, method))
+                return methodClosure(receiver, MethodRef(trait, method))
             }
             throw RuntimeError("Supertype '$traitName' has no member '$name'", span)
         }
@@ -1006,19 +1061,25 @@ class Interpreter(private val program: CoreProgram,
         var current = classOwner.parent
         while (current != null) {
             current.methods[name]?.let { method ->
-                return methodClosure(superValue.receiver, MethodRef(current, method))
+                return methodClosure(receiver, MethodRef(current, method))
             }
             current = current.parent
         }
-        superValue.receiver.fields[name]?.let { return it }
+        receiver.fields[name]?.let { return it }
         throw RuntimeError("Supertype of '${classOwner.name}' has no member '$name'", span)
     }
 
     private fun findTrait(owner: MethodOwner, name: String): TraitRuntime? {
-        var current: ClassRuntime? = owner as? ClassRuntime ?: return null
-        while (current != null) {
-            current.traits.firstOrNull { it.name == name }?.let { return it }
-            current = current.parent
+        when (owner) {
+            is ClassRuntime -> {
+                var current: ClassRuntime? = owner
+                while (current != null) {
+                    current.traits.firstOrNull { it.name == name }?.let { return it }
+                    current = current.parent
+                }
+            }
+            is EnumRuntime  -> return owner.traits.firstOrNull { it.name == name }
+            else            -> return null
         }
         return null
     }
@@ -1082,11 +1143,13 @@ class Interpreter(private val program: CoreProgram,
                 BinaryOperator.SUBTRACT  -> leftValue - rightValue
                 BinaryOperator.MULTIPLY  -> leftValue * rightValue
                 BinaryOperator.DIVIDE    -> {
-                    if (rightValue == 0.0) throw RuntimeError("Division by zero", span)
+                    if (rightValue == 0.0)
+                        throw RuntimeError("Division by zero", span)
                     leftValue / rightValue
                 }
                 BinaryOperator.REMAINDER -> {
-                    if (rightValue == 0.0) throw RuntimeError("Division by zero", span)
+                    if (rightValue == 0.0)
+                        throw RuntimeError("Division by zero", span)
                     leftValue % rightValue
                 }
                 else                     -> throw RuntimeError("Unsupported numeric operation", span)
@@ -1100,11 +1163,13 @@ class Interpreter(private val program: CoreProgram,
             BinaryOperator.SUBTRACT  -> leftValue - rightValue
             BinaryOperator.MULTIPLY  -> leftValue * rightValue
             BinaryOperator.DIVIDE    -> {
-                if (rightValue == 0L) throw RuntimeError("Division by zero", span)
+                if (rightValue == 0L)
+                    throw RuntimeError("Division by zero", span)
                 leftValue / rightValue
             }
             BinaryOperator.REMAINDER -> {
-                if (rightValue == 0L) throw RuntimeError("Division by zero", span)
+                if (rightValue == 0L)
+                    throw RuntimeError("Division by zero", span)
                 leftValue % rightValue
             }
             else                     -> throw RuntimeError("Unsupported numeric operation", span)
@@ -1151,43 +1216,35 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun render(value: Value): String = when (value) {
-        is VUnit          -> "()"
-        is VInt           -> value.value.toString()
-        is VDouble        -> value.value.toString()
-        is VBool          -> value.value.toString()
-        is VChar          -> value.value.toString()
-        is VString        -> value.value
-        is VTuple         -> value.fields.joinToString(", ", "(", ")") { render(it) }
-        is VCtor          -> {
+        is VUnit            -> "()"
+        is VInt             -> value.value.toString()
+        is VDouble          -> value.value.toString()
+        is VBool            -> value.value.toString()
+        is VChar            -> value.value.toString()
+        is VString          -> value.value
+        is VTuple           -> value.fields.joinToString(", ", "(", ")") { render(it) }
+        is VCtor            -> {
             val name = constructorNames[value.tag] ?: "ctor"
             if (value.fields.isEmpty()) name
             else value.fields.joinToString(", ", "$name(", ")") { render(it) }
         }
-        is VStateBinding  -> "<state ${value.name}>"
-        is VDict          -> value.fields.keys.joinToString(", ", "{", "}")
-        is VObject        -> value.fields.keys.joinToString(", ", "{", "}")
-        is VInstance      -> "<${value.runtime.name}>"
-        is VSuper         -> "<super ${value.owner.name}>"
-        is VOwner         -> "<owner ${value.owner.name}>"
-        is VMethodRef     -> "<method ${value.name}>"
+        is VStateBinding    -> "<state ${value.name}>"
+        is VDict            -> value.fields.keys.joinToString(", ", "{", "}")
+        is VObject          -> value.fields.keys.joinToString(", ", "{", "}")
+        is VInstance        -> "<${value.runtime.name}>"
+        is VSuper           -> "<super ${value.owner.name}>"
+        is VOwner           -> "<owner ${value.owner.name}>"
+        is VMethodRef       -> "<method ${value.name}>"
         is VObjectMethodRef -> "<method ${value.name}>"
-        is VEnumMethodRef -> "<method ${value.name}>"
-        is VClass         -> "<class ${value.runtime.name}>"
-        is VClosure       -> "<function>"
-        is VBuiltin       -> "<builtin ${value.name}>"
-        is VOperation     -> "<operation ${value.name}>"
-        is VConstructor   -> "<constructor ${value.name}>"
-        is VThunk         -> value.forced?.let { render(it) } ?: "<lazy>"
-        is VByName        -> "<by-name>"
-        is VResume        -> "<resume>"
-        is VExposeFactory -> "<expose>"
-    }
-
-    private companion object {
-        fun lower(module: ModuleAST): CoreProgram {
-            val resolved = Resolve.resolve(module)
-            val checked = TypeCheck.check(resolved)
-            return CoreLowering(resolved, checked).lower()
-        }
+        is VEnumMethodRef   -> "<method ${value.name}>"
+        is VClass           -> "<class ${value.runtime.name}>"
+        is VClosure         -> "<function>"
+        is VBuiltin         -> "<builtin ${value.name}>"
+        is VOperation       -> "<operation ${value.name}>"
+        is VConstructor     -> "<constructor ${value.name}>"
+        is VThunk           -> value.forced?.let { render(it) } ?: "<lazy>"
+        is VByName          -> "<by-name>"
+        is VResume          -> "<resume>"
+        is VExposeFactory   -> "<expose>"
     }
 }

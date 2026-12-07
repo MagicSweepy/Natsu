@@ -146,16 +146,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, fieldEnv) else null
         }
-        return CClass(
-            declaration.name,
-            info?.typeParams.orEmpty(),
-            parameters,
-            parent,
-            traitNames,
-            fields,
-            methods,
-            declaration.span,
-        )
+        return CClass(declaration.name,
+                      info?.typeParams.orEmpty(),
+                      parameters,
+                      parent,
+                      traitNames,
+                      fields,
+                      methods,
+                      declaration.span)
     }
 
     private fun lowerTrait(declaration: TraitDecl): CTrait {
@@ -170,13 +168,11 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val info = universe.enums[declaration.name]
         val cases = declaration.cases.mapIndexed { index, case ->
             val fieldTypes = info?.cases?.getOrNull(index)?.fieldTypes.orEmpty()
-            CEnumCase(
-                case.name,
-                case.fields.mapIndexed { fieldIndex, field ->
-                    CParam(field.name ?: "", fieldTypes.getOrNull(fieldIndex) ?: TConst("Unit"))
-                },
-                case.span,
-            )
+            CEnumCase(case.name,
+                      case.fields.mapIndexed { fieldIndex, field ->
+                          CParam(field.name ?: "", fieldTypes.getOrNull(fieldIndex) ?: TConst("Unit"))
+                      },
+                      case.span)
         }
         val traits = declaration.parents.mapNotNull { reference ->
             reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }
@@ -198,10 +194,17 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerObject(declaration: ObjectDecl): CObject {
         val (fields, fieldEnv) = lowerFields(declaration.members, emptyMap())
         val methods = lowerMethods(declaration.members, fieldEnv)
-        val traits = declaration.parents.mapNotNull { reference ->
-            reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }
+        var parent: CParentClass? = null
+        val traits = arrayListOf<String>()
+        declaration.parents.forEach { reference ->
+            val name = reference.name.text.substringAfterLast('.')
+            if (universe.classes.containsKey(name)) {
+                parent = CParentClass(name, reference.arguments.map { lower(it.value, emptyMap()) }, reference.span)
+            } else if (universe.traits.containsKey(name)) {
+                traits.add(name)
+            }
         }
-        return CObject(declaration.name, traits, fields, methods, declaration.span)
+        return CObject(declaration.name, parent, traits, fields, methods, declaration.span)
     }
 
     private fun lowerExpose(declaration: ExposeDecl): CExpose {
@@ -211,14 +214,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val members = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, parameterEnv) else null
         }
-        return CExpose(
-            declaration.name,
-            info?.typeParams.orEmpty(),
-            parameters,
-            declaration.hasParameterList,
-            members,
-            declaration.span,
-        )
+        return CExpose(declaration.name,
+                       info?.typeParams.orEmpty(),
+                       parameters,
+                       declaration.hasParameterList,
+                       members,
+                       declaration.span)
     }
 
     private fun lowerValue(declaration: LetDecl): CValue {
@@ -227,14 +228,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val initializer = declaration.initializer
             ?: throw unsupported(declaration, "top-level value without initializer in core lowering")
         val pattern = declaration.pattern?.let { lowerPattern(it, emptyMap()) }
-        return CValue(
-            declaration.name,
-            pattern,
-            lower(initializer, emptyMap()),
-            declaration.modifiers.isLazy,
-            typeOf(initializer),
-            declaration.span,
-        )
+        return CValue(declaration.name,
+                      pattern,
+                      lower(initializer, emptyMap()),
+                      declaration.modifiers.isLazy,
+                      typeOf(initializer),
+                      declaration.span)
     }
 
     private fun lowerMethod(declaration: FunctionDecl, outer: Map<String, Local>): CMethod {
@@ -244,16 +243,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             ?: throw unsupported(declaration, "missing method signature in core lowering")
         val parameters = parameters(declaration.params, signature.paramTypes)
         val env = outer + parametersEnv(declaration.params)
-        return CMethod(
-            declaration.name,
-            signature.typeParams,
-            signature.scheme.rowVars,
-            parameters,
-            signature.resultType,
-            signature.row,
-            lower(body, env),
-            declaration.span,
-        )
+        return CMethod(declaration.name,
+                       signature.typeParams,
+                       signature.scheme.rowVars,
+                       parameters,
+                       signature.resultType,
+                       signature.row,
+                       lower(body, env),
+                       declaration.span)
     }
 
     private fun lowerFields(members: List<Decl>, outer: Map<String, Local>): Pair<List<CField>, Map<String, Local>> {

@@ -288,7 +288,9 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun checkObjectMembers(decl: ObjectDecl) {
         val info = universe.objects[decl.name] ?: return
+        checkObjectParents(decl, info)
         val memberEnv = env.child()
+        defineInheritedMembers(info.parents, memberEnv, level)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
             memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
@@ -304,7 +306,97 @@ class TypeChecker(private val universe: TypeUniverse,
             }
         }
         checkTraitParents(info.methods, info.parents, decl.span)
+        checkObjectAbstractImplementations(decl, info)
         currentClass = previousClass
+    }
+
+    private fun checkObjectParents(decl: ObjectDecl, info: ObjectInfo) {
+        decl.parents.forEach { reference ->
+            val name = reference.name.text.substringAfterLast('.')
+            val classInfo = universe.classes[name] ?: return@forEach
+            if (!classInfo.isOpen)
+                diagnostics.error("Class '${classInfo.name}' is not open and cannot be inherited", reference.span)
+            val parentType = info.parents.firstOrNull { ownerName(it) == name }
+            val arguments = parentType?.let { argumentsOf(it) } ?: emptyList()
+            val constructor = classInfo.constructor ?: return@forEach
+            val type = TypeOps.prune(
+                TypeOps.substitute(constructor.type, parameterMap(classInfo.typeParams, arguments), emptyMap()),
+            ) as? TFun ?: return@forEach
+            if (reference.arguments.size != type.params.size)
+                diagnostics.error("Class '${classInfo.name}' expects ${type.params.size} argument(s), found ${reference.arguments.size}",
+                                  reference.span)
+            reference.arguments.forEachIndexed { index, argument ->
+                val value = infer(argument.value, env, level)
+                type.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
+            }
+        }
+    }
+
+    private fun defineInheritedMembers(parents: List<Type>, memberEnv: TypeEnv, level: Int) {
+        parents.forEach { parent ->
+            val pruned = TypeOps.prune(parent)
+            val name = ownerName(pruned) ?: return@forEach
+            val arguments = argumentsOf(pruned)
+            universe.classes[name]?.let { info ->
+                info.fields.forEach { (fieldName, field) ->
+                    if (field.visibility != Visibility.PRIVATE) {
+                        val type = TypeOps.substitute(
+                            field.type,
+                            parameterMap(info.typeParams, arguments),
+                            emptyMap())
+                        memberEnv.define(fieldName, ValueInfo(mono(type)))
+                    }
+                }
+                info.methods.forEach { (methodName, method) ->
+                    if (method.visibility != Visibility.PRIVATE) {
+                        memberEnv.define(methodName, ValueInfo(mono(instantiateMethod(method, arguments, level))))
+                    }
+                }
+                defineInheritedMembers(
+                    info.parents.map { TypeOps.substitute(it, parameterMap(info.typeParams, arguments), emptyMap()) },
+                    memberEnv,
+                    level)
+            }
+            universe.traits[name]?.let { info ->
+                info.methods.forEach { (methodName, method) ->
+                    if (method.visibility != Visibility.PRIVATE) {
+                        memberEnv.define(methodName, ValueInfo(mono(instantiateMethod(method, arguments, level))))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkObjectAbstractImplementations(decl: ObjectDecl, info: ObjectInfo) {
+        val missing = linkedMapOf<String, String>()
+        val visited = hashSetOf<String>()
+        var current = info.parents.firstNotNullOfOrNull { parent ->
+            ownerName(parent)?.takeIf { universe.classes[it] != null }
+        }
+        while (current != null && visited.add(current)) {
+            val classInfo = universe.classes[current] ?: break
+            classInfo.methods.forEach { (name, method) ->
+                if (!method.hasBody && method.visibility != Visibility.PRIVATE && !missing.containsKey(name)) {
+                    missing[name] = current
+                }
+            }
+            current = classInfo.parents.firstNotNullOfOrNull { parent ->
+                ownerName(parent)?.takeIf { universe.classes[it] != null }
+            }
+        }
+        missing.forEach { (name, owner) ->
+            if (!hasObjectConcreteMethod(info, name)) {
+                diagnostics.error("Object '${decl.name}' must implement abstract member '$name' from '$owner'", decl.span)
+            }
+        }
+    }
+
+    private fun hasObjectConcreteMethod(info: ObjectInfo, memberName: String): Boolean {
+        info.methods[memberName]?.let { return it.hasBody }
+        return info.parents.any { parent ->
+            val className = ownerName(parent) ?: return@any false
+            hasConcreteMethod(className, memberName)
+        }
     }
 
     private fun checkLocalObjectMembers(decl: ObjectDecl, env: TypeEnv, level: Int) {
@@ -1464,6 +1556,9 @@ class TypeChecker(private val universe: TypeUniverse,
                 checkMemberVisibility(method.visibility, info.name, name, span)
                 return instantiateMethod(method, emptyList(), level)
             }
+            info.parents.forEach { parent ->
+                memberType(parent, name, level, span)?.let { return it }
+            }
         }
         return null
     }
@@ -1480,10 +1575,13 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun superMemberType(traitName: String?, name: String, span: Span): Type {
         val owner = currentClass
         if (owner == null) {
-            diagnostics.error("Super is only valid inside a class or object", span)
+            diagnostics.error("Super is only valid inside a class, object or enum", span)
             return fresh.typeVar(level)
         }
-        val parents = universe.classes[owner]?.parents ?: universe.objects[owner]?.parents ?: emptyList()
+        val parents = universe.classes[owner]?.parents
+            ?: universe.objects[owner]?.parents
+            ?: universe.enums[owner]?.parents
+            ?: emptyList()
         val parent = if (traitName == null) {
             parents.firstOrNull()
         } else {
