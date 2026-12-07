@@ -502,8 +502,9 @@ class Interpreter(private val module: ModuleAST,
         is VResume       -> {
             if (arguments.size != 1)
                 throw RuntimeError("resume expects one argument")
-            function.frame.resumeContinuation = cont
-            bounce(function.continuation, arguments.first(), function.handlers)
+            val activation = function.frame.activate(cont)
+            val handlers = function.handlers.map { if (it === function.frame) activation else it }
+            bounce(function.continuation, arguments.first(), handlers)
         }
         is VMethodRef    -> {
             val resolved = lookupMethod(function.receiver.runtime, function.name)
@@ -631,21 +632,15 @@ class Interpreter(private val module: ModuleAST,
             clauseEnv = clauseEnv.define(parameter, arguments[index])
         }
         clauseEnv = clauseEnv.define("resume", VResume(cont, handlers, frame))
-        return eval(clause.body, clauseEnv, frame.outerHandlers, frame.outerContinuation)
+        return eval(clause.body, clauseEnv, frame.outerHandlers, frame.exitContinuation)
     }
 
     private fun evalHandle(expression: HandleExpr, env: Env, handlers: HandlerStack, cont: Cont): Step {
         val clauses = linkedMapOf<String, HandlerClause>()
         expression.clauses.forEach { clauses[it.operation] = it }
         val frame = HandlerFrame(clauses, env, handlers, cont)
-        val actionCont: Cont = { value, hs ->
-            val target = frame.resumeContinuation
-            frame.resumeContinuation = null
-            if (target != null) {
-                bounce(target, value, frame.outerHandlers)
-            } else {
-                bounce(cont, value, handlers)
-            }
+        val actionCont: Cont = { value, _ ->
+            bounce(frame.context.leave(), value, frame.outerHandlers)
         }
         return eval(expression.action, env, handlers.push(frame), actionCont)
     }
@@ -668,7 +663,9 @@ class Interpreter(private val module: ModuleAST,
             expression.span,
         )
         val frame = HandlerFrame(mapOf(throwOperation to clause), env, handlers, cont)
-        val actionCont: Cont = { value, hs -> bounce(cont, value, hs) }
+        val actionCont: Cont = { value, _ ->
+            bounce(frame.context.leave(), value, frame.outerHandlers)
+        }
         return eval(expression.action, env, handlers.push(frame), actionCont)
     }
 
