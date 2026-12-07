@@ -121,7 +121,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
             } else {
                 TFun(fieldTypes, enumType, ClosedRow(emptySet()))
             }
-            CaseInfo(case.name, Scheme(params, emptyList(), type), case.fields.map { it.name })
+            CaseInfo(case.name, Scheme(params, emptyList(), type), case.fields.map { it.name }, fieldTypes)
         }
         val methods = buildMethods(decl.members, scope, params, decl.name)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }

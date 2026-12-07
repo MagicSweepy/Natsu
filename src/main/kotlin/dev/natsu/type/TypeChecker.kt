@@ -54,6 +54,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private var level = 0
     private var currentTypes: TypeScope = TypeScope(null)
     private var currentClass: String? = null
+    private var currentFunction: String? = null
     private val inferred = linkedMapOf<String, Type>()
     private val checkedSignatures = arrayListOf<FunctionSignature>()
     private val checkedRows = IdentityHashMap<FunctionSignature, Row>()
@@ -156,11 +157,14 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val previousLevel = level
         val previousTypes = currentTypes
+        val previousFunction = currentFunction
         level = bodyLevel
         currentTypes = signature.typeScope
+        currentFunction = signature.decl.name
         val result = infer(body, functionEnv, bodyLevel)
         level = previousLevel
         currentTypes = previousTypes
+        currentFunction = previousFunction
 
         checkedSignatures.add(signature)
         checkedRows[signature] = result.row
@@ -178,6 +182,7 @@ class TypeChecker(private val universe: TypeUniverse,
         if (decl.byHandler != null) {
             diagnostics.error("Mutable state bindings are only allowed inside functions", decl.span)
         }
+        decl.pattern?.let { checkIrrefutableLet(it, decl.span) }
         val previousLevel = level
         level = 1
         if (decl.pattern != null) {
@@ -569,12 +574,16 @@ class TypeChecker(private val universe: TypeUniverse,
         if (callee is VariableExpr && universe.classes[callee.name]?.isAbstract == true) {
             diagnostics.error("Cannot instantiate abstract class '${callee.name}'", expression.span)
         }
+        val selfCall = callee is VariableExpr && callee.name == currentFunction
         val calleeType = infer(callee, env, level)
         val signature = functionType(calleeType.type, expression.arguments.size, expression.span)
         if (expression.arguments.size != signature.params.size) {
             diagnostics.error("Expected ${signature.params.size} argument(s), found ${expression.arguments.size}", expression.span)
         }
-        val rows = arrayListOf(calleeType.row, signature.row)
+        val rows = arrayListOf(calleeType.row)
+        if (!selfCall) {
+            rows.add(signature.row)
+        }
         expression.arguments.forEachIndexed { index, argument ->
             val value = infer(argument.value, env, level)
             rows.add(value.row)
@@ -723,6 +732,7 @@ class TypeChecker(private val universe: TypeUniverse,
                     val initializer = decl.initializer
                     if (initializer != null) {
                         val value = infer(initializer, env, level)
+                        checkIrrefutableLet(decl.pattern, decl.span)
                         bindPattern(decl.pattern, value.type, env, level)
                         return value.row
                     }
@@ -857,6 +867,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun inferMatch(expression: MatchExpr, env: TypeEnv, level: Int): Inferred {
         val scrutinee = infer(expression.scrutinee, env, level)
         if (expression.branches.isEmpty()) {
+            MatchChecker(universe, diagnostics).check(scrutinee.type, expression)
             return Inferred(fresh.typeVar(level), emptyRow())
         }
         var result: Type? = null
@@ -877,6 +888,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 unifyAt(result, body.type, branch.body.span)
             }
         }
+        MatchChecker(universe, diagnostics).check(scrutinee.type, expression)
         return Inferred(result ?: fresh.typeVar(level), combineRows(rows))
     }
 
@@ -963,6 +975,25 @@ class TypeChecker(private val universe: TypeUniverse,
                 pruned
             }
         }
+
+    private fun checkIrrefutableLet(pattern: Pattern, span: Span) {
+        if (!isIrrefutable(pattern)) {
+            diagnostics.error("refutable pattern in let", span)
+        }
+    }
+
+    private fun isIrrefutable(pattern: Pattern): Boolean = when (pattern) {
+        is WildcardPattern    -> true
+        is VariablePattern    -> true
+        is TuplePattern       -> pattern.elements.all { isIrrefutable(it) }
+        is ConstructorPattern -> {
+            val enum = universe.enums.values.firstOrNull { info ->
+                info.cases.any { case -> case.name == pattern.name }
+            }
+            enum != null && enum.cases.size == 1 && pattern.arguments.all { isIrrefutable(it) }
+        }
+        else                  -> false
+    }
 
     private fun bindPattern(pattern: Pattern, expected: Type, env: TypeEnv, level: Int) {
         patternBindings(pattern, expected, level).forEach { (name, type) ->

@@ -34,7 +34,8 @@ class EnumInfo(val name: String,
 
 class CaseInfo(val name: String,
                val scheme: Scheme,
-               val fieldNames: List<String?>)
+               val fieldNames: List<String?>,
+               val fieldTypes: List<Type>)
 
 class ExposeInfo(val name: String,
                  val typeParams: List<TVar>,
