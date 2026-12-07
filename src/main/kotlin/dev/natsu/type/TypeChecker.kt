@@ -58,6 +58,10 @@ class TypeChecker(private val universe: TypeUniverse,
     private var currentTypes: TypeScope = TypeScope(null)
     private var currentClass: String? = null
     private var currentFunction: String? = null
+    private var lambdaDepth = 0
+    private var calleePosition = false
+    private var stateScopeDepth = 0
+    private var resumeScopeDepth = 0
     private val inferred = linkedMapOf<String, Type>()
     private val checkedSignatures = arrayListOf<FunctionSignature>()
     private val checkedRows = IdentityHashMap<FunctionSignature, Row>()
@@ -337,7 +341,12 @@ class TypeChecker(private val universe: TypeUniverse,
         decl.members.forEach { member ->
             when (member) {
                 is LetDecl      -> if (member.pattern == null) checkMemberLet(member, memberEnv)
-                is FunctionDecl -> signatures[member.name]?.let { checkFunctionBody(it, memberEnv, level + 1) }
+                is FunctionDecl -> {
+                    val previousLambdaDepth = lambdaDepth
+                    lambdaDepth++
+                    signatures[member.name]?.let { checkFunctionBody(it, memberEnv, level + 1) }
+                    lambdaDepth = previousLambdaDepth
+                }
                 else            -> Unit
             }
         }
@@ -436,7 +445,10 @@ class TypeChecker(private val universe: TypeUniverse,
                 memberEnv.define(member.name, ValueInfo(signature.scheme))
             }
         }
+        val previousLambdaDepth = lambdaDepth
+        lambdaDepth++
         signatures.values.forEach { checkFunctionBody(it, memberEnv, level + 1) }
+        lambdaDepth = previousLambdaDepth
         val methods = linkedMapOf<String, MethodInfo>()
         signatures.forEach { (name, signature) ->
             val method = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
@@ -681,7 +693,10 @@ class TypeChecker(private val universe: TypeUniverse,
         } else {
             unifyAt(expected, result.type, initializer.span)
         }
-        memberEnv.define(decl.name, ValueInfo(mono(expected), isMutable = decl.byHandler != null))
+        memberEnv.define(decl.name, ValueInfo(mono(expected),
+                                              isMutable = decl.byHandler != null,
+                                              isState = decl.byHandler != null,
+                                              stateDepth = lambdaDepth))
     }
 
     private fun checkMain() {
@@ -751,6 +766,21 @@ class TypeChecker(private val universe: TypeUniverse,
             diagnostics.error("Unknown value '${expression.name}'", expression.span)
             return Inferred(fresh.typeVar(level), emptyRow())
         }
+        if (info.isResume) {
+            when {
+                !calleePosition                -> diagnostics.error("resume can only be used as a direct call", expression.span)
+                lambdaDepth > info.resumeDepth -> diagnostics.error("resume escapes its handler", expression.span)
+            }
+        }
+        if (info.isState && lambdaDepth > info.stateDepth) {
+            diagnostics.error("State binding '${expression.name}' escapes its enclosing scope", expression.span)
+        }
+        if (info.isLocalFunction && (info.capturesStateScope || info.capturesResumeScope)) {
+            when {
+                lambdaDepth > 0 -> diagnostics.error("Local function '${expression.name}' captures state or resume into a lambda", expression.span)
+                !calleePosition -> diagnostics.error("Local function '${expression.name}' capturing state or resume escapes", expression.span)
+            }
+        }
         return Inferred(instantiate(info.scheme, level), emptyRow())
     }
 
@@ -816,7 +846,11 @@ class TypeChecker(private val universe: TypeUniverse,
             diagnostics.error("Cannot instantiate abstract class '${callee.name}'", expression.span)
         }
         val selfCall = callee is VariableExpr && callee.name == currentFunction
+        val previousCallee = calleePosition
+        if (callee is VariableExpr)
+            calleePosition = true
         val calleeType = infer(callee, env, level)
+        calleePosition = previousCallee
         if (isNothing(calleeType.type)) {
             val rows = arrayListOf(calleeType.row)
             expression.arguments.forEach { rows.add(infer(it.value, env, level).row) }
@@ -954,6 +988,8 @@ class TypeChecker(private val universe: TypeUniverse,
         val blockEnv = outer.child()
         val rows = arrayListOf<Row>()
         var result: Type = TConst("Unit")
+        val previousStateScope = stateScopeDepth
+        val previousResumeScope = resumeScopeDepth
         expression.statements.forEachIndexed { index, statement ->
             val isLast = index == expression.statements.lastIndex
             when (statement) {
@@ -971,6 +1007,8 @@ class TypeChecker(private val universe: TypeUniverse,
                 }
             }
         }
+        stateScopeDepth = previousStateScope
+        resumeScopeDepth = previousResumeScope
         return Inferred(result, combineRows(rows))
     }
 
@@ -1004,10 +1042,20 @@ class TypeChecker(private val universe: TypeUniverse,
                         } else {
                             mono(expected)
                         }
-                        env.define(decl.name, ValueInfo(scheme, isMutable = decl.byHandler != null))
+                        env.define(decl.name, ValueInfo(scheme,
+                                                        isMutable = decl.byHandler != null,
+                                                        isState = decl.byHandler != null,
+                                                        stateDepth = lambdaDepth))
+                        if (decl.byHandler != null)
+                            stateScopeDepth++
                         value.row
                     } else {
-                        env.define(decl.name, ValueInfo(mono(expected), isMutable = decl.byHandler != null))
+                        env.define(decl.name, ValueInfo(mono(expected),
+                                                        isMutable = decl.byHandler != null,
+                                                        isState = decl.byHandler != null,
+                                                        stateDepth = lambdaDepth))
+                        if (decl.byHandler != null)
+                            stateScopeDepth++
                         null
                     }
                 }
@@ -1016,9 +1064,17 @@ class TypeChecker(private val universe: TypeUniverse,
             is FunctionDecl -> {
                 val signature = localSignature(decl, env, emptyList(), null, currentTypes, level + 1)
                 localFunctionSignatureMap[decl] = signature
-                env.define(decl.name, ValueInfo(signature.scheme))
+                val capturesStateScope = stateScopeDepth > 0
+                val capturesResumeScope = resumeScopeDepth > 0
+                env.define(decl.name, ValueInfo(signature.scheme,
+                                                isLocalFunction = true,
+                                                capturesStateScope = capturesStateScope,
+                                                capturesResumeScope = capturesResumeScope))
                 checkFunctionBody(signature, env, level + 1)
-                env.define(decl.name, ValueInfo(generalize(signature, level)))
+                env.define(decl.name, ValueInfo(generalize(signature, level),
+                                                isLocalFunction = true,
+                                                capturesStateScope = capturesStateScope,
+                                                capturesResumeScope = capturesResumeScope))
                 null
             }
 
@@ -1088,7 +1144,12 @@ class TypeChecker(private val universe: TypeUniverse,
             lambdaEnv.define(parameter.name, ValueInfo(mono(type)))
             type
         }
-        val body = infer(expression.body, lambdaEnv, level)
+        lambdaDepth++
+        val body = try {
+            infer(expression.body, lambdaEnv, level)
+        } finally {
+            lambdaDepth--
+        }
         return Inferred(TFun(paramTypes, body.type, body.row), emptyRow())
     }
 
@@ -1189,8 +1250,10 @@ class TypeChecker(private val universe: TypeUniverse,
                 clauseEnv.define(parameter, ValueInfo(mono(function.params.getOrElse(index) { fresh.typeVar(level) })))
             }
             val resume = TFun(listOf(function.result), resultType, remaining)
-            clauseEnv.define("resume", ValueInfo(mono(resume)))
+            clauseEnv.define("resume", ValueInfo(mono(resume), isResume = true, resumeDepth = lambdaDepth))
+            resumeScopeDepth++
             val body = infer(clause.body, clauseEnv, level)
+            resumeScopeDepth--
             clauseRows.add(body.row)
             checkType(resultType, body.type, clause.body.span)
             if (!isNothing(body.type))
