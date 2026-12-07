@@ -107,6 +107,7 @@ data class CStateLet(val name: String,
 data class CForce(val target: CAtom, override val type: Type, override val span: Span) : CExpr
 
 data class CObjectLiteral(val name: String,
+                          val parent: CParentClass?,
                           val fields: List<CField>,
                           val methods: List<CMethod>,
                           override val type: Type,

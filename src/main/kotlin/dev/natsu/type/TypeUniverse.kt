@@ -6,7 +6,9 @@ import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Symbol
 import dev.natsu.scope.SymbolKind
 import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.ConstructorPattern
 import dev.natsu.syntax.Decl
+import dev.natsu.syntax.EffectAnnotation
 import dev.natsu.syntax.EffectDecl
 import dev.natsu.syntax.EnumDecl
 import dev.natsu.syntax.ExposeDecl
@@ -14,10 +16,14 @@ import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.NamedTypeAST
 import dev.natsu.syntax.ObjectDecl
+import dev.natsu.syntax.OrPattern
 import dev.natsu.syntax.ParentRef
+import dev.natsu.syntax.Pattern
 import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.TuplePattern
 import dev.natsu.syntax.TypeAST
 import dev.natsu.syntax.TypeParam
+import dev.natsu.syntax.VariablePattern
 import java.util.IdentityHashMap
 
 class TypeUniverse(val moduleScope: ModuleScope,
@@ -38,9 +44,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     val letSchemes = linkedMapOf<String, Scheme>()
 
     private companion object {
-        val BUILTIN_TYPES = setOf(
-            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing",
-        )
+        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
     }
 
     fun build(): TypeUniverse {
@@ -65,7 +69,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
                     expected: Kind = Star): Type
         = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolve(type, scope, expected)
 
-    fun resolveEffect(annotation: dev.natsu.syntax.EffectAnnotation,
+    fun resolveEffect(annotation: EffectAnnotation,
                       rows: RowScope = RowScope(fresh, null)): Row
         = TypeResolver(fresh, environment, modules, diagnostics, 0, rows).resolveEffect(annotation)
 
@@ -299,6 +303,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         globalEnv.define("println", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("print", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("readln", ValueInfo(Scheme(emptyList(), emptyList(), TFun(emptyList(), TConst("String"), io))))
+        globalEnv.define("panic", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Nothing"), ClosedRow(emptySet())))))
     }
 
     private fun defineImportedValues() {
@@ -354,12 +359,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun patternNames(decl: LetDecl): List<String> {
         val names = arrayListOf<String>()
-        fun collect(pattern: dev.natsu.syntax.Pattern) {
+        fun collect(pattern: Pattern) {
             when (pattern) {
-                is dev.natsu.syntax.VariablePattern    -> names.add(pattern.name)
-                is dev.natsu.syntax.ConstructorPattern -> pattern.arguments.forEach { collect(it) }
-                is dev.natsu.syntax.TuplePattern       -> pattern.elements.forEach { collect(it) }
-                is dev.natsu.syntax.OrPattern          -> collect(pattern.alternatives.first())
+                is VariablePattern -> names.add(pattern.name)
+                is ConstructorPattern -> pattern.arguments.forEach { collect(it) }
+                is TuplePattern -> pattern.elements.forEach { collect(it) }
+                is OrPattern -> collect(pattern.alternatives.first())
                 else                                   -> Unit
             }
         }

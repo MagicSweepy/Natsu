@@ -68,7 +68,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintStream
 
-class Interpreter(private val program: CoreProgram,
+class Interpreter(private var program: CoreProgram,
                   private val out: PrintStream = System.out,
                   private val input: BufferedReader = BufferedReader(InputStreamReader(System.`in`))) {
     constructor(module: ModuleAST,
@@ -97,6 +97,8 @@ class Interpreter(private val program: CoreProgram,
     private val ownerKey = "\$owner"
     private val throwOperation = "\$throw"
     private var stateCounter = 0
+    private var valueCount = 0
+    private var builtinsReady = false
 
     private companion object {
         fun lower(module: ModuleAST): CoreProgram {
@@ -113,6 +115,10 @@ class Interpreter(private val program: CoreProgram,
     }
 
     fun initialize() {
+        initializeIncremental()
+    }
+
+    fun initializeIncremental() {
         prepareBuiltins()
         prepareEffects()
         prepareClasses()
@@ -123,11 +129,30 @@ class Interpreter(private val program: CoreProgram,
         prepareValues()
     }
 
+    fun load(program: CoreProgram) {
+        this.program = program
+    }
+
+    val initializedValueCount: Int
+        get() = valueCount
+
+    fun rewindValues(count: Int) {
+        valueCount = count
+    }
+
+    fun discardValue(name: String) {
+        if (globals.remove(name) != null && valueCount > 0)
+            valueCount--
+    }
+
     fun topLevel(name: String): Value? = globals[name]
 
     fun display(value: Value): String = render(value)
 
     private fun prepareBuiltins() {
+        if (builtinsReady)
+            return
+        builtinsReady = true
         globals["println"] = VBuiltin("println", 1) { values ->
             out.println(render(values.first()))
             VUnit
@@ -138,6 +163,9 @@ class Interpreter(private val program: CoreProgram,
         }
         globals["readln"] = VBuiltin("readln", 0) {
             VString(input.readLine() ?: "")
+        }
+        globals["panic"] = VBuiltin("panic", 1) { values ->
+            throw RuntimeError("panic: ${render(values.first())}")
         }
     }
 
@@ -154,11 +182,9 @@ class Interpreter(private val program: CoreProgram,
         var nextTag = 0
         program.enums.forEach { declaration ->
             val traits = declaration.traits.mapNotNull { traitRuntimes[it] }
-            val enumRuntime = EnumRuntime(
-                declaration.name,
-                declaration.methods.associate { it.name to MethodRuntime(it) },
-                traits,
-            )
+            val enumRuntime = EnumRuntime(declaration.name,
+                                          declaration.methods.associate { it.name to MethodRuntime(it) },
+                                          traits)
             declaration.cases.forEach { case ->
                 val tag = nextTag++
                 val runtime = CtorRuntime(case.name, tag, case.fields.size)
@@ -178,12 +204,8 @@ class Interpreter(private val program: CoreProgram,
 
     private fun prepareFunctions() {
         program.functions.forEach { function ->
-            globals[function.name] = VClosure(
-                function.params.map { RuntimeParameter(it.name, it.byName) },
-                function.body,
-                root,
-                function.name,
-            )
+            globals[function.name] = VClosure(function.params.map { RuntimeParameter(it.name, it.byName) },
+                function.body, root, function.name,)
         }
     }
 
@@ -193,7 +215,8 @@ class Interpreter(private val program: CoreProgram,
         traitDeclarations.values.forEach { buildTraitRuntime(it) }
         classDeclarations.values.forEach { buildClassRuntime(it, linkedSetOf()) }
         classRuntimes.values.forEach { runtime ->
-            globals[runtime.name] = VClass(runtime, emptyMap())
+            if (runtime.name !in globals)
+                globals[runtime.name] = VClass(runtime, emptyMap())
         }
     }
 
@@ -217,16 +240,14 @@ class Interpreter(private val program: CoreProgram,
             buildTraitRuntime(traitDeclaration)
         }
 
-        val runtime = ClassRuntime(
-            declaration.name,
-            declaration.params.map { RuntimeParameter(it.name, it.byName) },
-            declaration.params.filter { it.isField }.map { it.name }.toSet(),
-            parent,
-            parentArguments,
-            traits,
-            declaration.fields.map { FieldRuntime(it.name, it.initializer, it.lazy) },
-            declaration.methods.associate { it.name to MethodRuntime(it) },
-        )
+        val runtime = ClassRuntime(declaration.name,
+                                   declaration.params.map { RuntimeParameter(it.name, it.byName) },
+                                   declaration.params.filter { it.isField }.map { it.name }.toSet(),
+                                   parent,
+                                   parentArguments,
+                                   traits,
+                                   declaration.fields.map { FieldRuntime(it.name, it.initializer, it.lazy) },
+                                   declaration.methods.associate { it.name to MethodRuntime(it) })
         classRuntimes[declaration.name] = runtime
         visiting.remove(declaration.name)
         return runtime
@@ -241,6 +262,8 @@ class Interpreter(private val program: CoreProgram,
 
     private fun prepareObjects() {
         program.objects.forEach { declaration ->
+            if (objectValues.containsKey(declaration.name))
+                return@forEach
             val value = objectValue(declaration)
             objectValues[declaration.name] = value
             val classValue = globals[declaration.name]
@@ -265,7 +288,8 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun prepareValues() {
-        program.values.forEach { value ->
+        while (valueCount < program.values.size) {
+            val value = program.values[valueCount]
             val pattern = value.pattern
             if (pattern != null) {
                 val result = run(eval(value.value, root, emptyHandlers, done))
@@ -275,6 +299,7 @@ class Interpreter(private val program: CoreProgram,
             } else {
                 globals[value.name] = run(eval(value.value, root, emptyHandlers, done))
             }
+            valueCount++
         }
     }
 
@@ -710,15 +735,22 @@ class Interpreter(private val program: CoreProgram,
     private fun instantiateClass(runtime: ClassRuntime,
                                  arguments: List<Value>,
                                  handlers: HandlerStack,
+                                 cont: Cont): Step
+        = instantiateClass(runtime, arguments, root, handlers, cont)
+
+    private fun instantiateClass(runtime: ClassRuntime,
+                                 arguments: List<Value>,
+                                 baseEnv: Env,
+                                 handlers: HandlerStack,
                                  cont: Cont): Step {
         if (arguments.size != runtime.params.size)
             throw RuntimeError("Class '${runtime.name}' expects ${runtime.params.size} argument(s), found ${arguments.size}")
-        var constructorEnv = root
+        var constructorEnv = baseEnv
         runtime.params.forEachIndexed { index, parameter ->
             constructorEnv = constructorEnv.define(parameter.name, arguments[index])
         }
         return buildInstanceFields(runtime, constructorEnv, arguments, handlers) { fields, hs ->
-            bounce(cont, VInstance(runtime, fields), hs)
+            bounce(cont, VInstance(runtime, fields, baseEnv), hs)
         }
     }
 
@@ -732,8 +764,7 @@ class Interpreter(private val program: CoreProgram,
             return finishInstanceFields(runtime, constructorEnv, arguments, linkedMapOf(), handlers, cont)
         }
         if (runtime.parentArguments.size != parent.params.size)
-            throw RuntimeError(
-                "Class '${runtime.name}' expects ${parent.params.size} parent argument(s), found ${runtime.parentArguments.size}")
+            throw RuntimeError("Class '${runtime.name}' expects ${parent.params.size} parent argument(s), found ${runtime.parentArguments.size}")
         return evalExpressions(runtime.parentArguments, 0, arrayListOf(), constructorEnv, handlers) { parentArguments, hs ->
             var parentEnv = root
             parent.params.forEachIndexed { index, parameter ->
@@ -826,12 +857,10 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun evalCatch(expression: CCatch, env: Env, handlers: HandlerStack, cont: Cont): Step {
-        val clause = CHandlerClause(
-            throwOperation,
-            listOf(expression.binding),
-            expression.handler,
-            expression.span,
-        )
+        val clause = CHandlerClause(throwOperation,
+                                    listOf(expression.binding),
+                                    expression.handler,
+                                    expression.span)
         val frame = HandlerFrame(mapOf(throwOperation to clause), env, handlers, cont)
         val actionCont: Cont = { value, hs ->
             val outer = hs.filterNot { it is HandlerFrame && it.context === frame.context }
@@ -909,6 +938,15 @@ class Interpreter(private val program: CoreProgram,
                                   env: Env,
                                   handlers: HandlerStack,
                                   cont: Cont): Step {
+        expression.parent?.let { parent ->
+            val parentRuntime = classRuntimes[parent.name]
+                ?: throw RuntimeError("Unknown parent '${parent.name}' for object '${expression.name}'", parent.span)
+            val runtime = ClassRuntime(expression.name, emptyList(), emptySet(), parentRuntime,
+                parent.arguments, emptyList(),
+                expression.fields.map { FieldRuntime(it.name, it.initializer, it.lazy) },
+                expression.methods.associate { it.name to MethodRuntime(it) })
+            return instantiateClass(runtime, emptyList(), env, handlers, cont)
+        }
         val fields = linkedMapOf<String, Value>()
         return evalObjectFields(expression.fields, 0, env, fields, handlers) { values, _, hs ->
             val methods = expression.methods
@@ -982,7 +1020,8 @@ class Interpreter(private val program: CoreProgram,
     }
 
     private fun methodClosure(instance: VInstance, resolved: MethodRef): VClosure {
-        var env = root
+        val baseEnv = instance.baseEnv
+        var env = if (baseEnv != null && resolved.owner === instance.runtime) baseEnv else root
         instance.fields.forEach { (name, value) -> env = env.define(name, value) }
         visibleMethodNames(instance.runtime).forEach { name ->
             if (!instance.fields.containsKey(name)) {

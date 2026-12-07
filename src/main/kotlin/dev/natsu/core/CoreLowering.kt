@@ -449,7 +449,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             val name = freshName(declaration.name)
             val (fields, fieldEnv) = lowerFields(declaration.members, env)
             val methods = lowerMethods(declaration.members, fieldEnv)
-            val literal = CObjectLiteral(declaration.name, fields, methods, TConst(declaration.name), declaration.span)
+            var parent: CParentClass? = null
+            declaration.parents.forEach { reference ->
+                val parentName = reference.name.text.substringAfterLast('.')
+                if (universe.classes.containsKey(parentName)) {
+                    parent = CParentClass(parentName, reference.arguments.map { lower(it.value, env) }, reference.span)
+                }
+            }
+            val literal = CObjectLiteral(declaration.name, parent, fields, methods, TConst(declaration.name), declaration.span)
             val inner = env + (declaration.name to Local.Plain(name))
             CLet(name, literal, rest(statements, index, inner, declaration.span), declaration.span)
         }

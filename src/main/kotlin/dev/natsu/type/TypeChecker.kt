@@ -28,6 +28,7 @@ import dev.natsu.syntax.LambdaParameter
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.LiteralPattern
 import dev.natsu.syntax.MatchExpr
+import dev.natsu.syntax.NamedTypeAST
 import dev.natsu.syntax.ObjectDecl
 import dev.natsu.syntax.OrPattern
 import dev.natsu.syntax.ParentRef
@@ -71,6 +72,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private val lambdaParameterTypeMap = IdentityHashMap<LambdaParameter, Type>()
     private val localFunctionSignatureMap = IdentityHashMap<FunctionDecl, FunctionSignature>()
     private val localExposeParameterMap = IdentityHashMap<ExposeDecl, List<Type>>()
+    private val localObjectInfos = linkedMapOf<String, ObjectInfo>()
 
     val expressionTypes: Map<Expr, Type>
         get() = expressionTypeMap
@@ -412,6 +414,18 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun checkLocalObjectMembers(decl: ObjectDecl, env: TypeEnv, level: Int) {
         val memberEnv = env.child()
+        val classParents = decl.parents.filter { universe.classes.containsKey(it.name.text.substringAfterLast('.')) }
+        val parents = classParents.map { reference ->
+            universe.resolveType(NamedTypeAST(reference.name, reference.typeArguments, reference.span), currentTypes)
+        }
+        classParents.forEach { reference ->
+            val name = reference.name.text.substringAfterLast('.')
+            val classInfo = universe.classes[name] ?: return@forEach
+            if (!classInfo.isOpen)
+                diagnostics.error("Class '${classInfo.name}' is not open and cannot be inherited", reference.span)
+            checkParentArguments(reference, parents, env)
+        }
+        defineInheritedMembers(parents, memberEnv, level)
         val fields = linkedMapOf<String, FieldInfo>()
         decl.members.forEach { member ->
             if (member is LetDecl && member.pattern == null) {
@@ -438,9 +452,12 @@ class TypeChecker(private val universe: TypeUniverse,
                        member.modifiers.isOpen || member.modifiers.isAbstract,
                        member.modifiers.isOverride)
         }
-        env.define(decl.name, ValueInfo(mono(TConst(decl.name)), objectInfo = ObjectInfo(decl.name, fields, methods, emptyList())))
+        val info = ObjectInfo(decl.name, fields, methods, parents)
+        localObjectInfos[decl.name] = info
+        env.define(decl.name, ValueInfo(mono(TConst(decl.name)), objectInfo = info))
         val previousClass = currentClass
         currentClass = decl.name
+        checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
                 is LetDecl      -> if (member.pattern == null) checkMemberLet(member, memberEnv)
@@ -453,6 +470,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 else            -> Unit
             }
         }
+        checkObjectAbstractImplementations(decl, info)
         currentClass = previousClass
     }
 
@@ -772,6 +790,7 @@ class TypeChecker(private val universe: TypeUniverse,
     }
 
     private fun parentsOf(owner: String): List<Type> {
+        localObjectInfos[owner]?.let { return it.parents }
         universe.classes[owner]?.let { return it.parents }
         universe.traits[owner]?.let { return it.parents }
         universe.enums[owner]?.let { return it.parents }
@@ -1616,7 +1635,8 @@ class TypeChecker(private val universe: TypeUniverse,
             diagnostics.error("Super is only valid inside a class, object or enum", span)
             return fresh.typeVar(level)
         }
-        val parents = universe.classes[owner]?.parents
+        val parents = localObjectInfos[owner]?.parents
+            ?: universe.classes[owner]?.parents
             ?: universe.objects[owner]?.parents
             ?: universe.enums[owner]?.parents
             ?: emptyList()
@@ -1669,7 +1689,8 @@ class TypeChecker(private val universe: TypeUniverse,
         fun visit(current: String) {
             if (!visiting.add(current))
                 return
-            val parents = universe.classes[current]?.parents
+            val parents = localObjectInfos[current]?.parents
+                ?: universe.classes[current]?.parents
                 ?: universe.objects[current]?.parents
                 ?: universe.enums[current]?.parents
                 ?: universe.traits[current]?.parents

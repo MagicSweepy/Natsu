@@ -49,7 +49,9 @@ class VByName(val expression: CExpr, val env: Env) : Value
 
 class VStateBinding(val key: String, val name: String) : Value
 
-class VInstance(val runtime: ClassRuntime, val fields: Map<String, Value>) : Value, MethodReceiver
+class VInstance(val runtime: ClassRuntime,
+                val fields: Map<String, Value>,
+                val baseEnv: Env? = null) : Value, MethodReceiver
 
 class VSuper(val receiver: MethodReceiver,
              val owner: MethodOwner,

@@ -83,10 +83,8 @@ class Resolver(private val source: SourceFile,
     private companion object {
         const val RESUME = "resume"
 
-        val BUILTIN_VALUES = setOf("println", "print", "readln")
-        val BUILTIN_TYPES = setOf(
-            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing",
-        )
+        val BUILTIN_VALUES = setOf("println", "print", "readln", "panic")
+        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
         val PRELUDE_TYPES = setOf("List")
         val BUILTIN_EFFECTS = setOf("io", "exn")
 
@@ -481,7 +479,8 @@ class Resolver(private val source: SourceFile,
 
     private fun resolveObject(decl: ObjectDecl, enclosing: Scope = values) {
         val previous = access
-        access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
+        val parents = if (enclosing === values) supertypesOf(decl.name) else localSupertypes(decl)
+        access = AccessContext(namespace, moduleId, file, decl.name, parents)
         decl.parents.forEach { resolveParent(it, emptySet(), enclosing) }
         val scope = if (enclosing === values) {
             memberScopes["object:${decl.name}"] ?: localObjectScope(decl, enclosing)
@@ -490,6 +489,16 @@ class Resolver(private val source: SourceFile,
         }
         decl.members.forEach { resolveMember(it, scope, emptySet()) }
         access = previous
+    }
+
+    private fun localSupertypes(decl: ObjectDecl): Set<String> {
+        val result = linkedSetOf<String>()
+        decl.parents.forEach { parent ->
+            val name = parent.name.text.substringAfterLast('.')
+            result.add(name)
+            result.addAll(supertypesOf(name))
+        }
+        return result
     }
 
     private fun localObjectScope(decl: ObjectDecl, enclosing: Scope): Scope {
@@ -645,13 +654,12 @@ class Resolver(private val source: SourceFile,
             ?: declaredMembers["expose:$owner"]?.get(name)
 
     private fun findSuperMember(traitName: String?, name: String): Symbol? {
-        val owner = access.owner ?: return null
         val parents = if (traitName != null) {
             setOf(traitName)
         } else {
-            supertypes[owner].orEmpty().filter { parent ->
+            access.supertypes.filter { parent ->
                 declaredMembers.containsKey("class:$parent") || declaredMembers.containsKey("trait:$parent")
-            }.toSet()
+            }
         }
         parents.forEach { parent ->
             declaredMembers["class:$parent"]?.get(name)?.let { return it }

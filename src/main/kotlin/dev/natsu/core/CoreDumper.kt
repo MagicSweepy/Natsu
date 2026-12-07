@@ -263,6 +263,12 @@ class CoreDumper {
             is CObjectLiteral   -> {
                 line("object ${expression.name}")
                 indent++
+                expression.parent?.let { parent ->
+                    line("parent ${parent.name}")
+                    indent++
+                    parent.arguments.forEach { dumpExpr(it) }
+                    indent--
+                }
                 expression.fields.forEach { field ->
                     line("field ${field.name}: ${TypePrinter.print(field.type)}")
                     indent++
