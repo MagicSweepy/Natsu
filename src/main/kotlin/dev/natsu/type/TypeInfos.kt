@@ -7,7 +7,9 @@ class FieldInfo(val type: Type, val visibility: Visibility)
 class MethodInfo(val classParams: List<TVar>,
                  val scheme: Scheme,
                  val visibility: Visibility,
-                 val hasBody: Boolean = false)
+                 val hasBody: Boolean = false,
+                 val isOpen: Boolean = false,
+                 val isOverride: Boolean = false)
 
 class ClassInfo(val name: String,
                 val typeParams: List<TVar>,
@@ -15,7 +17,8 @@ class ClassInfo(val name: String,
                 val methods: Map<String, MethodInfo>,
                 val parents: List<Type>,
                 val constructor: Scheme?,
-                val isAbstract: Boolean)
+                val isAbstract: Boolean,
+                val isOpen: Boolean = false)
 
 class ObjectInfo(val name: String,
                  val fields: Map<String, FieldInfo>,

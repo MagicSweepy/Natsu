@@ -148,12 +148,13 @@ class TypeUniverse(val moduleScope: ModuleScope,
         val constructor = Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
         val methods = buildMethods(decl.members, scope, params, decl.name)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
-        classes[decl.name] = ClassInfo(decl.name, params, fields, methods, parents, constructor, decl.modifiers.isAbstract)
+        classes[decl.name] = ClassInfo(decl.name, params, fields, methods, parents, constructor,
+            decl.modifiers.isAbstract, decl.modifiers.isOpen || decl.modifiers.isAbstract,)
     }
 
     private fun buildTrait(decl: TraitDecl) {
         val (params, scope) = typeParameters(decl.typeParams)
-        val methods = buildMethods(decl.members, scope, params, decl.name)
+        val methods = buildMethods(decl.members, scope, params, decl.name, implicitlyOpen = true)
         traits[decl.name] = TraitInfo(decl.name, params, methods, emptyList())
     }
 
@@ -205,12 +206,15 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private fun buildMethods(members: List<Decl>,
                              parentScope: TypeScope,
                              classParams: List<TVar>,
-                             owner: String): Map<String, MethodInfo> {
+                             owner: String,
+                             implicitlyOpen: Boolean = false): Map<String, MethodInfo> {
         val methods = linkedMapOf<String, MethodInfo>()
         members.forEach { member ->
             if (member is FunctionDecl) {
                 val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
-                methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null)
+                methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null,
+                    implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract ||
+                        member.modifiers.isOverride, member.modifiers.isOverride)
             }
         }
         return methods

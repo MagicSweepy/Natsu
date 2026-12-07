@@ -258,6 +258,8 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        checkClassOpenness(decl, info)
+        checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
                 is FunctionDecl -> universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
@@ -275,6 +277,7 @@ class TypeChecker(private val universe: TypeUniverse,
             reference.arguments.forEach { argument -> infer(argument.value, parentEnv, level) }
         }
         checkTraitParents(info.methods, info.parents, decl.span)
+        checkAbstractImplementations(decl)
         currentClass = previousClass
         currentTypes = previousTypes
     }
@@ -288,6 +291,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val previousClass = currentClass
         currentClass = decl.name
+        checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
                 is FunctionDecl -> universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
@@ -320,7 +324,12 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val methods = signatures.mapValues { (name, signature) ->
             val member = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
-            MethodInfo(emptyList(), signature.scheme, member.modifiers.visibility, member.body != null)
+            MethodInfo(emptyList(),
+                       signature.scheme,
+                       member.modifiers.visibility,
+                       member.body != null,
+                       member.modifiers.isOpen || member.modifiers.isAbstract,
+                       member.modifiers.isOverride)
         }
         env.define(decl.name, ValueInfo(mono(TConst(decl.name)), objectInfo = ObjectInfo(decl.name, fields, methods, emptyList())))
         val previousClass = currentClass
@@ -345,6 +354,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
                 universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
@@ -364,6 +374,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
                 universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
@@ -500,6 +511,137 @@ class TypeChecker(private val universe: TypeUniverse,
             } ?: return null
         }
         return null
+    }
+
+    private data class InheritedMethod(val info: MethodInfo, val owner: String, val isTrait: Boolean)
+
+    private fun checkClassOpenness(decl: ClassDecl, info: ClassInfo) {
+        info.parents.forEach { parent ->
+            val parentName = ownerName(parent) ?: return@forEach
+            val parentInfo = universe.classes[parentName] ?: return@forEach
+            if (!parentInfo.isOpen)
+                diagnostics.error("Class '${parentInfo.name}' is not open and cannot be inherited", decl.span)
+        }
+    }
+
+    private fun checkOverrideModifiers(owner: String, members: List<Decl>) {
+        members.filterIsInstance<FunctionDecl>().forEach { member ->
+            val inherited = inheritedMethodForOverride(owner, member.name)
+            when {
+                member.modifiers.isOverride && inherited == null ->
+                    diagnostics.error("Member '${member.name}' overrides nothing", member.span)
+                member.modifiers.isOverride && inherited != null && !inherited.info.isOpen ->
+                    diagnostics.error("Member '${member.name}' cannot override final member of '${inherited.owner}'", member.span)
+                !member.modifiers.isOverride && inherited != null && inherited.info.isOpen ->
+                    diagnostics.error("Member '${member.name}' hides an inheritable member of '${inherited.owner}'; add 'override'", member.span)
+                !member.modifiers.isOverride && inherited != null && !inherited.info.isOpen ->
+                    diagnostics.error("Member '${member.name}' hides final member of '${inherited.owner}'", member.span)
+            }
+            if (member.modifiers.isOverride && inherited != null && inherited.info.isOpen && !inherited.isTrait) {
+                val expected = inheritedMethodType(owner, member.name)
+                val actual = universe.signatureOf(member)?.type
+                if (expected != null && actual != null)
+                    checkType(expected, actual, member.span)
+            }
+        }
+    }
+
+    private fun inheritedMethodForOverride(owner: String, memberName: String): InheritedMethod? {
+        val visited = hashSetOf<String>()
+        var current: String? = owner
+        while (current != null && visited.add(current)) {
+            val parents = parentsOf(current)
+            parents.forEach { parent ->
+                val name = ownerName(parent) ?: return@forEach
+                universe.classes[name]?.methods?.get(memberName)
+                    ?.takeIf { it.visibility != Visibility.PRIVATE }
+                    ?.let { return InheritedMethod(it, name, false) }
+            }
+            parents.forEach { parent ->
+                val name = ownerName(parent) ?: return@forEach
+                universe.traits[name]?.methods?.get(memberName)
+                    ?.takeIf { it.visibility != Visibility.PRIVATE }
+                    ?.let { return InheritedMethod(it, name, true) }
+            }
+            current = parents.firstNotNullOfOrNull { parent ->
+                ownerName(parent)?.takeIf { universe.classes[it] != null }
+            }
+        }
+        return null
+    }
+
+    private fun inheritedMethodType(owner: String, memberName: String, ownerArguments: List<Type>? = null): Type? {
+        val parameters = typeParametersOf(owner)
+        val arguments = ownerArguments ?: parameters
+        parentsOf(owner).forEach { parent ->
+            val substituted = TypeOps.substitute(parent, parameterMap(parameters, arguments), emptyMap())
+            val name = typeNameOf(substituted) ?: return@forEach
+            val parentArguments = argumentsOf(substituted)
+            universe.classes[name]?.methods?.get(memberName)?.let { method ->
+                return TypeOps.substitute(method.scheme.type,
+                                          parameterMap(universe.classes[name]!!.typeParams, parentArguments),
+                                          emptyMap())
+            }
+            if (universe.classes[name] != null) {
+                inheritedMethodType(name, memberName, parentArguments)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun checkAbstractImplementations(decl: ClassDecl) {
+        if (decl.modifiers.isAbstract)
+            return
+        val missing = linkedMapOf<String, String>()
+        val visited = hashSetOf<String>()
+        var current: String? = decl.name
+        while (true) {
+            val owner = current ?: break
+            if (!visited.add(owner))
+                break
+            val info = universe.classes[owner] ?: break
+            info.methods.forEach { (name, method) ->
+                if (!method.hasBody && method.visibility != Visibility.PRIVATE && !missing.containsKey(name)) {
+                    missing[name] = owner
+                }
+            }
+            current = info.parents.firstNotNullOfOrNull { parent ->
+                ownerName(parent)?.takeIf { universe.classes[it] != null }
+            }
+        }
+        missing.forEach { (name, owner) ->
+            if (!hasConcreteMethod(decl.name, name)) {
+                diagnostics.error("Class '${decl.name}' must implement abstract member '$name' from '$owner'", decl.span)
+            }
+        }
+    }
+
+    private fun hasConcreteMethod(className: String, memberName: String): Boolean {
+        val visited = hashSetOf<String>()
+        var current: String? = className
+        while (current != null && visited.add(current)) {
+            val info = universe.classes[current] ?: return false
+            info.methods[memberName]?.let { return it.hasBody }
+            current = info.parents.firstNotNullOfOrNull { parent ->
+                ownerName(parent)?.takeIf { universe.classes[it] != null }
+            }
+        }
+        return false
+    }
+
+    private fun parentsOf(owner: String): List<Type> {
+        universe.classes[owner]?.let { return it.parents }
+        universe.traits[owner]?.let { return it.parents }
+        universe.enums[owner]?.let { return it.parents }
+        universe.objects[owner]?.let { return it.parents }
+        return emptyList()
+    }
+
+    private fun typeParametersOf(owner: String): List<TVar> {
+        universe.classes[owner]?.let { return it.typeParams }
+        universe.traits[owner]?.let { return it.typeParams }
+        universe.enums[owner]?.let { return it.typeParams }
+        return emptyList()
     }
 
     private fun checkMethodConformance(expected: MethodInfo,
@@ -1389,6 +1531,60 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun isNothing(type: Type): Boolean = (TypeOps.prune(type) as? TConst)?.name == "Nothing"
 
+    private fun isSubtype(actual: Type, expected: Type): Boolean
+        = isSubtype(actual, expected, hashSetOf())
+
+    private fun isSubtype(actual: Type, expected: Type, visited: MutableSet<String>): Boolean {
+        val actualType = TypeOps.prune(actual)
+        val expectedType = TypeOps.prune(expected)
+        val actualName = typeNameOf(actualType) ?: return false
+        val expectedName = typeNameOf(expectedType) ?: return false
+        if (actualName == expectedName)
+            return sameTypeArguments(actualType, expectedType)
+        if (!visited.add(actualName))
+            return false
+        val arguments = argumentsOf(actualType)
+        val parameters = typeParametersOf(actualName)
+        parentsOf(actualName).forEach { parent ->
+            val substituted = TypeOps.substitute(parent, parameterMap(parameters, arguments), emptyMap())
+            val parentName = typeNameOf(substituted) ?: return@forEach
+            if (parentName == expectedName) {
+                if (sameTypeArguments(substituted, expectedType))
+                    return true
+            } else if (isSubtype(substituted, expectedType, visited)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun sameTypeArguments(left: Type, right: Type): Boolean {
+        val leftType = TypeOps.prune(left)
+        val rightType = TypeOps.prune(right)
+        if (leftType === rightType)
+            return true
+        if (leftType is TVar || rightType is TVar)
+            return true
+        return when {
+            leftType is TConst && rightType is TConst -> leftType.name == rightType.name
+            leftType is TApp && rightType is TApp     -> sameTypeArguments(leftType.const, rightType.const) &&
+                leftType.args.size == rightType.args.size &&
+                leftType.args.zip(rightType.args).all { (leftArg, rightArg) -> sameTypeArguments(leftArg, rightArg) }
+            leftType is TTuple && rightType is TTuple -> leftType.elements.size == rightType.elements.size &&
+                leftType.elements.zip(rightType.elements).all { (leftElement, rightElement) ->
+                    sameTypeArguments(leftElement, rightElement)
+                }
+            leftType is TFun && rightType is TFun     -> leftType.params.size == rightType.params.size &&
+                leftType.params.zip(rightType.params).all { (leftParam, rightParam) ->
+                    sameTypeArguments(leftParam, rightParam)
+                } &&
+                sameTypeArguments(leftType.result, rightType.result)
+            leftType is TLambda && rightType is TLambda -> leftType.params.size == rightType.params.size &&
+                sameTypeArguments(leftType.body, rightType.body)
+            else                                      -> false
+        }
+    }
+
     private fun checkType(expected: Type, actual: Type, span: Span) {
         val expectedType = TypeOps.prune(expected)
         val actualType = TypeOps.prune(actual)
@@ -1414,10 +1610,11 @@ class TypeChecker(private val universe: TypeUniverse,
             else -> {
                 val actualName = typeNameOf(actualType)
                 val expectedName = typeNameOf(expectedType)
-                if (actualName == null || expectedName == null || actualName == expectedName ||
-                    expectedName !in supertypesOf(actualName)) {
-                    unifyAt(expectedType, actualType, span)
+                if (actualName != null && expectedName != null &&
+                    actualName != expectedName && isSubtype(actualType, expectedType)) {
+                    return
                 }
+                unifyAt(expectedType, actualType, span)
             }
         }
     }
