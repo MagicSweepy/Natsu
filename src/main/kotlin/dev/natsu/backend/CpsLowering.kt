@@ -20,6 +20,8 @@ import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
 import dev.natsu.backend.ir.CpsMethodSignature
 import dev.natsu.backend.ir.CpsObject
+import dev.natsu.backend.ir.CpsExpose
+import dev.natsu.backend.ir.CpsExposeLiteral
 import dev.natsu.backend.ir.CpsParam
 import dev.natsu.backend.ir.CpsParent
 import dev.natsu.backend.ir.CpsProgram
@@ -30,6 +32,9 @@ import dev.natsu.backend.ir.CpsClosure
 import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
+import dev.natsu.backend.ir.ExposeAtom
+import dev.natsu.backend.ir.ExposeCall
+import dev.natsu.backend.ir.ExposeLiteralAtom
 import dev.natsu.backend.ir.FieldAtom
 import dev.natsu.backend.ir.ForceAtom
 import dev.natsu.backend.ir.FunctionCall
@@ -82,6 +87,7 @@ import dev.natsu.core.CDeferredArgument
 import dev.natsu.core.CDoubleAtom
 import dev.natsu.core.CEnum
 import dev.natsu.core.CEnumCase
+import dev.natsu.core.CExpose
 import dev.natsu.core.CExpr
 import dev.natsu.core.CExposeLiteral
 import dev.natsu.core.CForce
@@ -137,6 +143,7 @@ class CpsLowering(private val program: CoreProgram) {
     private val enums: Map<String, CEnum> = program.enums.associateBy { it.name }
     private val functions: Map<String, CFunction> = program.functions.associateBy { it.name }
     private val objects: Map<String, dev.natsu.core.CObject> = program.objects.associateBy { it.name }
+    private val exposes: Map<String, CExpose> = program.exposes.associateBy { it.name }
     private val values: Map<String, CValue> = program.values.associateBy { it.name }
     private val valueNames: Set<String> = linkedSetOf<String>().also { names ->
         program.values.forEach { value ->
@@ -187,6 +194,7 @@ class CpsLowering(private val program: CoreProgram) {
         traits = program.traits.map { lowerTrait(it) },
         enums = program.enums.map { lowerEnum(it) },
         objects = program.objects.map { lowerObject(it) },
+        exposes = program.exposes.map { lowerExpose(it) },
         values = program.values.map { lowerValue(it) },
     )
 
@@ -296,6 +304,19 @@ class CpsLowering(private val program: CoreProgram) {
     }
 
     private fun objectOwner(name: String): String = "$name\$Object"
+
+    private fun lowerExpose(declaration: CExpose): CpsExpose {
+        val params = declaration.params.map { CpsParam(it.name, it.type) }
+        val context = Context(params.associate { it.name to Binding.Field(declaration.name, it.name) }, declaration.name)
+        val target = nominal(declaration.targetType)
+            ?: throw unsupported(declaration.span, "expose target is not nominal")
+        return CpsExpose(declaration.name,
+                         params,
+                         declaration.hasParameterList,
+                         declaration.members.map { lowerMethod(it, context) },
+                         target,
+                         declaration.span)
+    }
 
     private fun lowerSignature(signature: dev.natsu.core.CMethodSignature): CpsMethodSignature =
         CpsMethodSignature(signature.name,
@@ -448,7 +469,40 @@ class CpsLowering(private val program: CoreProgram) {
                     lower(expression.rest, context.withLocals(listOf(expression.name)), cont))
         }
         is CObjectLiteral -> throw unsupported(expression.span, "object expressions")
-        is CExposeLiteral -> throw unsupported(expression.span, "expose expressions")
+        is CExposeLiteral -> lowerExposeLiteral(expression, context, cont)
+    }
+
+    private fun lowerExposeLiteral(expression: CExposeLiteral, context: Context, cont: (Atom) -> Term): Term {
+        if (expression.params.isNotEmpty() || expression.hasParameterList) {
+            throw unsupported(expression.span, "parameterized local exposes")
+        }
+        val owner = freshName()
+        val target = nominal(expression.targetType)
+            ?: throw unsupported(expression.span, "expose target is not nominal")
+        val captures = arrayListOf<Atom>()
+        val bindings = linkedMapOf<String, Binding>()
+        context.bindings.forEach { (name, binding) ->
+            when (binding) {
+                is Binding.Local     -> {
+                    bindings[name] = Binding.Field(owner, "c${captures.size}")
+                    captures.add(VarAtom(name, TConst("Object")))
+                }
+                is Binding.Lazy      -> {
+                    bindings[name] = Binding.Field(owner, "c${captures.size}")
+                    captures.add(ForceAtom(VarAtom(name, TConst("Object")), TConst("Object")))
+                }
+                is Binding.Field     -> {
+                    bindings[name] = Binding.Field(owner, "c${captures.size}")
+                    val field = FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, TConst("Object"))
+                    captures.add(if (binding.lazy) ForceAtom(field, TConst("Object")) else field)
+                }
+                else                 -> bindings[name] = binding
+            }
+        }
+        val memberContext = context.with(bindings)
+        val members = expression.members.map { lowerMethod(it, memberContext) }
+        val literal = CpsExposeLiteral(owner, members, target, captures, expression.type, expression.span)
+        return cont(ExposeLiteralAtom(literal, expression.type))
     }
 
     private fun lowerCall(expression: CApply, context: Context, cont: (Atom) -> Term): Term {
@@ -484,6 +538,7 @@ class CpsLowering(private val program: CoreProgram) {
             traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
         } ?: methodParameters(target.enclosing, target.name))?.map { it.byName }
         is ClassConstruction -> classes[target.name]?.params?.map { it.byName }
+        is ExposeCall        -> exposes[target.name]?.params?.map { it.byName }
         is EnumConstruction  -> enumCases.values
             .firstOrNull { it.enumName == target.enumName && it.tag == target.tag }
             ?.case?.fields?.map { it.byName }
@@ -549,56 +604,70 @@ class CpsLowering(private val program: CoreProgram) {
         return null
     }
 
-    private fun callTarget(callee: CAtom, resultType: Type, context: Context, span: Span): CallTarget = when (callee) {
-        is CVarAtom     -> {
-            when (val binding = context.bindings[callee.name]) {
-                is Binding.Method -> if (binding.superCall) {
-                    SuperCall(binding.enclosing ?: throw unsupported(span, "super outside a class or trait"),
-                              binding.traitOwner,
-                              binding.name,
-                              resultType)
-                } else {
-                    MethodCall(binding.receiver ?: throw unsupported(span, "method values"),
-                               binding.owner,
-                               binding.traitOwner,
-                               binding.name,
-                               resultType)
-                }
-                is Binding.Field  -> throw unsupported(span, "calls to field values")
-                is Binding.Lazy   -> {
-                    val type = TypeOps.prune(callee.type)
-                    if (type is dev.natsu.type.TFun) {
-                        FunctionCall(ForceAtom(VarAtom(callee.name, callee.type), callee.type),
-                                     AbiAnalysis.of(type.row),
-                                     resultType)
-                    } else {
-                        throw unsupported(span, "calls to lazy values")
+    private fun callTarget(callee: CAtom, resultType: Type, context: Context, span: Span): CallTarget
+    {
+        return when (callee) {
+            is CVarAtom     -> {
+                if (callee.name in exposes) {
+                    val expose = exposes.getValue(callee.name)
+                    if (expose.params.isNotEmpty() || expose.hasParameterList) {
+                        return ExposeCall(callee.name, resultType)
                     }
                 }
-                is Binding.State  -> throw unsupported(span, "calls to state values")
-                is Binding.Resume -> throw unsupported(span, "resume used indirectly")
-                is Binding.Local  -> {
-                    val type = TypeOps.prune(callee.type)
-                    if (type is dev.natsu.type.TFun) {
-                        FunctionCall(VarAtom(callee.name, callee.type), AbiAnalysis.of(type.row), resultType)
+                when (val binding = context.bindings[callee.name]) {
+                    is Binding.Method -> if (binding.superCall) {
+                        SuperCall(binding.enclosing ?: throw unsupported(span, "super outside a class or trait"),
+                                  binding.traitOwner,
+                                  binding.name,
+                                  resultType)
                     } else {
-                        throw unsupported(span, "calls to local values")
+                        MethodCall(binding.receiver ?: throw unsupported(span, "method values"),
+                                   binding.owner,
+                                   binding.traitOwner,
+                                   binding.name,
+                                   resultType)
                     }
+
+                    is Binding.Field  -> throw unsupported(span, "calls to field values")
+                    is Binding.Lazy   -> {
+                        val type = TypeOps.prune(callee.type)
+                        if (type is dev.natsu.type.TFun) {
+                            FunctionCall(ForceAtom(VarAtom(callee.name, callee.type), callee.type),
+                                         AbiAnalysis.of(type.row),
+                                         resultType)
+                        } else {
+                            throw unsupported(span, "calls to lazy values")
+                        }
+                    }
+
+                    is Binding.State  -> throw unsupported(span, "calls to state values")
+                    is Binding.Resume -> throw unsupported(span, "resume used indirectly")
+                    is Binding.Local  -> {
+                        val type = TypeOps.prune(callee.type)
+                        if (type is dev.natsu.type.TFun) {
+                            FunctionCall(VarAtom(callee.name, callee.type), AbiAnalysis.of(type.row), resultType)
+                        } else {
+                            throw unsupported(span, "calls to local values")
+                        }
+                    }
+
+                    null              -> globalCallTarget(callee.name, resultType, span)
                 }
-                null              -> globalCallTarget(callee.name, resultType, span)
             }
+
+            is CLambdaAtom  -> {
+                val closure = lowerLambda(callee, context) as ClosureAtom
+                FunctionCall(closure, closure.closure.abi, resultType)
+            }
+
+            is CSuperAtom   -> throw unsupported(span, "super used as a value")
+            is CUnitAtom    -> throw unsupported(span, "calls to unit literals")
+            is CIntAtom     -> throw unsupported(span, "calls to literals")
+            is CDoubleAtom  -> throw unsupported(span, "calls to literals")
+            is CBoolAtom    -> throw unsupported(span, "calls to literals")
+            is CCharAtom    -> throw unsupported(span, "calls to literals")
+            is CStringAtom  -> throw unsupported(span, "calls to literals")
         }
-        is CLambdaAtom  -> {
-            val closure = lowerLambda(callee, context) as ClosureAtom
-            FunctionCall(closure, closure.closure.abi, resultType)
-        }
-        is CSuperAtom   -> throw unsupported(span, "super used as a value")
-        is CUnitAtom    -> throw unsupported(span, "calls to unit literals")
-        is CIntAtom     -> throw unsupported(span, "calls to literals")
-        is CDoubleAtom  -> throw unsupported(span, "calls to literals")
-        is CBoolAtom    -> throw unsupported(span, "calls to literals")
-        is CCharAtom    -> throw unsupported(span, "calls to literals")
-        is CStringAtom  -> throw unsupported(span, "calls to literals")
     }
 
     private fun lowerMethodLet(expression: CLet, context: Context, cont: (Atom) -> Term): Term? {
@@ -801,6 +870,13 @@ class CpsLowering(private val program: CoreProgram) {
             return EnumAtom(case.enumName, case.tag, emptyList(), atom.type)
         }
         return when {
+            atom.name in exposes  -> {
+                val expose = exposes.getValue(atom.name)
+                if (expose.params.isNotEmpty() || expose.hasParameterList) {
+                    throw unsupported(atom.span, "expose factories as values")
+                }
+                ExposeAtom(atom.name, atom.type)
+            }
             atom.name in objects   -> ObjectAtom(atom.name, atom.type)
             atom.name in valueNames -> {
                 val global = GlobalAtom(atom.name, atom.type)

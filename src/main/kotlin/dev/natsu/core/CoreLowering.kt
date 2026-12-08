@@ -271,6 +271,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        parameters,
                        declaration.hasParameterList,
                        members,
+                       info?.target ?: TConst(declaration.name),
                        declaration.span)
     }
 
@@ -537,7 +538,10 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             val members = declaration.members.mapNotNull { member ->
                 if (member is FunctionDecl && member.body != null) lowerMethod(member, parameterEnv) else null
             }
-            val target = universe.exposes[declaration.name]?.target ?: TConst("Unit")
+            val target = universe.exposes[declaration.name]?.target
+                ?: (declaration.type as? dev.natsu.syntax.NamedTypeAST)
+                    ?.let { TConst(globalType(it.name.text.substringAfterLast('.'))) }
+                ?: TConst("Unit")
             val literal = CExposeLiteral(declaration.name, parameters, declaration.hasParameterList, members, target, target, declaration.span)
             val inner = env + (declaration.name to Local.Plain(name))
             CLet(name, literal, rest(statements, index, inner, declaration.span), declaration.span)

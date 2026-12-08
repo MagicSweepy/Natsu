@@ -20,6 +20,8 @@ import dev.natsu.backend.ir.CpsClass
 import dev.natsu.backend.ir.CpsClosure
 import dev.natsu.backend.ir.CpsEnum
 import dev.natsu.backend.ir.CpsEnumCase
+import dev.natsu.backend.ir.CpsExpose
+import dev.natsu.backend.ir.CpsExposeLiteral
 import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
 import dev.natsu.backend.ir.CpsMethodSignature
@@ -31,6 +33,9 @@ import dev.natsu.backend.ir.CpsValue
 import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
+import dev.natsu.backend.ir.ExposeAtom
+import dev.natsu.backend.ir.ExposeCall
+import dev.natsu.backend.ir.ExposeLiteralAtom
 import dev.natsu.backend.ir.FieldAtom
 import dev.natsu.backend.ir.ForceAtom
 import dev.natsu.backend.ir.FunctionCall
@@ -186,6 +191,7 @@ class JvmCodegen(private val program: CpsProgram) {
         program.traits.forEach { declaration -> generated[internal(declaration.name)] = traitBytes(declaration) }
         program.enums.forEach { declaration -> generated[internal(declaration.name)] = enumBytes(declaration) }
         program.objects.forEach { declaration -> generated[objectInternal(declaration.name)] = objectBytes(declaration) }
+        program.exposes.forEach { declaration -> generated[internal(declaration.name)] = exposeBytes(declaration) }
         moduleDeclarations().forEach { declaration ->
             generated[JvmNames.module(declaration.namespace)] = moduleBytes(declaration)
         }
@@ -507,6 +513,86 @@ class JvmCodegen(private val program: CpsProgram) {
         emitCpsTerm(visitor, method.body, context)
         visitor.visitMaxs(0, 0)
         visitor.visitEnd()
+    }
+
+    private fun exposeLiteralClass(literal: CpsExposeLiteral) {
+        val internal = internal(literal.owner)
+        if (generated.containsKey(internal)) return
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, OBJECT, arrayOf(internal(literal.target)))
+        literal.captures.indices.forEach { index ->
+            writer.visitField(ACC_PUBLIC, "c$index", OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null)
+        constructor.visitCode()
+        constructor.visitVarInsn(ALOAD, 0)
+        constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
+        literal.captures.indices.forEach { index ->
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, 1)
+            pushInt(constructor, index)
+            constructor.visitInsn(AALOAD)
+            constructor.visitFieldInsn(PUTFIELD, internal, "c$index", OBJECT_DESCRIPTOR)
+        }
+        constructor.visitInsn(RETURN)
+        constructor.visitMaxs(0, 0)
+        constructor.visitEnd()
+        literal.members.forEach { member ->
+            val context = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
+            instanceMethod(writer, member, context)
+        }
+        writer.visitEnd()
+        generated[internal] = writer.toByteArray()
+    }
+
+    private fun exposeBytes(declaration: CpsExpose): ByteArray {
+        val internal = internal(declaration.name)
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, OBJECT, arrayOf(internal(declaration.target)))
+        declaration.params.forEach { parameter ->
+            writer.visitField(ACC_PUBLIC, parameter.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", constructorDescriptor(declaration.params.size), null, null)
+        constructor.visitCode()
+        constructor.visitVarInsn(ALOAD, 0)
+        constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
+        declaration.params.forEachIndexed { index, parameter ->
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, index + 1)
+            constructor.visitFieldInsn(PUTFIELD, internal, parameter.name, OBJECT_DESCRIPTOR)
+        }
+        constructor.visitInsn(RETURN)
+        constructor.visitMaxs(0, 0)
+        constructor.visitEnd()
+        declaration.members.forEach { member ->
+            val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
+            instanceMethod(writer, member, context)
+        }
+        val factory = declaration.params.isNotEmpty() || declaration.hasParameterList
+        if (factory) {
+            val create = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "create", methodDescriptor(declaration.params.size), null, null)
+            create.visitCode()
+            create.visitTypeInsn(NEW, internal)
+            create.visitInsn(DUP)
+            declaration.params.indices.forEach { index -> create.visitVarInsn(ALOAD, index) }
+            create.visitMethodInsn(INVOKESPECIAL, internal, "<init>", constructorDescriptor(declaration.params.size), false)
+            create.visitInsn(ARETURN)
+            create.visitMaxs(0, 0)
+            create.visitEnd()
+        } else {
+            writer.visitField(ACC_PUBLIC or ACC_STATIC or ACC_FINAL, "INSTANCE", "L${internal};", null, null).visitEnd()
+            val clinit = writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null)
+            clinit.visitCode()
+            clinit.visitTypeInsn(NEW, internal)
+            clinit.visitInsn(DUP)
+            clinit.visitMethodInsn(INVOKESPECIAL, internal, "<init>", "()V", false)
+            clinit.visitFieldInsn(PUTSTATIC, internal, "INSTANCE", "L${internal};")
+            clinit.visitInsn(RETURN)
+            clinit.visitMaxs(0, 0)
+            clinit.visitEnd()
+        }
+        writer.visitEnd()
+        return writer.toByteArray()
     }
 
     private fun objectOwner(name: String): String = "$name\$Object"
@@ -1623,6 +1709,11 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 arguments.forEach { emitAtom(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESPECIAL, internal, "<init>", constructorDescriptor(arguments.size), false)
             }
+            is ExposeCall         -> {
+                val internal = internal(target.name)
+                arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESTATIC, internal, "create", methodDescriptor(arguments.size), false)
+            }
             is EnumConstruction   -> {
                 arguments.forEach { emitAtom(visitor, it, context) }
                 val info = enumCase(target.enumName, target.tag)
@@ -1733,6 +1824,18 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is ObjectAtom       -> {
                 val internal = objectInternal(atom.objectName)
                 visitor.visitFieldInsn(GETSTATIC, internal, "INSTANCE", "L${internal};")
+            }
+            is ExposeAtom       -> {
+                val internal = internal(atom.exposeName)
+                visitor.visitFieldInsn(GETSTATIC, internal, "INSTANCE", "L${internal};")
+            }
+            is ExposeLiteralAtom -> {
+                val internal = internal(atom.literal.owner)
+                exposeLiteralClass(atom.literal)
+                visitor.visitTypeInsn(NEW, internal)
+                visitor.visitInsn(DUP)
+                emitArray(visitor, atom.literal.captures, context)
+                visitor.visitMethodInsn(INVOKESPECIAL, internal, "<init>", "([Ljava/lang/Object;)V", false)
             }
             is SelfAtom         -> emitSelf(visitor, context)
             is StateGetAtom     -> {

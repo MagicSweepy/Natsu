@@ -78,6 +78,7 @@ data class CExpose(val name: String,
                    val params: List<CParam>,
                    val hasParameterList: Boolean,
                    val members: List<CMethod>,
+                   val targetType: Type,
                    val span: Span)
 
 data class CFunction(val name: String,

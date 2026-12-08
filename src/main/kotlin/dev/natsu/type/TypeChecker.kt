@@ -151,7 +151,7 @@ class TypeChecker(private val universe: TypeUniverse,
         checkedSignatures.forEach { signature ->
             if (signature.decl.body == null || signature.decl.effect != null)
                 return@forEach
-            if (hasAmbiguousRow(signature.row, signature)) {
+            if (hasAmbiguousRow(checkedRows[signature] ?: signature.row, signature)) {
                 diagnostics.error("ambiguous effect row; add an effect annotation", signature.decl.span)
             }
         }

@@ -570,6 +570,26 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `resolves a companion declared after its class`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            class User(let name: String) {
+              def describe(): String = User.prefix() + name
+            }
+
+            object User {
+              def prefix(): String = "user:"
+              def describe2(user: User): String = user.describe()
+            }
+
+            def main(): Unit @io = println(User("x").describe() + User.describe2(User("y")))
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `cross accesses companion object and class`() {
         assertBackendsAgree(
             """
@@ -590,6 +610,56 @@ class JvmBackendTest {
               println(user.describe())
               println(user.label)
               println(User.make("x").name)
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs local expose dictionaries`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            trait Show {
+              def show(): String
+            }
+
+            def render(show: Show): String = show.show()
+
+            def main(): Unit @io = {
+              let prefix = "local"
+              expose LocalShow: Show {
+                def show(): String = prefix
+              }
+              println(render(LocalShow))
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs expose dictionaries and factories`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            trait Show[A] {
+              def show(value: A): String
+            }
+
+            expose IntShow: Show[Int] {
+              def show(value: Int): String = "int:${'$'}{value}"
+            }
+
+            expose wrap[A](inner: Show[A]): Show[A] {
+              def show(value: A): String = inner.show(value)
+            }
+
+            def main(): Unit @io = {
+              println(IntShow.show(2))
+              let wrapped: Show[Int] = wrap(IntShow)
+              println(wrapped.show(3))
             }
             """.trimIndent(),
         )
