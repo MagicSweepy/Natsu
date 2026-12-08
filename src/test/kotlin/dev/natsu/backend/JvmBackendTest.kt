@@ -335,7 +335,7 @@ class JvmBackendTest {
                   message -> 9
                 }
               } with {
-                choose() -> resume(0)
+                choose() -> resume(0) + resume(1)
               }
 
             def main(): Unit @io = {
@@ -384,6 +384,129 @@ class JvmBackendTest {
                 ask() -> resume(20)
               }
               println("${'$'}value")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs lambdas and function values`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def add(a: Int, b: Int): Int = a + b
+
+            def apply2(f: (Int, Int) -> Int): Int = f(1, 2)
+
+            class Box(let value: Int) {
+              def make(): (Int) -> Int = (x: Int) => x + value
+            }
+
+            def main(): Unit @io = {
+              let doubled = (x: Int) => x * 2
+              println("${'$'}{doubled(21)}")
+              let base = 10
+              let addBase = (x: Int) => x + base
+              println("${'$'}{addBase(5)}")
+              println("${'$'}{apply2(add)}")
+              let box = Box(10)
+              println("${'$'}{box.make()(5)}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs effectful lambdas`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect ask {
+              def ask(): Int
+            }
+
+            def use(f: () -> Int @ask): Int @ask = f()
+
+            def main(): Unit @io = {
+              let value = handle {
+                use(() => ask() + 1)
+              } with {
+                ask() -> resume(41)
+              }
+              println("${'$'}value")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs by-name parameters`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def twice(input: => Int): Int = input + input
+
+            def first(value: => Int, other: => Int): Int = value
+
+            def main(): Unit @io = {
+              println("${'$'}{twice(3)}")
+              println("${'$'}{first(1, panic("boom"))}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs tailrec loops`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect tick {
+              def tick(): Unit
+            }
+
+            tailrec def sum(n: Int, acc: Int): Int =
+              if (n <= 0) acc else sum(n - 1, acc + n)
+
+            tailrec def loop(n: Int, acc: Int): Int @tick =
+              if (n <= 0) {
+                tick()
+                acc
+              } else {
+                loop(n - 1, acc + 1)
+              }
+
+            def main(): Unit @io = {
+              println("${'$'}{sum(1000000, 0)}")
+              let value = handle {
+                loop(100000, 0)
+              } with {
+                tick() -> resume(())
+              }
+              println("${'$'}value")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs local functions`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def main(): Unit @io = {
+              let base = 10
+              def fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)
+              def loop(n: Int, acc: Int): Int = if (n <= 0) acc else loop(n - 1, acc + n)
+              def shift(n: Int): Int = n + base
+              println("${'$'}{fact(5)}")
+              println("${'$'}{loop(1000, 0)}")
+              println("${'$'}{shift(1)}")
             }
             """.trimIndent(),
         )

@@ -39,7 +39,7 @@ class JvmBackend(private val program: CoreProgram) {
         } catch (error: InvocationTargetException) {
             val cause = error.cause
             if (cause is RuntimeException) throw cause
-            throw JvmBackendException(cause?.message ?: "JVM execution failed")
+            throw JvmBackendException(cause?.toString() ?: "JVM execution failed")
         }
     }
 

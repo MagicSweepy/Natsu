@@ -206,7 +206,12 @@ object NatsuRuntime {
         val saved = handlers
         handlers = frame
         try {
-            action.run(HandlerExit(frame))
+            try {
+                action.run(HandlerExit(frame))
+            } catch (error: NatsuThrow) {
+                val clause = frame.clauses["\$throw"] ?: throw error
+                clause.invoke(arrayOf(error.payload), DoneCont(), frame)
+            }
         } finally {
             handlers = saved
         }
@@ -222,23 +227,16 @@ object NatsuRuntime {
     fun drive(action: ActionBody): Any? = run(Step.more { action.run(DoneCont()) })
 
     @JvmStatic
-    fun catchStep(action: ActionBody, handler: CatchHandler, continuation: Cont): Step = Step.more {
-        try {
-            val value = drive(action)
-            continuation.invoke(value)
-        } catch (error: NatsuThrow) {
-            val value = run(Step.more { handler.run(error.payload, DoneCont()) })
-            continuation.invoke(value)
-        }
-    }
-
-    @JvmStatic
     fun perform(operation: String, arguments: Array<Any?>, resume: Cont): Step {
         var frame = handlers
         while (frame != null && !frame.clauses.containsKey(operation)) {
             frame = frame.outer
         }
-        if (frame == null) throw IllegalStateException("Unhandled effect operation '$operation'")
+        if (frame == null) {
+            if (operation == "\$throw")
+                throw NatsuThrow(arguments.firstOrNull())
+            throw IllegalStateException("Unhandled effect operation '$operation'")
+        }
         val clause = frame.clauses.getValue(operation)
         val snapshot = snapshotStates()
         val resumer = SnapshotCont(resume, snapshot)

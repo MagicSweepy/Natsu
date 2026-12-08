@@ -8,5 +8,5 @@ data class CpsMethod(val name: String,
                      val params: List<CpsParam>,
                      val resultType: Type,
                      val body: Term,
-                     val span: Span
-)
+                     val span: Span,
+                     val tailrec: Boolean = false)

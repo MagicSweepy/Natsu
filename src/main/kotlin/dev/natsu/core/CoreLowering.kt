@@ -152,7 +152,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                          signature.resultType,
                          signature.row,
                          lower(body, parametersEnv(declaration.params)),
-                         declaration.span)
+                         declaration.span,
+                         declaration.modifiers.isTailrec)
     }
 
     private fun lowerClass(declaration: ClassDecl): CClass {
@@ -294,7 +295,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        signature.resultType,
                        signature.row,
                        lower(body, env),
-                       declaration.span)
+                       declaration.span,
+                       declaration.modifiers.isTailrec)
     }
 
     private fun lowerFields(members: List<Decl>, outer: Map<String, Local>): Pair<List<CField>, Map<String, Local>> {

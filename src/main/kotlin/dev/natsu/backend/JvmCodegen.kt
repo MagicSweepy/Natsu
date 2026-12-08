@@ -9,14 +9,15 @@ import dev.natsu.backend.ir.BuiltinCall
 import dev.natsu.backend.ir.CallTarget
 import dev.natsu.backend.ir.CallTerm
 import dev.natsu.backend.ir.CastAtom
-import dev.natsu.backend.ir.CatchTerm
 import dev.natsu.backend.ir.CharAtom
 import dev.natsu.backend.ir.ClassConstruction
 import dev.natsu.backend.ir.ClauseTerm
+import dev.natsu.backend.ir.ClosureAtom
 import dev.natsu.backend.ir.Cont
 import dev.natsu.backend.ir.ContLam
 import dev.natsu.backend.ir.ContVar
 import dev.natsu.backend.ir.CpsClass
+import dev.natsu.backend.ir.CpsClosure
 import dev.natsu.backend.ir.CpsEnum
 import dev.natsu.backend.ir.CpsEnumCase
 import dev.natsu.backend.ir.CpsFunction
@@ -29,6 +30,7 @@ import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.FunctionCall
 import dev.natsu.backend.ir.GlobalAtom
 import dev.natsu.backend.ir.HandleTerm
 import dev.natsu.backend.ir.IfTerm
@@ -144,7 +146,8 @@ class JvmCodegen(private val program: CpsProgram) {
         const val CLAUSE = "dev/natsu/backend/runtime/HandlerClause"
         const val THROW = "dev/natsu/backend/runtime/NatsuThrow"
         const val DONE_CONT = "dev/natsu/backend/runtime/DoneCont"
-        const val CATCH_HANDLER = "dev/natsu/backend/runtime/CatchHandler"
+        const val NATSU_FUNCTION = "dev/natsu/backend/runtime/NatsuFunction"
+        const val NATSU_CPS_FUNCTION = "dev/natsu/backend/runtime/NatsuCpsFunction"
     }
 
     private val generated = linkedMapOf<String, ByteArray>()
@@ -406,6 +409,42 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
     }
 
+    private fun startTailrec(visitor: MethodVisitor,
+                             context: Context,
+                             name: String,
+                             params: List<CpsParam>) {
+        val start = Label()
+        context.tailrecStart = start
+        context.tailrecName = name
+        context.tailrecParams = params.map { it.name }
+        visitor.visitLabel(start)
+    }
+
+    private fun isSelfTailCall(term: CallTerm, context: Context): Boolean {
+        val start = context.tailrecStart ?: return false
+        val name = context.tailrecName ?: return false
+        val target = term.target
+        if (target !is StaticCall || local(target.name) != name) return false
+        val continuation = term.continuation as? ContLam ?: return false
+        val body = continuation.body as? ReturnTerm ?: return false
+        val atom = body.atom as? VarAtom ?: return false
+        return atom.name == continuation.param
+    }
+
+    private fun emitTailCall(visitor: MethodVisitor, term: CallTerm, context: Context) {
+        val start = context.tailrecStart ?: return
+        val temporaries = term.arguments.map { context.temporary() }
+        term.arguments.forEachIndexed { index, argument ->
+            emitAtom(visitor, argument, context)
+            visitor.visitVarInsn(ASTORE, temporaries[index])
+        }
+        context.tailrecParams.forEachIndexed { index, parameter ->
+            visitor.visitVarInsn(ALOAD, temporaries[index])
+            visitor.visitVarInsn(ASTORE, context.slot(parameter))
+        }
+        visitor.visitJumpInsn(GOTO, start)
+    }
+
     private fun instanceMethod(writer: ClassWriter, method: CpsMethod, context: Context) {
         if (method.abi == Abi.CPS) {
             cpsInstanceMethod(writer, method, context.className ?: throw JvmBackendException("Missing owner for '${method.name}'"))
@@ -414,6 +453,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val visitor = writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptor(method.params.size), null, null)
         visitor.visitCode()
         context.bindParameters(method.params)
+        if (method.tailrec) startTailrec(visitor, context, method.name, method.params)
         emitTerm(visitor, method.body, context, valueMode = false)
         visitor.visitMaxs(0, 0)
         visitor.visitEnd()
@@ -427,6 +467,7 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.visitVarInsn(ALOAD, 0)
             visitor.visitVarInsn(ASTORE, context.selfSlot)
         }
+        if (method.tailrec) startTailrec(visitor, context, method.name, method.params)
         emitCpsTerm(visitor, method.body, context)
         visitor.visitMaxs(0, 0)
         visitor.visitEnd()
@@ -456,6 +497,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), cpsMethodDescriptor(function.params.size), null, null)
                 visitor.visitCode()
                 val context = cpsContext(internal, function.params, instance = false)
+                if (function.tailrec) startTailrec(visitor, context, local(function.name), function.params)
                 emitCpsTerm(visitor, function.body, context)
                 visitor.visitMaxs(0, 0)
                 visitor.visitEnd()
@@ -464,6 +506,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.visitCode()
                 val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
                 context.bindParameters(function.params)
+                if (function.tailrec) startTailrec(visitor, context, local(function.name), function.params)
                 emitTerm(visitor, function.body, context, valueMode = false)
                 visitor.visitMaxs(0, 0)
                 visitor.visitEnd()
@@ -498,7 +541,10 @@ class JvmCodegen(private val program: CpsProgram) {
                                 var contSlot: Int = -1,
                                 var resumeSlot: Int = -1,
                                 var frameSlot: Int = -1,
-                                var selfSlot: Int = -1) {
+                                var selfSlot: Int = -1,
+                                var tailrecStart: Label? = null,
+                                var tailrecName: String? = null,
+                                var tailrecParams: List<String> = emptyList()) {
         fun bindParameters(params: List<CpsParam>) {
             params.forEachIndexed { index, parameter ->
                 slots[parameter.name] = if (instance) index + 1 else index
@@ -539,15 +585,18 @@ class JvmCodegen(private val program: CpsProgram) {
             is IfTerm         -> emitIf(visitor, term, context, valueMode)
             is MatchTerm      -> emitMatch(visitor, term, context, valueMode)
             is CallTerm       -> {
-                emitDirectInvocation(visitor, term.target, term.arguments, context)
-                emitContinuation(visitor, term.continuation, context, valueMode)
+                if (!valueMode && isSelfTailCall(term, context)) {
+                    emitTailCall(visitor, term, context)
+                } else {
+                    emitDirectInvocation(visitor, term.target, term.arguments, context)
+                    emitContinuation(visitor, term.continuation, context, valueMode)
+                }
             }
             is HandleTerm     -> {
                 emitHandleDirect(visitor, term, context)
                 visitor.visitVarInsn(ASTORE, context.allocate(term.result))
                 emitTerm(visitor, term.body, context, valueMode)
             }
-            is CatchTerm      -> emitCatchDirect(visitor, term, context, valueMode)
             is StateLetTerm   -> emitStateLetDirect(visitor, term, context, valueMode)
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
@@ -579,46 +628,6 @@ class JvmCodegen(private val program: CpsProgram) {
         if (!valueMode) visitor.visitInsn(ARETURN)
     }
 
-    private fun emitCatchDirect(visitor: MethodVisitor, term: CatchTerm, context: Context, valueMode: Boolean) {
-        if (needsCps(term.handler))
-            throw JvmBackendException("Effectful catch handlers are not implemented yet (TODO)")
-        val start = Label()
-        val end = Label()
-        val handler = Label()
-        val done = Label()
-        visitor.visitTryCatchBlock(start, end, handler, THROW)
-        visitor.visitLabel(start)
-        if (needsCps(term.action)) {
-            val actionContext = actionClass(term.action, context)
-            val name = actionContext.className ?: throw JvmBackendException("Missing action owner (TODO)")
-            visitor.visitTypeInsn(NEW, name)
-            visitor.visitInsn(DUP)
-            emitCaptureEnv(visitor, context, actionContext)
-            visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", "([Ljava/lang/Object;)V", false)
-            visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "drive", "(Ldev/natsu/backend/runtime/ActionBody;)Ljava/lang/Object;", false)
-        } else {
-            emitTerm(visitor, term.action, context, valueMode = true)
-        }
-        val result = context.temporary()
-        context.slots[term.result] = result
-        visitor.visitVarInsn(ASTORE, result)
-        visitor.visitJumpInsn(GOTO, done)
-        visitor.visitLabel(end)
-        visitor.visitLabel(handler)
-        val exception = context.temporary()
-        visitor.visitVarInsn(ASTORE, exception)
-        if (term.binding != "_") {
-            visitor.visitVarInsn(ALOAD, exception)
-            visitor.visitFieldInsn(GETFIELD, THROW, "payload", OBJECT_DESCRIPTOR)
-            visitor.visitVarInsn(ASTORE, context.allocate(term.binding))
-        }
-        emitTerm(visitor, term.handler, context, valueMode = true)
-        visitor.visitVarInsn(ASTORE, result)
-        visitor.visitLabel(done)
-        visitor.visitVarInsn(ALOAD, result)
-        emitTerm(visitor, term.body, context, valueMode)
-    }
-
     private fun needsCps(term: Term): Boolean = when (term) {
         is ReturnTerm    -> false
         is LetTerm       -> needsCps(term.body)
@@ -629,7 +638,6 @@ class JvmCodegen(private val program: CpsProgram) {
         is ResumeTerm    -> true
         is ThrowTerm     -> false
         is HandleTerm    -> false
-        is CatchTerm     -> needsCps(term.action) || needsCps(term.handler)
         is StateLetTerm  -> needsCps(term.initial) || needsCps(term.body)
         is StateSetTerm  -> needsCps(term.continuation)
     }
@@ -797,7 +805,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 emitCpsTerm(visitor, term.elseTerm, context)
             }
             is MatchTerm      -> emitCpsMatch(visitor, term, context)
-            is CallTerm       -> emitCpsCall(visitor, term, context)
+            is CallTerm       -> if (isSelfTailCall(term, context)) emitTailCall(visitor, term, context)
+                                 else emitCpsCall(visitor, term, context)
             is PerformTerm    -> {
                 visitor.visitLdcInsn(term.operation)
                 emitArray(visitor, term.arguments, context)
@@ -815,9 +824,14 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "resume", "(${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}${CONT_DESCRIPTOR}${OBJECT_DESCRIPTOR})${STEP_DESCRIPTOR}", false)
                 visitor.visitInsn(ARETURN)
             }
-            is ThrowTerm      -> emitThrow(visitor, term, context)
+            is ThrowTerm      -> {
+                visitor.visitLdcInsn("\$throw")
+                emitArray(visitor, listOf(term.value), context)
+                visitor.visitVarInsn(ALOAD, context.contSlot)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "perform", "(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}", false)
+                visitor.visitInsn(ARETURN)
+            }
             is HandleTerm     -> emitCpsHandle(visitor, term, context)
-            is CatchTerm      -> emitCpsCatch(visitor, term, context)
             is StateLetTerm   -> emitCpsStateLet(visitor, term, context)
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
@@ -851,6 +865,18 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         if (targetAbi(term.target) == Abi.DIRECT) {
             emitDirectInvocation(visitor, term.target, term.arguments, context)
             emitCpsValueContinuation(visitor, term.continuation, context)
+        } else if (term.target is FunctionCall) {
+            val target = term.target
+            emitAtom(visitor, target.callee, context)
+            visitor.visitTypeInsn(CHECKCAST, NATSU_CPS_FUNCTION)
+            emitArray(visitor, term.arguments, context)
+            emitCpsContinuation(visitor, term.continuation, context)
+            visitor.visitMethodInsn(INVOKEINTERFACE,
+                                    NATSU_CPS_FUNCTION,
+                                    "invoke",
+                                    "([Ljava/lang/Object;${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}",
+                                    true)
+            visitor.visitInsn(ARETURN)
         } else {
             emitCpsInvocation(visitor, term.target, term.arguments, term.continuation, context)
             visitor.visitInsn(ARETURN)
@@ -861,6 +887,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         is StaticCall -> target.abi
         is MethodCall -> methodAbi(target.owner, target.name)
         is SuperCall  -> target.traitOwner?.let { methodAbi(it, target.name) } ?: methodAbi(target.enclosing, target.name)
+        is FunctionCall -> target.abi
         else          -> Abi.DIRECT
     }
 
@@ -1250,48 +1277,19 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitInsn(ARETURN)
     }
 
-    private fun emitCpsCatch(visitor: MethodVisitor, term: CatchTerm, context: Context) {
-        val actionContext = actionClass(term.action, context)
-        val handlerContext = catchHandlerClass(term.handler, term.binding, context)
-        val bodyContext = continuationClass(term.body, term.result, context)
-        val actionName = actionContext.className ?: throw JvmBackendException("Missing action owner (TODO)")
-        val handlerName = handlerContext.className ?: throw JvmBackendException("Missing handler owner (TODO)")
-        val bodyName = bodyContext.className ?: throw JvmBackendException("Missing continuation owner (TODO)")
-        val actionSlot = context.temporary()
-        visitor.visitTypeInsn(NEW, actionName)
-        visitor.visitInsn(DUP)
-        emitCaptureEnv(visitor, context, actionContext)
-        visitor.visitMethodInsn(INVOKESPECIAL, actionName, "<init>", "([Ljava/lang/Object;)V", false)
-        visitor.visitVarInsn(ASTORE, actionSlot)
-        val handlerSlot = context.temporary()
-        visitor.visitTypeInsn(NEW, handlerName)
-        visitor.visitInsn(DUP)
-        emitCaptureEnv(visitor, context, handlerContext)
-        visitor.visitMethodInsn(INVOKESPECIAL, handlerName, "<init>", "([Ljava/lang/Object;)V", false)
-        visitor.visitVarInsn(ASTORE, handlerSlot)
-        val continuationSlot = context.temporary()
-        visitor.visitTypeInsn(NEW, bodyName)
-        visitor.visitInsn(DUP)
-        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "currentHandlers", "()${FRAME_DESCRIPTOR}", false)
-        visitor.visitVarInsn(ALOAD, context.contSlot)
-        emitCaptureEnv(visitor, context, bodyContext)
-        visitor.visitMethodInsn(INVOKESPECIAL, bodyName, "<init>", "(${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}[Ljava/lang/Object;)V", false)
-        visitor.visitVarInsn(ASTORE, continuationSlot)
-        visitor.visitVarInsn(ALOAD, actionSlot)
-        visitor.visitVarInsn(ALOAD, handlerSlot)
-        visitor.visitVarInsn(ALOAD, continuationSlot)
-        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "catchStep", "(Ldev/natsu/backend/runtime/ActionBody;Ldev/natsu/backend/runtime/CatchHandler;${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}", false)
-        visitor.visitInsn(ARETURN)
-    }
-
-    private fun catchHandlerClass(term: Term, binding: String, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing handler owner (TODO)")
-        val name = "$owner\$catch${generatedCounter++}"
-        val context = nestedContext(name, enclosing, 3)
+    private fun closureClass(closure: CpsClosure, enclosing: Context): Context {
+        val owner = enclosing.className ?: throw JvmBackendException("Missing closure owner (TODO)")
+        val name = "$owner\$fn${generatedCounter++}"
+        val direct = closure.abi == Abi.DIRECT
+        val context = nestedContext(name, enclosing, if (direct) 2 else 3)
         val captured = LinkedHashMap(context.slots)
         val writer = writer()
-        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, name, null, OBJECT, arrayOf(CATCH_HANDLER))
+        val interfaces = if (direct) arrayOf(NATSU_FUNCTION) else arrayOf(NATSU_CPS_FUNCTION)
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, name, null, OBJECT, interfaces)
         writer.visitField(ACC_PRIVATE, "env", "[Ljava/lang/Object;", null, null).visitEnd()
+        if (closure.selfName != null) {
+            writer.visitField(ACC_PUBLIC, "self", closureInterfaceDescriptor(closure.abi), null, null).visitEnd()
+        }
         val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null)
         constructor.visitCode()
         constructor.visitVarInsn(ALOAD, 0)
@@ -1302,8 +1300,34 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         constructor.visitInsn(RETURN)
         constructor.visitMaxs(0, 0)
         constructor.visitEnd()
-        val visitor = writer.visitMethod(ACC_PUBLIC, "run", "(${OBJECT_DESCRIPTOR}${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}", null, null)
-        visitor.visitCode()
+        if (direct) {
+            val visitor = writer.visitMethod(ACC_PUBLIC, "invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", null, null)
+            visitor.visitCode()
+            restoreEnvironment(visitor, name, context, captured)
+            bindArguments(visitor, closure.params, context, 1)
+            bindSelfClosure(visitor, closure, context)
+            emitTerm(visitor, closure.body, context, valueMode = false)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        } else {
+            val visitor = writer.visitMethod(ACC_PUBLIC, "invoke", "([Ljava/lang/Object;${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}", null, null)
+            visitor.visitCode()
+            restoreEnvironment(visitor, name, context, captured)
+            bindArguments(visitor, closure.params, context, 1)
+            bindSelfClosure(visitor, closure, context)
+            context.contSlot = context.temporary()
+            visitor.visitVarInsn(ALOAD, 2)
+            visitor.visitVarInsn(ASTORE, context.contSlot)
+            emitCpsTerm(visitor, closure.body, context)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        writer.visitEnd()
+        generated[name] = writer.toByteArray()
+        return context
+    }
+
+    private fun restoreEnvironment(visitor: MethodVisitor, name: String, context: Context, captured: Map<String, Int>) {
         val env = context.temporary()
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "env", "[Ljava/lang/Object;")
@@ -1314,20 +1338,27 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             visitor.visitInsn(AALOAD)
             visitor.visitVarInsn(ASTORE, slot)
         }
-        context.contSlot = context.temporary()
-        visitor.visitVarInsn(ALOAD, 2)
-        visitor.visitVarInsn(ASTORE, context.contSlot)
-        if (binding != "_") {
-            visitor.visitVarInsn(ALOAD, 1)
-            visitor.visitVarInsn(ASTORE, context.allocate(binding))
-        }
-        emitCpsTerm(visitor, term, context)
-        visitor.visitMaxs(0, 0)
-        visitor.visitEnd()
-        writer.visitEnd()
-        generated[name] = writer.toByteArray()
-        return context
     }
+
+    private fun bindArguments(visitor: MethodVisitor, params: List<CpsParam>, context: Context, arraySlot: Int) {
+        params.forEachIndexed { index, parameter ->
+            visitor.visitVarInsn(ALOAD, arraySlot)
+            pushInt(visitor, index)
+            visitor.visitInsn(AALOAD)
+            visitor.visitVarInsn(ASTORE, context.allocate(parameter.name))
+        }
+    }
+
+    private fun bindSelfClosure(visitor: MethodVisitor, closure: CpsClosure, context: Context) {
+        val name = closure.selfName ?: return
+        val owner = context.className ?: return
+        visitor.visitVarInsn(ALOAD, 0)
+        visitor.visitFieldInsn(GETFIELD, owner, "self", closureInterfaceDescriptor(closure.abi))
+        visitor.visitVarInsn(ASTORE, context.allocate(name))
+    }
+
+    private fun closureInterfaceDescriptor(abi: Abi): String =
+        if (abi == Abi.DIRECT) "Ldev/natsu/backend/runtime/NatsuFunction;" else "Ldev/natsu/backend/runtime/NatsuCpsFunction;"
 
     private fun emitHandleDirect(visitor: MethodVisitor, term: HandleTerm, context: Context) {
         val map = buildClauses(visitor, term.clauses, context)
@@ -1508,6 +1539,26 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 val itf = target.traitOwner != null
                 visitor.visitMethodInsn(INVOKESPECIAL, internal(owner), target.name, methodDescriptor(arguments.size), itf)
             }
+            is FunctionCall        -> {
+                emitAtom(visitor, target.callee, context)
+                if (target.abi == Abi.DIRECT) {
+                    visitor.visitTypeInsn(CHECKCAST, NATSU_FUNCTION)
+                    emitArray(visitor, arguments, context)
+                    visitor.visitMethodInsn(INVOKEINTERFACE, NATSU_FUNCTION, "invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", true)
+                } else {
+                    visitor.visitTypeInsn(CHECKCAST, NATSU_CPS_FUNCTION)
+                    emitArray(visitor, arguments, context)
+                    visitor.visitTypeInsn(NEW, DONE_CONT)
+                    visitor.visitInsn(DUP)
+                    visitor.visitMethodInsn(INVOKESPECIAL, DONE_CONT, "<init>", "()V", false)
+                    visitor.visitMethodInsn(INVOKEINTERFACE,
+                                            NATSU_CPS_FUNCTION,
+                                            "invoke",
+                                            "([Ljava/lang/Object;${CONT_DESCRIPTOR})${STEP_DESCRIPTOR}",
+                                            true)
+                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "run", "(${STEP_DESCRIPTOR})Ljava/lang/Object;", false)
+                }
+            }
         }
     }
 
@@ -1572,6 +1623,23 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is StateGetAtom     -> {
                 visitor.visitLdcInsn(atom.name)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateGet", "(Ljava/lang/String;)Ljava/lang/Object;", false)
+            }
+            is ClosureAtom      -> {
+                val closureContext = closureClass(atom.closure, context)
+                val name = closureContext.className ?: throw JvmBackendException("Missing closure owner (TODO)")
+                val self = atom.closure.selfName != null
+                visitor.visitTypeInsn(NEW, name)
+                visitor.visitInsn(DUP)
+                emitCaptureEnv(visitor, context, closureContext)
+                visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", "([Ljava/lang/Object;)V", false)
+                if (self) {
+                    val temporary = context.temporary()
+                    visitor.visitVarInsn(ASTORE, temporary)
+                    visitor.visitVarInsn(ALOAD, temporary)
+                    visitor.visitVarInsn(ALOAD, temporary)
+                    visitor.visitFieldInsn(PUTFIELD, name, "self", closureInterfaceDescriptor(atom.closure.abi))
+                    visitor.visitVarInsn(ALOAD, temporary)
+                }
             }
             is TupleAtom        -> emitTuple(visitor, atom, context)
             is EnumAtom         -> {

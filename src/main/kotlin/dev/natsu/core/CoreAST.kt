@@ -21,7 +21,8 @@ data class CMethod(val name: String,
                    val resultType: Type,
                    val row: Row,
                    val body: CExpr,
-                   val span: Span)
+                   val span: Span,
+                   val tailrec: Boolean = false)
 
 data class CParentClass(val name: String, val arguments: List<CExpr>, val span: Span)
 
@@ -76,7 +77,8 @@ data class CFunction(val name: String,
                      val resultType: Type,
                      val row: Row,
                      val body: CExpr,
-                     val span: Span)
+                     val span: Span,
+                     val tailrec: Boolean = false)
 
 data class CLetFun(val name: String,
                    val typeParams: List<TVar>,

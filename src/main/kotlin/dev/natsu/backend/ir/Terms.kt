@@ -31,13 +31,6 @@ data class HandleTerm(val action: Term,
                       val body: Term,
                       val span: Span) : Term
 
-data class CatchTerm(val action: Term,
-                     val binding: String,
-                     val handler: Term,
-                     val result: String,
-                     val body: Term,
-                     val span: Span) : Term
-
 data class ThrowTerm(val value: Atom, val span: Span) : Term
 
 data class StateLetTerm(val name: String,

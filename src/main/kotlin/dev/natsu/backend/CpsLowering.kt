@@ -1,5 +1,6 @@
 package dev.natsu.backend
 
+import dev.natsu.backend.ir.Abi
 import dev.natsu.backend.ir.Atom
 import dev.natsu.backend.ir.BinaryOperatorPrim
 import dev.natsu.backend.ir.BoolAtom
@@ -22,10 +23,13 @@ import dev.natsu.backend.ir.CpsParent
 import dev.natsu.backend.ir.CpsProgram
 import dev.natsu.backend.ir.CpsTrait
 import dev.natsu.backend.ir.CpsValue
+import dev.natsu.backend.ir.ClosureAtom
+import dev.natsu.backend.ir.CpsClosure
 import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.FunctionCall
 import dev.natsu.backend.ir.GlobalAtom
 import dev.natsu.backend.ir.HandleTerm
 import dev.natsu.backend.ir.IfTerm
@@ -52,7 +56,6 @@ import dev.natsu.backend.ir.SuperCall
 import dev.natsu.backend.ir.Term
 import dev.natsu.backend.ir.TextPart
 import dev.natsu.backend.ir.ThrowTerm
-import dev.natsu.backend.ir.CatchTerm
 import dev.natsu.backend.ir.ClauseTerm
 import dev.natsu.backend.ir.TupleAtom
 import dev.natsu.backend.ir.TuplePatternTerm
@@ -144,7 +147,7 @@ class CpsLowering(private val program: CoreProgram) {
     private var fresh = 0
 
     private sealed interface Binding {
-        data class Local(val name: String) : Binding
+        data class Local(val name: String, val byName: Boolean = false) : Binding
         data class Field(val owner: String, val name: String) : Binding
         data class Method(val receiver: Atom?,
                           val owner: String,
@@ -180,6 +183,7 @@ class CpsLowering(private val program: CoreProgram) {
         function.resultType,
         lowerExpr(function.body, Context(paramBindings(function.params), null)),
         function.span,
+        function.tailrec,
     )
 
     private fun lowerValue(value: CValue): CpsValue {
@@ -247,11 +251,12 @@ class CpsLowering(private val program: CoreProgram) {
                          method.params.map { CpsParam(it.name, it.type) },
                          method.resultType,
                          lowerExpr(method.body, context),
-                         method.span)
+                         method.span,
+                         method.tailrec)
     }
 
     private fun paramBindings(params: List<dev.natsu.core.CParam>): Map<String, Binding>
-        = params.associate { it.name to Binding.Local(it.name) }
+        = params.associate { it.name to Binding.Local(it.name, it.byName) }
 
     private fun lowerExpr(expression: CExpr, context: Context): Term = lower(expression, context) { ReturnTerm(it) }
 
@@ -308,16 +313,15 @@ class CpsLowering(private val program: CoreProgram) {
         is CThrow       -> ThrowTerm(lowerAtom(expression.value, context), expression.span)
         is CCatch       -> {
             val action = lowerExpr(expression.action, context)
-            val handlerContext = if (expression.binding == "_") context
-                                 else context.withLocals(listOf(expression.binding))
+            val binding = if (expression.binding == "_") freshName() else expression.binding
+            val handlerContext = context.withLocals(listOf(binding))
             val handler = lowerExpr(expression.handler, handlerContext)
             val result = freshName()
-            CatchTerm(action,
-                      expression.binding,
-                      handler,
-                      result,
-                      cont(VarAtom(result, expression.type)),
-                      expression.span)
+            HandleTerm(action,
+                       listOf(ClauseTerm("\$throw", listOf(binding), handler, expression.span)),
+                       result,
+                       cont(VarAtom(result, expression.type)),
+                       expression.span)
         }
         is CStateGet    -> {
             val binding = context.bindings[expression.name] as? Binding.State
@@ -340,9 +344,31 @@ class CpsLowering(private val program: CoreProgram) {
                                cont),
                          expression.span)
         }
-        is CForce       -> throw unsupported(expression.span, "by-name parameters")
+        is CForce       -> {
+            val target = lowerAtom(expression.target, context)
+            val result = freshName()
+            CallTerm(FunctionCall(target, Abi.CPS, expression.type),
+                     emptyList(),
+                     ContLam(result, cont(VarAtom(result, expression.type))))
+        }
         is CLazyLet     -> throw unsupported(expression.span, "lazy values")
-        is CLetFun      -> throw unsupported(expression.span, "local functions")
+        is CLetFun      -> {
+            val functionType = dev.natsu.type.TFun(expression.params.map { it.type },
+                                                   expression.resultType,
+                                                   expression.row)
+            val abi = AbiAnalysis.of(expression.row)
+            val params = expression.params.map { CpsParam(it.name, it.type) }
+            val inner = context.withLocals(expression.params.map { it.name } + expression.name)
+            val closure = CpsClosure(freshName(),
+                                     abi,
+                                     params,
+                                     lowerExpr(expression.body, inner),
+                                     functionType,
+                                     expression.name)
+            LetTerm(expression.name,
+                    ClosureAtom(closure, functionType),
+                    lower(expression.rest, context.withLocals(listOf(expression.name)), cont))
+        }
         is CObjectLiteral -> throw unsupported(expression.span, "object expressions")
         is CExposeLiteral -> throw unsupported(expression.span, "expose expressions")
     }
@@ -351,14 +377,14 @@ class CpsLowering(private val program: CoreProgram) {
         val operation = (expression.callee as? CVarAtom)?.name
         val resume = operation != null && context.bindings[operation] is Binding.Resume
         if (resume) {
-            return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+            return lowerArguments(expression.arguments, null, 0, context, emptyList()) { arguments ->
                 val result = freshName()
                 ResumeTerm(arguments.firstOrNull() ?: UnitAtom(TConst("Unit")),
                            ContLam(result, cont(VarAtom(result, expression.type))))
             }
         }
         if (operation != null && operation in effectOperations) {
-            return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+            return lowerArguments(expression.arguments, null, 0, context, emptyList()) { arguments ->
                 val result = freshName()
                 PerformTerm(operation,
                             arguments,
@@ -366,46 +392,58 @@ class CpsLowering(private val program: CoreProgram) {
             }
         }
         val target = callTarget(expression.callee, expression.type, context, expression.span)
-        requireStrict(target, expression.span)
-        return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+        val byName = targetByName(target)
+        return lowerArguments(expression.arguments, byName, 0, context, emptyList()) { arguments ->
             val result = freshName()
             CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))))
         }
     }
 
+    private fun targetByName(target: CallTarget): List<Boolean>? = when (target) {
+        is StaticCall        -> functions[target.name]?.params?.map { it.byName }
+        is MethodCall        -> methodParameters(target.owner, target.name)?.map { it.byName }
+        is SuperCall         -> (target.traitOwner?.let { owner ->
+            traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
+        } ?: methodParameters(target.enclosing, target.name))?.map { it.byName }
+        is ClassConstruction -> classes[target.name]?.params?.map { it.byName }
+        is EnumConstruction  -> enumCases.values
+            .firstOrNull { it.enumName == target.enumName && it.tag == target.tag }
+            ?.case?.fields?.map { it.byName }
+        is FunctionCall      -> null
+        is BuiltinCall       -> null
+    }
+
     private fun lowerArguments(arguments: List<CArgument>,
+                               byName: List<Boolean>?,
                                index: Int,
                                context: Context,
                                values: List<Atom>,
                                cont: (List<Atom>) -> Term): Term {
         if (index == arguments.size) return cont(values)
         val next = index + 1
+        val deferred = byName?.getOrNull(index) == true
         return when (val argument = arguments[index]) {
-            is CStrictArgument   -> lowerArguments(arguments,
-                                                   next,
-                                                   context,
-                                                   values + lowerAtom(argument.atom, context),
-                                                   cont)
-            is CDeferredArgument -> lower(argument.expression, context) { atom ->
-                lowerArguments(arguments, next, context, values + atom, cont)
+            is CStrictArgument   -> {
+                val atom = lowerAtom(argument.atom, context)
+                val value = if (deferred) thunk(ReturnTerm(atom), argument.atom.type, context) else atom
+                lowerArguments(arguments, byName, next, context, values + value, cont)
+            }
+            is CDeferredArgument -> {
+                if (deferred) {
+                    val value = thunk(lowerExpr(argument.expression, context), argument.expression.type, context)
+                    lowerArguments(arguments, byName, next, context, values + value, cont)
+                } else {
+                    lower(argument.expression, context) { atom ->
+                        lowerArguments(arguments, byName, next, context, values + atom, cont)
+                    }
+                }
             }
         }
     }
 
-    private fun requireStrict(target: CallTarget, span: Span) {
-        val byName: Boolean? = when (target) {
-            is StaticCall        -> functions[target.name]?.params?.any { it.byName }
-            is MethodCall        -> methodParameters(target.owner, target.name)?.any { it.byName }
-            is SuperCall         -> (target.traitOwner?.let { owner ->
-                traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
-            } ?: methodParameters(target.enclosing, target.name))?.any { it.byName }
-            is ClassConstruction -> classes[target.name]?.params?.any { it.byName }
-            is EnumConstruction  -> enumCases.values
-                .firstOrNull { it.enumName == target.enumName && it.tag == target.tag }
-                ?.case?.fields?.any { it.byName }
-            is BuiltinCall       -> null
-        }
-        if (byName == true) throw unsupported(span, "by-name parameters")
+    private fun thunk(body: Term, type: Type, context: Context): Atom {
+        val functionType = dev.natsu.type.TFun(emptyList(), type, dev.natsu.type.ClosedRow(emptySet()))
+        return ClosureAtom(CpsClosure(freshName(), Abi.CPS, emptyList(), body, functionType), functionType)
     }
 
     private fun methodParameters(owner: String, name: String): List<dev.natsu.core.CParam>? {
@@ -437,11 +475,21 @@ class CpsLowering(private val program: CoreProgram) {
                 is Binding.Field  -> throw unsupported(span, "calls to field values")
                 is Binding.State  -> throw unsupported(span, "calls to state values")
                 is Binding.Resume -> throw unsupported(span, "resume used indirectly")
-                is Binding.Local  -> throw unsupported(span, "calls to local values")
+                is Binding.Local  -> {
+                    val type = TypeOps.prune(callee.type)
+                    if (type is dev.natsu.type.TFun) {
+                        FunctionCall(VarAtom(callee.name, callee.type), AbiAnalysis.of(type.row), resultType)
+                    } else {
+                        throw unsupported(span, "calls to local values")
+                    }
+                }
                 null              -> globalCallTarget(callee.name, resultType, span)
             }
         }
-        is CLambdaAtom  -> throw unsupported(span, "calls to lambda values")
+        is CLambdaAtom  -> {
+            val closure = lowerLambda(callee, context) as ClosureAtom
+            FunctionCall(closure, closure.closure.abi, resultType)
+        }
         is CSuperAtom   -> throw unsupported(span, "super used as a value")
         is CUnitAtom    -> throw unsupported(span, "calls to unit literals")
         is CIntAtom     -> throw unsupported(span, "calls to literals")
@@ -582,8 +630,21 @@ class CpsLowering(private val program: CoreProgram) {
             }
         }, atom.type)
         is CVarAtom    -> resolve(atom, context)
-        is CLambdaAtom -> throw unsupported(atom.span, "lambda values")
+        is CLambdaAtom -> lowerLambda(atom, context)
         is CSuperAtom  -> throw unsupported(atom.span, "super outside a method call")
+    }
+
+    private fun lowerLambda(atom: CLambdaAtom, context: Context): Atom {
+        val functionType = TypeOps.prune(atom.type) as? dev.natsu.type.TFun
+            ?: throw unsupported(atom.span, "non-function lambda types")
+        val params = atom.params.map { CpsParam(it.name, it.type) }
+        val inner = context.withLocals(atom.params.map { it.name })
+        val closure = CpsClosure(freshName(),
+                                 AbiAnalysis.of(functionType.row),
+                                 params,
+                                 lowerExpr(atom.body, inner),
+                                 atom.type)
+        return ClosureAtom(closure, atom.type)
     }
 
     private fun resolve(atom: CVarAtom, context: Context): Atom = when (val binding = context.bindings[atom.name]) {
@@ -603,11 +664,26 @@ class CpsLowering(private val program: CoreProgram) {
         }
         return when {
             atom.name in values    -> GlobalAtom(atom.name, atom.type)
-            atom.name in functions -> throw unsupported(atom.span, "function values")
+            atom.name in functions -> functionValue(functions.getValue(atom.name), atom.type)
             atom.name in classes   -> throw unsupported(atom.span, "class values")
             atom.name in traits    -> throw unsupported(atom.span, "trait values")
             else                   -> throw JvmBackendException("Unknown global '${atom.name}'", atom.span)
         }
+    }
+
+    private fun functionValue(function: CFunction, type: Type): Atom {
+        val params = function.params.map { CpsParam(it.name, it.type) }
+        val arguments = function.params.map { VarAtom(it.name, it.type) }
+        val result = freshName()
+        val body = CallTerm(StaticCall(function.name, AbiAnalysis.of(function.row), function.resultType),
+                            arguments,
+                            ContLam(result, ReturnTerm(VarAtom(result, function.resultType))))
+        return ClosureAtom(CpsClosure(freshName(),
+                                     AbiAnalysis.of(function.row),
+                                     params,
+                                     body,
+                                     type),
+                           type)
     }
 
     private fun lowerPattern(pattern: CPattern?): PatternTerm? = when (pattern) {
