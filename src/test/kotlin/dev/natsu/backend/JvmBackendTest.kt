@@ -570,6 +570,69 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `cross accesses companion object and class`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            object User {
+              def prefix(): String = "user:"
+              def make(name: String): User = User(name)
+            }
+
+            class User(let name: String) {
+              let label: String = User.prefix() + name
+              def describe(): String = User.prefix() + name
+            }
+
+            def main(): Unit @io = {
+              let user = User.make("natsu")
+              println(user.describe())
+              println(user.label)
+              println(User.make("x").name)
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs objects and companion members`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            trait Named {
+              def name(): String = "natsu"
+            }
+
+            class User(let name: String)
+
+            object User {
+              let count: Int = 1
+              def anonymous(): User = User("anonymous")
+              def total(): Int = count + 1
+            }
+
+            object Config :: Named {
+              let value: Int = 1
+            }
+
+            open class Base(let x: Int)
+
+            object Parented :: Base(3)
+
+            def main(): Unit @io = {
+              println("${'$'}{User.anonymous()}")
+              println("${'$'}{User.total()}")
+              println("${'$'}{Config.name()}")
+              println("${'$'}{Config.value}")
+              println("${'$'}{Parented.x}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `evaluates lazy bindings and fields once`() {
         assertBackendsAgree(
             """

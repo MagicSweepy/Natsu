@@ -19,6 +19,7 @@ import dev.natsu.backend.ir.CpsField
 import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
 import dev.natsu.backend.ir.CpsMethodSignature
+import dev.natsu.backend.ir.CpsObject
 import dev.natsu.backend.ir.CpsParam
 import dev.natsu.backend.ir.CpsParent
 import dev.natsu.backend.ir.CpsProgram
@@ -43,6 +44,7 @@ import dev.natsu.backend.ir.LazyAtom
 import dev.natsu.backend.ir.LiteralPatternTerm
 import dev.natsu.backend.ir.MatchTerm
 import dev.natsu.backend.ir.MethodCall
+import dev.natsu.backend.ir.ObjectAtom
 import dev.natsu.backend.ir.OrPatternTerm
 import dev.natsu.backend.ir.PatternTerm
 import dev.natsu.backend.ir.PerformTerm
@@ -134,6 +136,7 @@ class CpsLowering(private val program: CoreProgram) {
     private val traits: Map<String, CTrait> = program.traits.associateBy { it.name }
     private val enums: Map<String, CEnum> = program.enums.associateBy { it.name }
     private val functions: Map<String, CFunction> = program.functions.associateBy { it.name }
+    private val objects: Map<String, dev.natsu.core.CObject> = program.objects.associateBy { it.name }
     private val values: Map<String, CValue> = program.values.associateBy { it.name }
     private val valueNames: Set<String> = linkedSetOf<String>().also { names ->
         program.values.forEach { value ->
@@ -183,6 +186,7 @@ class CpsLowering(private val program: CoreProgram) {
         classes = program.classes.map { lowerClass(it) },
         traits = program.traits.map { lowerTrait(it) },
         enums = program.enums.map { lowerEnum(it) },
+        objects = program.objects.map { lowerObject(it) },
         values = program.values.map { lowerValue(it) },
     )
 
@@ -265,6 +269,33 @@ class CpsLowering(private val program: CoreProgram) {
         declaration.span,
         declaration.abstractMethods.map { lowerSignature(it) },
     )
+
+    private fun lowerObject(declaration: dev.natsu.core.CObject): CpsObject {
+        val owner = objectOwner(declaration.name)
+        var fieldContext = Context(emptyMap(), owner)
+        val fields = declaration.fields.map { field ->
+            val initializer = if (field.lazy) {
+                ReturnTerm(lazyClosure(lowerExpr(field.initializer, fieldContext), field.type))
+            } else {
+                lowerExpr(field.initializer, fieldContext)
+            }
+            val lowered = CpsField(field.name, field.type, initializer, field.span, field.lazy)
+            fieldContext = fieldContext.with(mapOf(field.name to Binding.Field(owner, field.name, field.lazy)))
+            lowered
+        }
+        val methodContext = Context(declaration.fields.associate { it.name to Binding.Field(owner, it.name, it.lazy) }, owner)
+        val parent = declaration.parent?.let { parent ->
+            CpsParent(parent.name, parent.arguments.map { lowerExpr(it, Context(emptyMap(), null)) }, parent.span)
+        }
+        return CpsObject(declaration.name,
+                         parent,
+                         declaration.traits,
+                         fields,
+                         declaration.methods.map { lowerMethod(it, methodContext) },
+                         declaration.span)
+    }
+
+    private fun objectOwner(name: String): String = "$name\$Object"
 
     private fun lowerSignature(signature: dev.natsu.core.CMethodSignature): CpsMethodSignature =
         CpsMethodSignature(signature.name,
@@ -499,6 +530,13 @@ class CpsLowering(private val program: CoreProgram) {
     }
 
     private fun methodParameters(owner: String, name: String): List<dev.natsu.core.CParam>? {
+        if (owner.endsWith("\$Object")) {
+            val declaration = objects[owner.removeSuffix("\$Object")]
+            declaration?.methods?.firstOrNull { it.name == name }?.let { return it.params }
+            declaration?.traits?.forEach { trait ->
+                traits[trait]?.methods?.firstOrNull { it.name == name }?.let { return it.params }
+            }
+        }
         var current = classes[owner]
         while (current != null) {
             current.methods.firstOrNull { it.name == name }?.let { return it.params }
@@ -608,9 +646,22 @@ class CpsLowering(private val program: CoreProgram) {
                                   superCall = true,
                                   enclosing = context.self ?: throw unsupported(expression.span, "super outside a class or trait"))
         }
+        val receiver = lowerAtom(expression.receiver, context)
+        if (receiver is ObjectAtom) {
+            val objectDeclaration = objects[receiver.objectName] ?: return null
+            val member = objectDeclaration.methods.any { it.name == expression.name } ||
+                objectDeclaration.traits.any { trait -> traits[trait]?.methods?.any { it.name == expression.name } == true }
+            if (!member) return null
+            return Binding.Method(receiver,
+                                  objectOwner(receiver.objectName),
+                                  null,
+                                  expression.name,
+                                  superCall = false,
+                                  enclosing = null)
+        }
         val owner = nominal(expression.receiver.type) ?: return null
         if (!isMethod(owner, expression.name)) return null
-        return Binding.Method(lowerAtom(expression.receiver, context),
+        return Binding.Method(receiver,
                               owner,
                               if (owner in traits) owner else null,
                               expression.name,
@@ -648,6 +699,19 @@ class CpsLowering(private val program: CoreProgram) {
 
     private fun field(expression: CSelect, context: Context): Atom {
         val receiver = lowerAtom(expression.receiver, context)
+        if (receiver is ObjectAtom) {
+            val objectDeclaration = objects[receiver.objectName]
+                ?: throw unsupported(expression.span, "unknown object '${receiver.objectName}'")
+            val ownField = objectDeclaration.fields.firstOrNull { it.name == expression.name }
+            if (ownField != null) {
+                val atom = FieldAtom(receiver, objectOwner(receiver.objectName), expression.name, expression.type)
+                return if (ownField.lazy) ForceAtom(atom, expression.type) else atom
+            }
+            val inherited = objectDeclaration.parent?.let { findField(it.name, expression.name) }
+                ?: throw JvmBackendException("Object '${receiver.objectName}' has no field '${expression.name}'", expression.span)
+            val atom = FieldAtom(receiver, inherited.first, expression.name, expression.type)
+            return if (inherited.second) ForceAtom(atom, expression.type) else atom
+        }
         val owner = nominal(expression.receiver.type)
             ?: throw unsupported(expression.span, "field access on non-nominal receivers")
         val found = findField(owner, expression.name)
@@ -737,6 +801,7 @@ class CpsLowering(private val program: CoreProgram) {
             return EnumAtom(case.enumName, case.tag, emptyList(), atom.type)
         }
         return when {
+            atom.name in objects   -> ObjectAtom(atom.name, atom.type)
             atom.name in valueNames -> {
                 val global = GlobalAtom(atom.name, atom.type)
                 val value = values[atom.name]

@@ -18,6 +18,8 @@ data class VarAtom(val name: String, override val type: Type) : Atom
 
 data class GlobalAtom(val name: String, override val type: Type) : Atom
 
+data class ObjectAtom(val objectName: String, override val type: Type) : Atom
+
 data class SelfAtom(override val type: Type) : Atom
 
 data class TupleAtom(val elements: List<Atom>, override val type: Type) : Atom
