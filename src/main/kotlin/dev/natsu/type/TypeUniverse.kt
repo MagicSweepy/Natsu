@@ -6,6 +6,7 @@ import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Symbol
 import dev.natsu.scope.SymbolKind
 import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.CaseDecl
 import dev.natsu.syntax.ConstructorPattern
 import dev.natsu.syntax.Decl
 import dev.natsu.syntax.EffectAnnotation
@@ -87,6 +88,22 @@ class TypeUniverse(val moduleScope: ModuleScope,
             if (environment.find(symbol.name) != null)
                 return@forEach
             environment.define(importedHeader(symbol))
+        }
+        registerImportedModuleHeaders()
+    }
+
+    private fun registerImportedModuleHeaders() {
+        val namespaces = (moduleScope.imports.allValues() + moduleScope.imports.allTypes())
+            .mapNotNull { symbol -> symbol.namespace.takeIf { it.isNotEmpty() } }
+            .toSet()
+        namespaces.forEach { namespace ->
+            val module = modules.find(namespace) ?: return@forEach
+            module.module.declarations.forEach { decl ->
+                val name = typeDeclarationName(decl) ?: return@forEach
+                if (environment.find(name) == null) {
+                    environment.define(TypeHeader.of(name, paramKinds(typeParameters(decl))))
+                }
+            }
         }
     }
 
@@ -310,11 +327,65 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun defineImportedValues() {
         moduleScope.imports.allValues().forEach { symbol ->
-            if (globalEnv.lookup(symbol.name) == null) {
+            if (globalEnv.lookup(symbol.name) != null)
+                return@forEach
+            val scheme = importedValueScheme(symbol)
+            if (scheme != null) {
+                globalEnv.define(symbol.name, ValueInfo(scheme))
+            } else {
                 val variable = fresh.typeVar(0)
                 globalEnv.define(symbol.name, ValueInfo(Scheme(listOf(variable), emptyList(), variable)))
             }
         }
+    }
+
+    private fun importedValueScheme(symbol: Symbol): Scheme? {
+        if (symbol.kind == SymbolKind.EXTERNAL || symbol.namespace.isEmpty())
+            return null
+        val module = modules.find(symbol.namespace) ?: return null
+        val declarations = module.module.declarations
+        declarations.filterIsInstance<FunctionDecl>().firstOrNull { it.name == symbol.name }?.let { decl ->
+            return importedFunctionScheme(decl)
+        }
+        declarations.filterIsInstance<EnumDecl>().forEach { enumDecl ->
+            val case = enumDecl.cases.firstOrNull { it.name == symbol.name }
+            if (case != null) {
+                return importedCaseScheme(enumDecl, case)
+            }
+        }
+        declarations.filterIsInstance<LetDecl>().firstOrNull { it.name == symbol.name && it.pattern == null }?.let { decl ->
+            val type = decl.type?.let { resolve(it, TypeScope(null), RowScope(fresh, null)) } ?: return null
+            return Scheme(emptyList(), emptyList(), type)
+        }
+        return null
+    }
+
+    private fun importedFunctionScheme(decl: FunctionDecl): Scheme {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
+        val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
+        val row = decl.effect?.let { resolveEffect(it, scope, rows) } ?: ClosedRow(emptySet())
+        TypeOps.rowLabels(row)
+            .filter { it.name == "exn" }
+            .forEach { label ->
+                label.arguments.forEach { argument ->
+                    val pruned = TypeOps.prune(argument)
+                    if (pruned is TVar && pruned.inferred && !pruned.rigid) {
+                        pruned.wildcard = true
+                    }
+                }
+            }
+        return Scheme(params, rows.variables(), TFun(paramTypes, resultType, row))
+    }
+
+    private fun importedCaseScheme(decl: EnumDecl, case: CaseDecl): Scheme {
+        val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
+        val fieldTypes = case.fields.map { resolve(it.type, scope, rows) }
+        val enumType = appliedType(decl.name, params)
+        val type = if (fieldTypes.isEmpty()) enumType else TFun(fieldTypes, enumType, ClosedRow(emptySet()))
+        return Scheme(params, rows.variables(), type)
     }
 
     private fun resolve(type: TypeAST, scope: TypeScope, rows: RowScope, expected: Kind = Star): Type =

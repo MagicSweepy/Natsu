@@ -2,16 +2,7 @@ package dev.natsu.type
 
 object TypeOps {
     fun prune(type: Type): Type = when (type) {
-        is TVar -> {
-            val binding = type.binding
-            if (binding == null) {
-                type
-            } else {
-                val pruned = prune(binding)
-                type.binding = pruned
-                pruned
-            }
-        }
+        is TVar -> type.binding?.let { prune(it) } ?: type
         is TApp    -> {
             val const = prune(type.const)
             if (const is TLambda && const.params.size == type.args.size) {
@@ -29,17 +20,7 @@ object TypeOps {
     fun pruneRow(row: Row): Row
     {
         return when (row) {
-            is RowVar    -> {
-                val binding = row.binding
-                if (binding == null) {
-                    row
-                } else {
-                    val pruned = pruneRow(binding)
-                    row.binding = pruned
-                    pruned
-                }
-            }
-
+            is RowVar    -> row.binding?.let { pruneRow(it) } ?: row
             is ClosedRow -> row
             is OpenRow   -> {
                 val labels = row.labels.toMutableSet()

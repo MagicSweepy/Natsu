@@ -8,4 +8,6 @@ class ModuleTable(modules: Map<String, ModuleScope>) {
     }
 
     fun find(namespace: String): ModuleScope? = modules[namespace]
+
+    fun all(): Collection<ModuleScope> = modules.values
 }

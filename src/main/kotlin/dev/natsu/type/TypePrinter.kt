@@ -2,7 +2,7 @@ package dev.natsu.type
 
 object TypePrinter {
     fun print(type: Type): String = when (val pruned = TypeOps.prune(type)) {
-        is TVar      -> pruned.name ?: "t${pruned.id}"
+        is TVar      -> if (pruned.wildcard) "?" else pruned.name ?: "t${pruned.id}"
         is TConst    -> pruned.name
         is TApp      -> printApplication(pruned)
         is TFun      -> "(${pruned.params.joinToString(", ") { print(it) }}) -> ${print(pruned.result)} @${printRow(pruned.row)}"

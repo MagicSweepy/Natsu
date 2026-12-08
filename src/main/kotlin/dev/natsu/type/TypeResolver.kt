@@ -71,7 +71,7 @@ class TypeResolver(private val fresh: Fresh,
             return RowLabel(label.name)
         }
         val payload = when (label.arguments.size) {
-            0    -> TConst("String")
+            0    -> fresh.typeVar(0).also { it.inferred = true }
             1    -> resolve(label.arguments[0], scope, Star)
             else -> {
                 diagnostics.error("Exception effect takes one payload type", label.span)

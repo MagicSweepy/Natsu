@@ -1,10 +1,43 @@
 package dev.natsu.type
 
 class Unifier(private val fresh: Fresh) {
+    private sealed interface Undo {
+        fun undo()
+    }
+
+    private class RestoreBinding(val variable: TVar, val previous: Type?) : Undo {
+        override fun undo() {
+            variable.binding = previous
+        }
+    }
+
+    private class RestoreLevel(val variable: TVar, val previous: Int) : Undo {
+        override fun undo() {
+            variable.level = previous
+        }
+    }
+
+    private class RestoreRowBinding(val variable: RowVar, val previous: Row?) : Undo {
+        override fun undo() {
+            variable.binding = previous
+        }
+    }
+
+    private class RestoreRowLevel(val variable: RowVar, val previous: Int) : Undo {
+        override fun undo() {
+            variable.level = previous
+        }
+    }
+
+    private var recording = false
+    private val journal = arrayListOf<Undo>()
+
     fun unify(first: Type, second: Type) {
         val left = TypeOps.prune(first)
         val right = TypeOps.prune(second)
         if (left === right)
+            return
+        if (isWildcard(left) || isWildcard(right))
             return
 
         when {
@@ -66,6 +99,38 @@ class Unifier(private val fresh: Fresh) {
         }
     }
 
+    fun tryUnify(first: Type, second: Type): Boolean {
+        val mark = journal.size
+        val previous = recording
+        recording = true
+        return try {
+            unify(first, second)
+            true
+        } catch (_: TypeMismatchException) {
+            rollback(mark)
+            false
+        } finally {
+            recording = previous
+        }
+    }
+
+    fun tryUnifyLabels(expected: RowLabel, actual: RowLabel): Boolean {
+        if (expected.arguments.size != actual.arguments.size)
+            return false
+        val mark = journal.size
+        val previous = recording
+        recording = true
+        return try {
+            expected.arguments.zip(actual.arguments).forEach { (firstArg, secondArg) -> unify(firstArg, secondArg) }
+            true
+        } catch (_: TypeMismatchException) {
+            rollback(mark)
+            false
+        } finally {
+            recording = previous
+        }
+    }
+
     fun unifyRow(first: Row, second: Row) {
         val left = TypeOps.pruneRow(first)
         val right = TypeOps.pruneRow(second)
@@ -91,54 +156,108 @@ class Unifier(private val fresh: Fresh) {
             }
         }
 
-        when {
-            left is ClosedRow && right is ClosedRow -> {
-                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
-                if (remainingLeft.isNotEmpty() || remainingRight.isNotEmpty()) {
-                    throw RowMismatchException(left, right)
+        val previous = recording
+        recording = true
+        try {
+            when {
+                left is ClosedRow && right is ClosedRow -> {
+                    val matched = matchRows(left.labels.toList(), right.labels.toList()) { remainingLeft, remainingRight ->
+                        if (remainingLeft.isEmpty() && remainingRight.isEmpty()) Unit else null
+                    }
+                    if (matched == null) {
+                        throw RowMismatchException(left, right)
+                    }
                 }
-            }
-            left is ClosedRow && right is OpenRow   -> {
-                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
-                if (remainingRight.isNotEmpty()) {
-                    throw RowMismatchException(left, right)
+                left is ClosedRow && right is OpenRow   -> {
+                    val matched = matchRows(left.labels.toList(), right.labels.toList()) { remainingLeft, remainingRight ->
+                        if (remainingRight.isNotEmpty()) {
+                            null
+                        } else {
+                            unifyRow(right.tail, ClosedRow(remainingLeft))
+                            Unit
+                        }
+                    }
+                    if (matched == null) {
+                        throw RowMismatchException(left, right)
+                    }
                 }
-                unifyRow(right.tail, ClosedRow(remainingLeft))
-            }
-            left is OpenRow && right is ClosedRow   -> {
-                val (remainingLeft, remainingRight) = matchLabels(right.labels, left.labels)
-                if (remainingRight.isNotEmpty()) {
-                    throw RowMismatchException(left, right)
+                left is OpenRow && right is ClosedRow   -> {
+                    val matched = matchRows(right.labels.toList(), left.labels.toList()) { remainingLeft, remainingRight ->
+                        if (remainingRight.isNotEmpty()) {
+                            null
+                        } else {
+                            unifyRow(left.tail, ClosedRow(remainingLeft))
+                            Unit
+                        }
+                    }
+                    if (matched == null) {
+                        throw RowMismatchException(left, right)
+                    }
                 }
-                unifyRow(left.tail, ClosedRow(remainingLeft))
+                left is OpenRow && right is OpenRow     -> {
+                    val matched = matchRows(left.labels.toList(), right.labels.toList()) { remainingLeft, remainingRight ->
+                        val tail = fresh.rowVar(maxOf(rowLevel(left), rowLevel(right)))
+                        unifyRow(left.tail, OpenRow(remainingRight, tail))
+                        unifyRow(right.tail, OpenRow(remainingLeft, tail))
+                        Unit
+                    }
+                    if (matched == null) {
+                        throw RowMismatchException(left, right)
+                    }
+                }
+                else                                    -> throw RowMismatchException(left, right)
             }
-            left is OpenRow && right is OpenRow     -> {
-                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
-                val tail = fresh.rowVar(maxOf(rowLevel(left), rowLevel(right)))
-                unifyRow(left.tail, OpenRow(remainingRight, tail))
-                unifyRow(right.tail, OpenRow(remainingLeft, tail))
-            }
-            else                                    -> throw RowMismatchException(left, right)
+        } finally {
+            recording = previous
         }
     }
 
-    private fun matchLabels(left: Set<RowLabel>,
-                            right: Set<RowLabel>): Pair<Set<RowLabel>, Set<RowLabel>> {
-        val remaining = left.toMutableSet()
-        val matched = linkedSetOf<RowLabel>()
-        right.sortedBy { labelKey(it) }.forEach { rightLabel ->
-            val match = remaining.firstOrNull {
-                it.name == rightLabel.name && it.arguments.size == rightLabel.arguments.size
-            } ?: throw RowMismatchException(ClosedRow(left), ClosedRow(right))
-            remaining.remove(match)
-            match.arguments.zip(rightLabel.arguments).forEach { (firstArg, secondArg) -> unify(firstArg, secondArg) }
-            matched.add(rightLabel)
+    private fun <T> matchRows(left: List<RowLabel>,
+                              right: List<RowLabel>,
+                              unmatched: MutableList<RowLabel> = arrayListOf(),
+                              continuation: (Set<RowLabel>, Set<RowLabel>) -> T?): T? {
+        if (right.isEmpty()) {
+            val mark = journal.size
+            val result = try {
+                continuation(left.toSet(), unmatched.toSet())
+            } catch (_: RowMismatchException) {
+                null
+            } catch (_: TypeMismatchException) {
+                null
+            }
+            if (result == null) {
+                rollback(mark)
+            }
+            return result
         }
-        return remaining to (right - matched)
-    }
 
-    private fun labelKey(label: RowLabel): String
-        = label.name + "[" + label.arguments.joinToString(", ") { TypePrinter.print(it) } + "]"
+        val label = right.first()
+        val rest = right.drop(1)
+        var index = 0
+        while (index < left.size) {
+            val candidate = left[index]
+            if (candidate.name == label.name && candidate.arguments.size == label.arguments.size) {
+                val mark = journal.size
+                val result = try {
+                    candidate.arguments.zip(label.arguments).forEach { (firstArg, secondArg) -> unify(firstArg, secondArg) }
+                    val remaining = left.toMutableList().also { it.removeAt(index) }
+                    matchRows(remaining, rest, unmatched, continuation)
+                } catch (_: TypeMismatchException) {
+                    null
+                }
+                if (result != null) {
+                    return result
+                }
+                rollback(mark)
+            }
+            index++
+        }
+
+        unmatched.add(label)
+        val result = matchRows(left, rest, unmatched, continuation)
+        unmatched.removeAt(unmatched.size - 1)
+        return result
+    }
 
     fun unionRow(first: Row, second: Row): Row {
         val left = TypeOps.pruneRow(first)
@@ -185,6 +304,7 @@ class Unifier(private val fresh: Fresh) {
             throw TypeMismatchException(variable, pruned)
         }
         occursAdjust(variable, pruned)
+        record(RestoreBinding(variable, variable.binding))
         variable.binding = pruned
     }
 
@@ -196,6 +316,7 @@ class Unifier(private val fresh: Fresh) {
             throw RowMismatchException(variable, pruned)
         }
         occursAdjustRow(variable, pruned)
+        record(RestoreRowBinding(variable, variable.binding))
         variable.binding = pruned
     }
 
@@ -205,7 +326,7 @@ class Unifier(private val fresh: Fresh) {
                 if (pruned === variable) {
                     throw TypeMismatchException(variable, pruned)
                 }
-                pruned.level = minOf(pruned.level, variable.level)
+                lowerLevel(pruned, variable.level)
             }
             is TConst  -> Unit
             is TApp    -> {
@@ -224,10 +345,7 @@ class Unifier(private val fresh: Fresh) {
 
     private fun occursAdjustRow(variable: TVar, row: Row) {
         when (val pruned = TypeOps.pruneRow(row)) {
-            is RowVar    -> {
-                val item = pruned
-                item.level = minOf(item.level, variable.level)
-            }
+            is RowVar    -> lowerRowLevel(pruned, variable.level)
             is ClosedRow -> pruned.labels.forEach { label -> label.arguments.forEach { occursAdjust(variable, it) } }
             is OpenRow   -> {
                 pruned.labels.forEach { label -> label.arguments.forEach { occursAdjust(variable, it) } }
@@ -242,7 +360,7 @@ class Unifier(private val fresh: Fresh) {
                 if (pruned === variable) {
                     throw RowMismatchException(variable, pruned)
                 }
-                pruned.level = minOf(pruned.level, variable.level)
+                lowerRowLevel(pruned, variable.level)
             }
             is ClosedRow -> pruned.labels.forEach { label -> label.arguments.forEach { occursAdjustRowOfType(variable, it) } }
             is OpenRow   -> {
@@ -270,12 +388,40 @@ class Unifier(private val fresh: Fresh) {
         }
     }
 
+    private fun lowerLevel(variable: TVar, level: Int) {
+        if (variable.level > level) {
+            record(RestoreLevel(variable, variable.level))
+            variable.level = level
+        }
+    }
+
+    private fun lowerRowLevel(variable: RowVar, level: Int) {
+        if (variable.level > level) {
+            record(RestoreRowLevel(variable, variable.level))
+            variable.level = level
+        }
+    }
+
     private fun rowLevel(row: Row): Int = when (val pruned = TypeOps.pruneRow(row)) {
         is RowVar    -> pruned.level
         is ClosedRow -> 0
         is OpenRow   -> rowLevel(pruned.tail)
     }
 
+    private fun record(undo: Undo) {
+        if (recording) {
+            journal.add(undo)
+        }
+    }
+
+    private fun rollback(mark: Int) {
+        while (journal.size > mark) {
+            journal.removeAt(journal.size - 1).undo()
+        }
+    }
+
     private fun compatible(first: Kind, second: Kind): Boolean
         = first == Unknown || second == Unknown || first == second
+
+    private fun isWildcard(type: Type): Boolean = (type as? TVar)?.wildcard == true
 }

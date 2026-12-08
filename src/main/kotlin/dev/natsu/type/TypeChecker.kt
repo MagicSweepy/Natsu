@@ -67,6 +67,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private val inferred = linkedMapOf<String, Type>()
     private val checkedSignatures = arrayListOf<FunctionSignature>()
     private val checkedRows = IdentityHashMap<FunctionSignature, Row>()
+    private val subsumedSignatures = hashSetOf<FunctionSignature>()
     private val pendingRows = arrayListOf<PendingRow>()
     private val expressionTypeMap = IdentityHashMap<Expr, Type>()
     private val lambdaParameterTypeMap = IdentityHashMap<LambdaParameter, Type>()
@@ -90,10 +91,43 @@ class TypeChecker(private val universe: TypeUniverse,
         checkTypeMembers()
         checkEffectRows()
         checkPendingRows()
+        markUnthrownPayloads()
         checkAmbiguousRows()
         checkMain()
         collectInferred()
         return inferred
+    }
+
+    private fun checkEffectRows() {
+        checkedSignatures.forEach { signature ->
+            if (signature.decl.effect == null || signature.decl.body == null)
+                return@forEach
+            if (signature in subsumedSignatures)
+                return@forEach
+            val bodyRow = checkedRows[signature] ?: return@forEach
+            subsumeRow(bodyRow, signature.row, signature.decl.span)
+        }
+    }
+
+    private fun markUnthrownPayloads() {
+        checkedSignatures.forEach { signature ->
+            if (signature.decl.effect == null)
+                return@forEach
+            markInferredPayloadsWildcard(signature.row)
+        }
+    }
+
+    private fun markInferredPayloadsWildcard(row: Row) {
+        TypeOps.rowLabels(row).forEach { label ->
+            if (label.name != "exn")
+                return@forEach
+            label.arguments.forEach { argument ->
+                val pruned = TypeOps.prune(argument)
+                if (pruned is TVar && pruned.inferred && !pruned.rigid && pruned.binding == null) {
+                    pruned.wildcard = true
+                }
+            }
+        }
     }
 
     private fun checkPendingRows() {
@@ -111,15 +145,6 @@ class TypeChecker(private val universe: TypeUniverse,
         is RowVar    -> true
         is OpenRow   -> hasUnboundTail(pruned.tail)
         is ClosedRow -> false
-    }
-
-    private fun checkEffectRows() {
-        checkedSignatures.forEach { signature ->
-            if (signature.decl.effect == null || signature.decl.body == null)
-                return@forEach
-            val bodyRow = checkedRows[signature] ?: return@forEach
-            subsumeRow(bodyRow, signature.row, signature.decl.span)
-        }
     }
 
     private fun checkAmbiguousRows() {
@@ -198,6 +223,10 @@ class TypeChecker(private val universe: TypeUniverse,
             } catch (_: RowMismatchException) {
                 diagnostics.error("ambiguous effect row; add an effect annotation", signature.decl.span)
             }
+        } else if (TypeOps.pruneRow(result.row) is ClosedRow) {
+            subsumeRow(result.row, signature.row, signature.decl.span)
+            subsumedSignatures.add(signature)
+            markInferredPayloadsWildcard(signature.row)
         }
     }
 
@@ -1876,7 +1905,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         if (defer && expectedRow is ClosedRow) {
             val labels = TypeOps.rowLabels(actualRow)
-            val extra = labels - TypeOps.rowLabels(expectedRow)
+            val extra = labels.filter { label -> expectedRow.labels.none { it.name == label.name && it.arguments.size == label.arguments.size } }.toSet()
             if (extra.isEmpty() && (actualRow is RowVar || (actualRow is OpenRow && hasUnboundTail(actualRow.tail)))) {
                 pendingRows.add(PendingRow(actual, expected, span))
                 return
@@ -1889,7 +1918,7 @@ class TypeChecker(private val universe: TypeUniverse,
 
         val actualLabels = TypeOps.rowLabels(actualRow)
         val expectedLabels = TypeOps.rowLabels(expectedRow)
-        val extra = actualLabels - expectedLabels
+        val extra = subtractLabels(actualLabels, expectedLabels)
         if (expectedRow is ClosedRow) {
             if (extra.isNotEmpty()) {
                 diagnostics.error("Unhandled effect '${labelText(extra.first())}'", span)
@@ -1956,6 +1985,23 @@ class TypeChecker(private val universe: TypeUniverse,
                 }
             }
         }
+    }
+
+    private fun subtractLabels(actual: Set<RowLabel>, expected: Set<RowLabel>): Set<RowLabel> {
+        val remaining = expected.toMutableList()
+        val extra = linkedSetOf<RowLabel>()
+        actual.forEach { actualLabel ->
+            val index = remaining.indexOfFirst { expectedLabel ->
+                expectedLabel.name == actualLabel.name &&
+                    unifier.tryUnifyLabels(expectedLabel, actualLabel)
+            }
+            if (index < 0) {
+                extra.add(actualLabel)
+            } else {
+                remaining.removeAt(index)
+            }
+        }
+        return extra
     }
 
     private fun hasAmbiguousRow(row: Row, signature: FunctionSignature): Boolean {

@@ -2,6 +2,8 @@ package dev.natsu.type
 
 class TVar(val id: Int, val name: String?, var level: Int, val kind: Kind, val rigid: Boolean = false) : Type {
     var binding: Type? = null
+    var inferred: Boolean = false
+    var wildcard: Boolean = false
 
     override fun toString(): String = name ?: "t$id"
 }
