@@ -1,0 +1,7 @@
+parser/errors.nat:4:7: error: Expected constructor name, found newline
+  case
+      ^
+
+parser/errors.nat:12:10: error: Expected a pattern, found '->'
+    case -> 1
+         ^^

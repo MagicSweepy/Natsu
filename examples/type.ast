@@ -1,0 +1,26 @@
+module
+  namespace examples.types
+  let bytes: Byte =
+    int 1
+  let option: Option[Int] =
+    var None
+  let mapping: Map[String, List[Int]] =
+    var emptyMap
+  let pair: (Int, String) =
+    tuple
+      int 1
+      string
+        text "a"
+  let mapper: (Int, String) -> Int =
+    lambda x, y
+      var x
+  let effectful: (Int) -> Int @io =
+    lambda x
+      var x
+  let lifted: Functor[[X] =>> Either[String, X]] =
+    var eitherFunctor
+  def generic[A, B, E](value: A, f: (A) -> B @E): B @E
+    call
+      var f
+      arg
+        var value

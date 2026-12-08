@@ -1,0 +1,33 @@
+module
+  namespace examples.declarations
+  using natsu.collection.{Seq, Option}
+  enum Option[+A] :: Show[Option[A]]
+    case None
+    case Some(value: A)
+    def show(value: Option[A]): String
+      string
+        text "?"
+  effect ask
+    operation ask(): Int
+  trait Show[A]
+    def show(value: A): String
+  expose IntShow: Show[Int]
+    def show(value: Int): String
+      string
+        interpolation
+          var value
+  class User(let name: String)
+  object User
+    def anonymous(): User
+      call
+        var User
+        arg
+          string
+            text "anonymous"
+  let defaultName: String =
+    string
+      text "Natsu"
+  def add(a: Int, b: Int): Int
+    binary +
+      var a
+      var b

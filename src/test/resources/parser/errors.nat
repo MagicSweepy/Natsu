@@ -1,0 +1,16 @@
+namespace examples.errors
+
+enum Broken[A] {
+  case
+  case Ok(value: A)
+}
+
+def afterEnum(): Int = 1
+
+def bad(value: Int): Int =
+  match (value) {
+    case -> 1
+    default -> 2
+  }
+
+def afterMatch(): Int = 3

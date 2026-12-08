@@ -1,0 +1,9 @@
+namespace examples.exposes
+
+trait Show[A] {
+    def show(value: A): String
+}
+
+expose IntShow: Show[Int] {
+    def show(value: Int): String = "$value"
+}

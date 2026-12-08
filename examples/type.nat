@@ -1,0 +1,11 @@
+namespace examples.types
+
+let bytes: Byte = 1
+let option: Option[Int] = None
+let mapping: Map[String, List[Int]] = emptyMap
+let pair: (Int, String) = (1, "a")
+let mapper: (Int, String) -> Int = (x, y) => x
+let effectful: (Int) -> Int @io = (x) => x
+let lifted: Functor[[X] =>> Either[String, X]] = eitherFunctor
+
+def generic[A, B, E](value: A, f: (A) -> B @E): B @E = f(value)

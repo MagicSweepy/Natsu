@@ -1,0 +1,23 @@
+module
+  namespace examples.classes
+  trait Show[A]
+    def show(value: A): String
+  abstract class Shape
+    abstract def area(): Double
+  open class Base(let x: Int)
+    open def describe(): String
+      string
+        text "base"
+  class Square(let side: Double) :: Shape
+    override def area(): Double
+      binary *
+        var side
+        var side
+  class Child(x: Int) :: Base(x)
+    override def describe(): String
+      binary +
+        call
+          field describe
+            super
+        string
+          text " child"

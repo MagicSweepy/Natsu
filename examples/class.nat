@@ -1,0 +1,21 @@
+namespace examples.classes
+
+trait Show[A] {
+  def show(value: A): String
+}
+
+abstract class Shape {
+  abstract def area(): Double
+}
+
+open class Base(let x: Int) {
+  open def describe(): String = "base"
+}
+
+class Square(let side: Double) :: Shape {
+  override def area(): Double = side * side
+}
+
+class Child(x: Int) :: Base(x) {
+  override def describe(): String = super.describe() + " child"
+}

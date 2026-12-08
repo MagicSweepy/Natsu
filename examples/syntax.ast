@@ -1,0 +1,95 @@
+module
+  namespace examples.syntax
+  using natsu.collection.{Seq, Option}
+  effect ask
+    operation ask(): Int
+  effect state[S]
+    operation get(): S
+    operation put(value: S): Unit
+  trait Show[A]
+    def show(value: A): String
+  expose IntShow: Show[Int]
+    def show(value: Int): String
+      string
+        interpolation
+          var value
+  expose listShow[A](show: Show[A]): Show[List[A]]
+    def show(value: List[A]): String
+      string
+        text "list"
+  abstract class Shape
+    abstract def area(): Double
+  open class Base(let x: Int)
+    open def describe(): String
+      string
+        text "base"
+  class Square(let side: Double) :: Shape
+    override def area(): Double
+      binary *
+        var side
+        var side
+  class Child(x: Int) :: Base(x)
+    override def describe(): String
+      binary +
+        call
+          field describe
+            super
+        string
+          text " child"
+  class User(let name: String)
+  object User
+    def anonymous(): User
+      call
+        var User
+        arg
+          string
+            text "anonymous"
+  def map[A, B, E](xs: List[A], f: (A) -> B @E): List[B] @E
+    var xs
+  def id[A](x: A): A
+    var x
+  def main(): Unit @io
+    block
+      let count: Int by state(0)
+      assign
+        var count
+        binary +
+          var count
+          int 1
+      let answer =
+        handle
+          block
+            binary +
+              call
+                var ask
+              int 1
+          clause ask()
+            call
+              var resume
+              arg
+                int 41
+      let inc =
+        lambda x: Int
+          binary +
+            var x
+            int 1
+      if
+        condition
+          binary >
+            var answer
+            int 0
+        then
+          block
+            call
+              var println
+              arg
+                string
+                  interpolation
+                    var answer
+        else
+          block
+            call
+              var println
+              arg
+                string
+                  text "no"

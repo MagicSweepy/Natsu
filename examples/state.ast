@@ -1,0 +1,11 @@
+module
+  namespace examples.state
+  def countTo(limit: Int): Int
+    block
+      let count by state(0)
+      assign
+        var count
+        binary +
+          var count
+          int 1
+      var count

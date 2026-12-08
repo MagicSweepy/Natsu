@@ -1,0 +1,69 @@
+namespace examples.syntax
+
+using natsu.collection.{Seq, Option}
+
+effect ask {
+  def ask(): Int
+}
+
+effect state[S] {
+  def get(): S
+  def put(value: S): Unit
+}
+
+trait Show[A] {
+  def show(value: A): String
+}
+
+expose IntShow: Show[Int] {
+  def show(value: Int): String = "$value"
+}
+
+expose listShow[A](show: Show[A]): Show[List[A]] {
+  def show(value: List[A]): String = "list"
+}
+
+abstract class Shape {
+  abstract def area(): Double
+}
+
+open class Base(let x: Int) {
+  open def describe(): String = "base"
+}
+
+class Square(let side: Double) :: Shape {
+  override def area(): Double = side * side
+}
+
+class Child(x: Int) :: Base(x) {
+  override def describe(): String = super.describe() + " child"
+}
+
+class User(let name: String)
+
+object User {
+  def anonymous(): User = User("anonymous")
+}
+
+def map[A, B, E](xs: List[A], f: (A) -> B @E): List[B] @E = xs
+
+def id[A](x: A): A = x
+
+def main(): Unit @io = {
+  let count: Int by state(initial = 0)
+  count = count + 1
+
+  let answer = handle {
+    ask() + 1
+  } with {
+    ask() -> resume(41)
+  }
+
+  let inc = (x: Int) => x + 1
+
+  if (answer > 0) {
+    println("$answer")
+  } else {
+    println("no")
+  }
+}

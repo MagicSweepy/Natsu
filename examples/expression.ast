@@ -1,0 +1,56 @@
+module
+  namespace examples.expressions
+  def classify(value: Int): String
+    match
+      var value
+      case 0 ->
+        string
+          text "zero"
+      case n if (n < 0) ->
+        string
+          text "negative"
+      default ->
+        string
+          text "positive"
+  def first(pair: (Int, String)): Int
+    tuple index 0
+      var pair
+  def demo(): Int
+    block
+      let pair =
+        tuple
+          int 1
+          string
+            text "a"
+      let (left, right) =
+        var pair
+      let doubled =
+        lambda x: Int
+          binary *
+            var x
+            int 2
+      if
+        condition
+          binary >
+            var left
+            int 0
+        then
+          call
+            var doubled
+            arg
+              var left
+        else
+          field length
+            var right
+  def choose(): Int
+    handle
+      block
+        binary +
+          call
+            var ask
+          int 1
+      clause ask()
+        call
+          var resume
+          arg
+            int 41

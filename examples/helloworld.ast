@@ -1,0 +1,9 @@
+module
+  namespace examples.helloworld
+  def main(): Unit @io
+    block
+      call
+        var println
+        arg
+          string
+            text "Hello, World"

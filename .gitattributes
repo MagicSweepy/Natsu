@@ -1,0 +1,4 @@
+*.nat linguist-language=Kotlin
+
+*.ast linguist-generated=true
+*.diag linguist-generated=true

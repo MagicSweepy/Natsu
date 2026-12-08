@@ -1,0 +1,24 @@
+namespace examples.expressions
+
+def classify(value: Int): String =
+  match (value) {
+    case 0 -> "zero"
+    case n if n < 0 -> "negative"
+    default -> "positive"
+  }
+
+def first(pair: (Int, String)): Int = pair.0
+
+def demo(): Int = {
+  let pair = (1, "a")
+  let (left, right) = pair
+  let doubled = (x: Int) => x * 2
+  if (left > 0) doubled(left) else right.length
+}
+
+def choose(): Int =
+  handle {
+    ask() + 1
+  } with {
+    ask() -> resume(41)
+  }

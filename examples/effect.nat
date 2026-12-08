@@ -1,0 +1,21 @@
+namespace examples.effects
+
+effect ask {
+    def ask(): Int
+}
+
+let defaultName: String = "Natsu"
+
+def main(): Unit @io = {
+    let answer = handle {
+        ask() + 1
+    } with {
+        ask() -> resume(41)
+    }
+
+    if (answer > 0) {
+        println("Hello, $defaultName")
+    } else {
+        println("no")
+    }
+}

@@ -1,0 +1,42 @@
+module
+  namespace examples.effects
+  effect ask
+    operation ask(): Int
+  let defaultName: String =
+    string
+      text "Natsu"
+  def main(): Unit @io
+    block
+      let answer =
+        handle
+          block
+            binary +
+              call
+                var ask
+              int 1
+          clause ask()
+            call
+              var resume
+              arg
+                int 41
+      if
+        condition
+          binary >
+            var answer
+            int 0
+        then
+          block
+            call
+              var println
+              arg
+                string
+                  text "Hello, "
+                  interpolation
+                    var defaultName
+        else
+          block
+            call
+              var println
+              arg
+                string
+                  text "no"

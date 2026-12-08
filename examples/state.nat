@@ -1,0 +1,7 @@
+namespace examples.state
+
+def countTo(limit: Int): Int = {
+  let count by state(initial = 0)
+  count = count + 1
+  count
+}
