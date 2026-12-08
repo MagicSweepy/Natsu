@@ -327,9 +327,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         is VariableExpr      -> variable(expression, env)
         is SuperExpr         -> CAtomExpr(CSuperAtom(expression.traitName?.let { globalType(it) }, TConst("Nothing"), expression.span))
         is FieldAccessExpr   -> {
-            val builder = Builder(env)
-            val receiver = builder.atom(expression.receiver)
-            builder.finish(CSelect(receiver, expression.name, typeOf(expression), expression.span))
+            val qualified = resolved.moduleScope.qualifiedAccess[expression]
+            if (qualified != null) {
+                CAtomExpr(CVarAtom(qualify(qualified.namespace, qualified.name), typeOf(expression), expression.span))
+            } else {
+                val builder = Builder(env)
+                val receiver = builder.atom(expression.receiver)
+                builder.finish(CSelect(receiver, expression.name, typeOf(expression), expression.span))
+            }
         }
         is CallExpr          -> lowerCall(expression, env)
         is UnaryExpr         -> {
@@ -652,6 +657,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             is Local.Plain    -> null
             is Local.State    -> null
             null              -> moduleFunctions[expression.name] ?: universe.byNameParameters[globalValue(expression.name)]
+        }
+        is FieldAccessExpr -> resolved.moduleScope.qualifiedAccess[expression]?.let { qualified ->
+            universe.byNameParameters[qualify(qualified.namespace, qualified.name)]
         }
         else            -> null
     }

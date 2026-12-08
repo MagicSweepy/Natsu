@@ -1,5 +1,6 @@
 package dev.natsu.scope
 
+import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.ModuleAST
 
 class ModuleScope(val namespace: String,
@@ -10,4 +11,5 @@ class ModuleScope(val namespace: String,
                   val types: Scope,
                   val enumCases: Map<String, List<Symbol>>,
                   val effectOperations: Map<String, List<Symbol>>,
-                  val imports: ImportScope)
+                  val imports: ImportScope,
+                  val qualifiedAccess: Map<FieldAccessExpr, QualifiedValue> = emptyMap())

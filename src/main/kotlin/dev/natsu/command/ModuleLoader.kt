@@ -3,6 +3,7 @@ package dev.natsu.command
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.core.CoreProgram
+import dev.natsu.core.CoreSpans
 import dev.natsu.diagnostic.Diagnostic
 import dev.natsu.diagnostic.WarningLevel
 import dev.natsu.scope.ModuleTable
@@ -14,6 +15,7 @@ import dev.natsu.syntax.Span
 import dev.natsu.syntax.Syntax
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
+import java.util.IdentityHashMap
 
 class ModuleLoader(private val readModule: (String) -> SourceFile?) {
     data class LoadedModule(val source: SourceFile,
@@ -35,6 +37,14 @@ class ModuleLoader(private val readModule: (String) -> SourceFile?) {
 
         val rootMain: String?
             get() = root?.let { if (it.namespace.isEmpty()) "main" else "${it.namespace}#main" }
+
+        private val spanSources: IdentityHashMap<Span, SourceFile> = IdentityHashMap<Span, SourceFile>().also { map ->
+            modules.forEach { module ->
+                CoreSpans.collect(module.program).forEach { span -> map.putIfAbsent(span, module.source) }
+            }
+        }
+
+        fun sourceOf(span: Span?): SourceFile? = span?.let { spanSources[it] }
     }
 
     fun load(root: SourceFile): LoadResult {

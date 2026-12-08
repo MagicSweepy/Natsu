@@ -54,7 +54,7 @@ fun main(args: Array<String>) {
             try {
                 Interpreter(result.program).execute(result.rootMain)
             } catch (error: RuntimeError) {
-                printRuntimeError(source, error)
+                printRuntimeError(result.sourceOf(error.span) ?: source, error)
                 exitProcess(1)
             } catch (error: CoreLoweringException) {
                 printCoreError(source, error)

@@ -968,6 +968,12 @@ class TypeChecker(private val universe: TypeUniverse,
     }
 
     private fun inferFieldAccess(expression: FieldAccessExpr, env: TypeEnv, level: Int): Inferred {
+        val qualified = universe.moduleScope.qualifiedAccess[expression]
+        if (qualified != null) {
+            val scheme = universe.moduleValue(qualified.namespace, qualified.name)
+            val type = if (scheme != null) instantiate(scheme, level) else fresh.typeVar(level)
+            return Inferred(type, emptyRow())
+        }
         val receiver = expression.receiver
         if (receiver is SuperExpr) {
             val type = superMemberType(receiver.traitName, expression.name, expression.span)

@@ -21,6 +21,7 @@ import dev.natsu.syntax.Expr
 import dev.natsu.syntax.ExprStatement
 import dev.natsu.syntax.ExposeDecl
 import dev.natsu.syntax.FieldAccessExpr
+import dev.natsu.syntax.qualifiedPath
 import dev.natsu.syntax.FloatLiteralExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.FunctionTypeAST
@@ -67,6 +68,7 @@ class Resolver(private val source: SourceFile,
     private val values = Scope(null)
     private val types = Scope(null)
     private val imports = ImportScope()
+    private val qualifiedAccesses = linkedMapOf<FieldAccessExpr, QualifiedValue>()
     private val enumCases = linkedMapOf<String, List<Symbol>>()
     private val effectOperations = linkedMapOf<String, List<Symbol>>()
     private val memberScopes = linkedMapOf<String, Scope>()
@@ -102,7 +104,7 @@ class Resolver(private val source: SourceFile,
         buildMemberScopes(module.declarations)
         module.declarations.forEach { resolveDeclaration(it) }
 
-        return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports)
+        return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports, qualifiedAccesses)
     }
 
     private fun collectImports(usings: List<UsingDecl>) {
@@ -640,6 +642,10 @@ class Resolver(private val source: SourceFile,
 
     private fun resolveFieldAccess(expression: FieldAccessExpr, scope: Scope) {
         val receiver = expression.receiver
+        moduleQualifiedAccess(receiver, expression.name, expression.span)?.let { qualified ->
+            qualifiedAccesses[expression] = qualified
+            return
+        }
         if (receiver is SuperExpr) {
             receiver.traitName?.let { checkType(it, receiver.span) }
             val member = findSuperMember(receiver.traitName, expression.name)
@@ -658,6 +664,30 @@ class Resolver(private val source: SourceFile,
             return
         }
         resolveExpr(receiver, scope)
+    }
+
+    private fun moduleQualifiedAccess(receiver: Expr, name: String, span: Span): QualifiedValue? {
+        val path = qualifiedPath(receiver) ?: return null
+        if (path.isEmpty())
+            return null
+        val namespace = path.joinToString(".")
+        val module = modules.find(namespace) ?: return null
+        val type = module.types.lookupLocal(name)
+        val symbols = arrayListOf<Symbol>()
+        module.values.lookupLocal(name)?.let { symbols.add(it) }
+        type?.let { symbols.add(it) }
+        if (type?.kind == SymbolKind.ENUM) {
+            module.enumCases[name]?.let { symbols.addAll(it) }
+        }
+        if (type?.kind == SymbolKind.EFFECT) {
+            module.effectOperations[name]?.let { symbols.addAll(it) }
+        }
+        if (symbols.isEmpty()) {
+            diagnostics.error("Unknown name '$name' in module '$namespace'", span)
+            return QualifiedValue(namespace, name)
+        }
+        symbols.forEach { checkAccess(it, span) }
+        return QualifiedValue(namespace, name)
     }
 
     private fun findStaticMember(owner: String, name: String): Symbol? =

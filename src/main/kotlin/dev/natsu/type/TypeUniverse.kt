@@ -45,6 +45,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     val signatureIndex = IdentityHashMap<FunctionDecl, FunctionSignature>()
     val letSchemes = linkedMapOf<String, Scheme>()
     val byNameParameters = linkedMapOf<String, List<Boolean>>()
+    private val moduleValueSchemes = linkedMapOf<String, Scheme?>()
 
     private companion object {
         val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
@@ -60,6 +61,51 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     fun signatureOf(decl: FunctionDecl): FunctionSignature? = signatureIndex[decl]
+
+    fun moduleValue(namespace: String, name: String): Scheme? {
+        val key = "$namespace#$name"
+        if (moduleValueSchemes.containsKey(key)) {
+            return moduleValueSchemes[key]
+        }
+        val scheme = buildModuleValueScheme(modules.find(namespace), name)
+        moduleValueSchemes[key] = scheme
+        return scheme
+    }
+
+    private fun buildModuleValueScheme(module: ModuleScope?, name: String): Scheme? {
+        if (module == null) {
+            return null
+        }
+        val declarations = module.module.declarations
+        declarations.filterIsInstance<FunctionDecl>().firstOrNull { it.name == name }?.let { declaration ->
+            return importedFunctionScheme(declaration, module.namespace)
+        }
+        declarations.filterIsInstance<LetDecl>().firstOrNull { it.name == name && it.pattern == null }?.let { declaration ->
+            val type = declaration.type?.let { resolve(it, TypeScope(null), RowScope(fresh, null)) } ?: return null
+            return Scheme(emptyList(), emptyList(), type)
+        }
+        declarations.filterIsInstance<EnumDecl>().forEach { enumDecl ->
+            val case = enumDecl.cases.firstOrNull { it.name == name }
+            if (case != null) {
+                return importedCaseScheme(enumDecl, case)
+            }
+        }
+        declarations.filterIsInstance<ClassDecl>().firstOrNull { it.name == name }?.let { declaration ->
+            return importedClassInfo(declaration).constructor
+        }
+        declarations.filterIsInstance<EffectDecl>().forEach { effect ->
+            if (effect.operations.any { it.name == name }) {
+                return importedEffectInfo(effect).operations[name]?.scheme
+            }
+        }
+        declarations.filterIsInstance<ExposeDecl>().firstOrNull { it.name == name }?.let { declaration ->
+            return exposeScheme(importedExposeInfo(declaration), declaration.hasParameterList)
+        }
+        if (declarations.filterIsInstance<ObjectDecl>().any { it.name == name }) {
+            return Scheme(emptyList(), emptyList(), TConst(name))
+        }
+        return null
+    }
 
     fun constructorScheme(name: String): Scheme? {
         enums.values.forEach { enum ->
