@@ -185,7 +185,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         decl.operations.forEach { operation ->
             val paramTypes = operation.params.map { resolve(it.type, scope, rows) }
             val resultType = resolve(operation.returnType, scope, rows)
-            val type = TFun(paramTypes, resultType, ClosedRow(setOf(decl.name)))
+            val type = TFun(paramTypes, resultType, ClosedRow(labelsOf(decl.name)))
             val scheme = Scheme(params, emptyList(), type)
             operations[operation.name] = OperationInfo(operation.name, scheme, paramTypes, resultType, decl.name)
         }
@@ -300,7 +300,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     private fun defineBuiltins() {
-        val io = ClosedRow(setOf("io"))
+        val io = ClosedRow(labelsOf("io"))
         globalEnv.define("println", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("print", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
         globalEnv.define("readln", ValueInfo(Scheme(emptyList(), emptyList(), TFun(emptyList(), TConst("String"), io))))

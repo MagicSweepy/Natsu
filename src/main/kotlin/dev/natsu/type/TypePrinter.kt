@@ -21,9 +21,10 @@ object TypePrinter {
         return "${print(type.const)}[$arguments]"
     }
 
-    private fun formatRow(labels: Set<String>): String
-        = if (labels.size == 1) formatLabel(labels.first()) else labels.map { formatLabel(it) }.sorted().joinToString(", ", "(", ")")
+    private fun formatRow(labels: Set<RowLabel>): String
+        = if (labels.size == 1) printLabel(labels.first()) else labels.map { printLabel(it) }.sorted().joinToString(", ", "(", ")")
 
-    private fun formatLabel(label: String): String
-        = if (label.startsWith("exn:")) "exn[${label.removePrefix("exn:")}]" else label
+    fun printLabel(label: RowLabel): String
+        = if (label.arguments.isEmpty()) label.name
+          else label.name + label.arguments.joinToString(", ", "[", "]") { print(it) }
 }

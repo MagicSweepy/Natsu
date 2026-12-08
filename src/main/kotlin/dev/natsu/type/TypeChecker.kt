@@ -854,7 +854,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val signature = universe.signatureOf(main) ?: return
         val row = TypeOps.pruneRow(signature.row)
         val labels = TypeOps.rowLabels(row)
-        val extra = labels.filter { labelName(it) != "io" }
+        val extra = labels.filter { it.name != "io" }
         extra.forEach { label ->
             diagnostics.error("unhandled effect '${labelText(label)}' in main", main.span)
         }
@@ -1365,7 +1365,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 diagnostics.error("Unknown effect operation '${clause.operation}'", clause.span)
             } else {
                 operations[clause.operation] = operation
-                if (actionClosed && operation.effect !in actionLabels) {
+                if (actionClosed && actionLabels.none { it.name == operation.effect }) {
                     diagnostics.warning(
                         "unused handler clause for operation '${clause.operation}'",
                         clause.span,
@@ -1410,7 +1410,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
 
         handledEffects.forEach { effect ->
-            if (actionClosed && effect !in actionLabels)
+            if (actionClosed && actionLabels.none { it.name == effect })
                 return@forEach
             universe.effects[effect]?.operations?.keys?.forEach { operation ->
                 if (expression.clauses.none { it.operation == operation }) {
@@ -1431,10 +1431,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun inferThrow(expression: ThrowExpr, env: TypeEnv, level: Int): Inferred {
         val value = infer(expression.value, env, level)
         val payload = TypeOps.prune(value.type)
-        if (TypeOps.freeTypeVars(payload).any { it.rigid }) {
-            diagnostics.error("Exception payload cannot contain type parameters", expression.value.span)
-        }
-        val label = universe.environment.exceptionLabel(payload)
+        val label = RowLabel("exn", listOf(payload))
         return Inferred(TConst("Nothing"), combineRows(listOf(value.row, ClosedRow(setOf(label)))))
     }
 
@@ -1454,30 +1451,27 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun exceptionPayload(row: Row, span: Span): Type {
         val payload = fresh.typeVar(level)
         TypeOps.rowLabels(TypeOps.pruneRow(row))
-            .filter { labelName(it) == "exn" }
-            .sorted()
+            .filter { it.name == "exn" }
+            .sortedBy { TypePrinter.printLabel(it) }
             .forEach { label ->
-                universe.environment.exceptionPayload(label)?.let { type -> unifyAt(payload, type, span) }
+                label.arguments.forEach { type -> unifyAt(payload, type, span) }
             }
         return payload
     }
 
-    private fun labelName(label: String): String = label.substringBefore(':')
-
-    private fun labelText(label: String): String =
-        if (label.startsWith("exn:")) "exn[${label.removePrefix("exn:")}]" else label
+    private fun labelText(label: RowLabel): String = TypePrinter.printLabel(label)
 
     private fun removeHandledRow(row: Row, handled: Set<String>, span: Span): Row {
         val pruned = TypeOps.pruneRow(row)
-        val present = TypeOps.rowLabels(pruned).map { labelName(it) }.toSet()
+        val present = TypeOps.rowLabels(pruned).map { it.name }.toSet()
         return when (pruned) {
-            is ClosedRow -> ClosedRow(pruned.labels.filterNot { labelName(it) in handled }.toSet())
+            is ClosedRow -> ClosedRow(pruned.labels.filterNot { it.name in handled }.toSet())
             is OpenRow   -> {
                 val missing = handled - present
                 if (missing.isNotEmpty() && pruned.tail is RowVar) {
                     diagnostics.error("ambiguous effect row; add an effect annotation", span)
                 }
-                OpenRow(pruned.labels.filterNot { labelName(it) in handled }.toSet(), pruned.tail)
+                OpenRow(pruned.labels.filterNot { it.name in handled }.toSet(), pruned.tail)
             }
             is RowVar    -> {
                 if (handled.isNotEmpty()) {

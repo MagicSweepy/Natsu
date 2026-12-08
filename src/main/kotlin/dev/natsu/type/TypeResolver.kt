@@ -63,12 +63,12 @@ class TypeResolver(private val fresh: Fresh,
         }
     }
 
-    private fun resolveEffectLabel(label: EffectLabel, scope: TypeScope): String {
+    private fun resolveEffectLabel(label: EffectLabel, scope: TypeScope): RowLabel {
         if (label.name != "exn") {
             if (label.arguments.isNotEmpty()) {
                 diagnostics.error("Effect '${label.name}' does not take type parameters", label.span)
             }
-            return label.name
+            return RowLabel(label.name)
         }
         val payload = when (label.arguments.size) {
             0    -> TConst("String")
@@ -78,10 +78,7 @@ class TypeResolver(private val fresh: Fresh,
                 TConst("String")
             }
         }
-        if (TypeOps.freeTypeVars(payload).any { it.rigid }) {
-            diagnostics.error("Exception payload cannot contain type parameters", label.span)
-        }
-        return environment.exceptionLabel(payload)
+        return RowLabel("exn", listOf(payload))
     }
 
     private fun resolveNamed(type: NamedTypeAST, scope: TypeScope, expected: Kind): Type {

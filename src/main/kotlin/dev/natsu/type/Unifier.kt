@@ -93,32 +93,52 @@ class Unifier(private val fresh: Fresh) {
 
         when {
             left is ClosedRow && right is ClosedRow -> {
-                if (left.labels != right.labels) {
+                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
+                if (remainingLeft.isNotEmpty() || remainingRight.isNotEmpty()) {
                     throw RowMismatchException(left, right)
                 }
             }
             left is ClosedRow && right is OpenRow   -> {
-                if (!left.labels.containsAll(right.labels)) {
+                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
+                if (remainingRight.isNotEmpty()) {
                     throw RowMismatchException(left, right)
                 }
-                unifyRow(right.tail, ClosedRow(left.labels - right.labels))
+                unifyRow(right.tail, ClosedRow(remainingLeft))
             }
             left is OpenRow && right is ClosedRow   -> {
-                if (!right.labels.containsAll(left.labels)) {
+                val (remainingLeft, remainingRight) = matchLabels(right.labels, left.labels)
+                if (remainingRight.isNotEmpty()) {
                     throw RowMismatchException(left, right)
                 }
-                unifyRow(left.tail, ClosedRow(right.labels - left.labels))
+                unifyRow(left.tail, ClosedRow(remainingLeft))
             }
             left is OpenRow && right is OpenRow     -> {
-                val onlyLeft = left.labels - right.labels
-                val onlyRight = right.labels - left.labels
+                val (remainingLeft, remainingRight) = matchLabels(left.labels, right.labels)
                 val tail = fresh.rowVar(maxOf(rowLevel(left), rowLevel(right)))
-                unifyRow(left.tail, OpenRow(onlyRight, tail))
-                unifyRow(right.tail, OpenRow(onlyLeft, tail))
+                unifyRow(left.tail, OpenRow(remainingRight, tail))
+                unifyRow(right.tail, OpenRow(remainingLeft, tail))
             }
             else                                    -> throw RowMismatchException(left, right)
         }
     }
+
+    private fun matchLabels(left: Set<RowLabel>,
+                            right: Set<RowLabel>): Pair<Set<RowLabel>, Set<RowLabel>> {
+        val remaining = left.toMutableSet()
+        val matched = linkedSetOf<RowLabel>()
+        right.sortedBy { labelKey(it) }.forEach { rightLabel ->
+            val match = remaining.firstOrNull {
+                it.name == rightLabel.name && it.arguments.size == rightLabel.arguments.size
+            } ?: throw RowMismatchException(ClosedRow(left), ClosedRow(right))
+            remaining.remove(match)
+            match.arguments.zip(rightLabel.arguments).forEach { (firstArg, secondArg) -> unify(firstArg, secondArg) }
+            matched.add(rightLabel)
+        }
+        return remaining to (right - matched)
+    }
+
+    private fun labelKey(label: RowLabel): String
+        = label.name + "[" + label.arguments.joinToString(", ") { TypePrinter.print(it) } + "]"
 
     fun unionRow(first: Row, second: Row): Row {
         val left = TypeOps.pruneRow(first)
@@ -147,7 +167,7 @@ class Unifier(private val fresh: Fresh) {
         }
     }
 
-    fun removeLabels(row: Row, labels: Set<String>): Row
+    fun removeLabels(row: Row, labels: Set<RowLabel>): Row
         = when (val pruned = TypeOps.pruneRow(row)) {
             is ClosedRow -> ClosedRow(pruned.labels - labels)
             is OpenRow   -> OpenRow(pruned.labels - labels, pruned.tail)
@@ -208,8 +228,11 @@ class Unifier(private val fresh: Fresh) {
                 val item = pruned
                 item.level = minOf(item.level, variable.level)
             }
-            is ClosedRow -> Unit
-            is OpenRow   -> occursAdjustRow(variable, pruned.tail)
+            is ClosedRow -> pruned.labels.forEach { label -> label.arguments.forEach { occursAdjust(variable, it) } }
+            is OpenRow   -> {
+                pruned.labels.forEach { label -> label.arguments.forEach { occursAdjust(variable, it) } }
+                occursAdjustRow(variable, pruned.tail)
+            }
         }
     }
 
@@ -221,8 +244,29 @@ class Unifier(private val fresh: Fresh) {
                 }
                 pruned.level = minOf(pruned.level, variable.level)
             }
-            is ClosedRow -> Unit
-            is OpenRow   -> occursAdjustRow(variable, pruned.tail)
+            is ClosedRow -> pruned.labels.forEach { label -> label.arguments.forEach { occursAdjustRowOfType(variable, it) } }
+            is OpenRow   -> {
+                pruned.labels.forEach { label -> label.arguments.forEach { occursAdjustRowOfType(variable, it) } }
+                occursAdjustRow(variable, pruned.tail)
+            }
+        }
+    }
+
+    private fun occursAdjustRowOfType(variable: RowVar, type: Type) {
+        when (val pruned = TypeOps.prune(type)) {
+            is TVar    -> Unit
+            is TConst  -> Unit
+            is TApp    -> {
+                occursAdjustRowOfType(variable, pruned.const)
+                pruned.args.forEach { occursAdjustRowOfType(variable, it) }
+            }
+            is TFun    -> {
+                pruned.params.forEach { occursAdjustRowOfType(variable, it) }
+                occursAdjustRowOfType(variable, pruned.result)
+                occursAdjustRow(variable, pruned.row)
+            }
+            is TTuple  -> pruned.elements.forEach { occursAdjustRowOfType(variable, it) }
+            is TLambda -> occursAdjustRowOfType(variable, pruned.body)
         }
     }
 
