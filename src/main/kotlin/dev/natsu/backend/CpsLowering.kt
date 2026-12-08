@@ -30,6 +30,7 @@ import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.ForceAtom
 import dev.natsu.backend.ir.FunctionCall
 import dev.natsu.backend.ir.GlobalAtom
 import dev.natsu.backend.ir.HandleTerm
@@ -38,6 +39,7 @@ import dev.natsu.backend.ir.IndexAtom
 import dev.natsu.backend.ir.IntAtom
 import dev.natsu.backend.ir.InterpolationPart
 import dev.natsu.backend.ir.LetTerm
+import dev.natsu.backend.ir.LazyAtom
 import dev.natsu.backend.ir.LiteralPatternTerm
 import dev.natsu.backend.ir.MatchTerm
 import dev.natsu.backend.ir.MethodCall
@@ -155,7 +157,8 @@ class CpsLowering(private val program: CoreProgram) {
 
     private sealed interface Binding {
         data class Local(val name: String, val byName: Boolean = false) : Binding
-        data class Field(val owner: String, val name: String) : Binding
+        data class Field(val owner: String, val name: String, val lazy: Boolean = false) : Binding
+        data class Lazy(val name: String) : Binding
         data class Method(val receiver: Atom?,
                           val owner: String,
                           val traitOwner: String?,
@@ -194,25 +197,28 @@ class CpsLowering(private val program: CoreProgram) {
     )
 
     private fun lowerValue(value: CValue): CpsValue {
-        if (value.lazy) throw unsupported(value.span, "lazy top-level values")
+        if (value.lazy && value.pattern != null) throw unsupported(value.span, "lazy destructuring values")
         val names = value.pattern?.let { patternNames(it) }.orEmpty()
         val pattern = value.pattern?.let { lowerPattern(it) ?: throw unsupported(value.span, "top-level pattern") }
         val bindings = names
         val name = if (value.pattern != null) names.firstOrNull() ?: value.name else value.name
+        val initializer = if (value.lazy) {
+            ReturnTerm(lazyClosure(lowerExpr(value.value, Context(emptyMap(), null)), value.type))
+        } else {
+            lowerExpr(value.value, Context(emptyMap(), null))
+        }
         return CpsValue(name,
                         value.type,
-                        lowerExpr(value.value, Context(emptyMap(), null)),
+                        initializer,
                         value.span,
                         pattern,
-                        bindings)
+                        bindings,
+                        value.lazy)
     }
 
     private fun lowerClass(declaration: CClass): CpsClass {
         declaration.params.forEach { parameter ->
             if (parameter.byName) throw unsupported(declaration.span, "by-name parameters")
-        }
-        declaration.fields.forEach { field ->
-            if (field.lazy) throw unsupported(field.span, "lazy fields")
         }
         val params = declaration.params.map { CpsParam(it.name, it.type) }
         val constructorFields = declaration.params.filter { it.isField }.map { CpsParam(it.name, it.type) }
@@ -222,13 +228,23 @@ class CpsLowering(private val program: CoreProgram) {
             fieldContext = fieldContext.with(mapOf(parameter.name to Binding.Field(declaration.name, parameter.name)))
         }
         val fields = declaration.fields.map { field ->
-            val lowered = CpsField(field.name, field.type, lowerExpr(field.initializer, fieldContext), field.span)
-            fieldContext = fieldContext.with(mapOf(field.name to Binding.Field(declaration.name, field.name)))
+            val lowered = if (field.lazy) {
+                CpsField(field.name,
+                         field.type,
+                         ReturnTerm(lazyClosure(lowerExpr(field.initializer, fieldContext), field.type)),
+                         field.span,
+                         true)
+            } else {
+                CpsField(field.name, field.type, lowerExpr(field.initializer, fieldContext), field.span)
+            }
+            fieldContext = fieldContext.with(mapOf(field.name to Binding.Field(declaration.name, field.name, field.lazy)))
             lowered
         }
-        val methodContext = Context(declaration.params.filter { it.isField }.associate { it.name to Binding.Field(declaration.name, it.name) } +
-                                            declaration.fields.associate { it.name to Binding.Field(declaration.name, it.name) },
-                                    declaration.name)
+        val methodContext = Context(
+            declaration.params.filter { it.isField }.associate { it.name to Binding.Field(declaration.name, it.name) } +
+                declaration.fields.associate { it.name to Binding.Field(declaration.name, it.name, it.lazy) },
+            declaration.name,
+        )
         val parent = declaration.parent?.let { parent ->
             CpsParent(parent.name, parent.arguments.map { lowerExpr(it, parameters) }, parent.span)
         }
@@ -375,7 +391,14 @@ class CpsLowering(private val program: CoreProgram) {
                      emptyList(),
                      ContLam(result, cont(VarAtom(result, expression.type))))
         }
-        is CLazyLet     -> throw unsupported(expression.span, "lazy values")
+        is CLazyLet     -> {
+            val body = lowerExpr(expression.value, context)
+            LetTerm(expression.name,
+                    lazyClosure(body, expression.value.type),
+                    lower(expression.body,
+                          context.with(mapOf(expression.name to Binding.Lazy(expression.name))),
+                          cont))
+        }
         is CLetFun      -> {
             val functionType = dev.natsu.type.TFun(expression.params.map { it.type },
                                                    expression.resultType,
@@ -470,6 +493,11 @@ class CpsLowering(private val program: CoreProgram) {
         return ClosureAtom(CpsClosure(freshName(), Abi.CPS, emptyList(), body, functionType), functionType)
     }
 
+    private fun lazyClosure(body: Term, type: Type): Atom {
+        val functionType = dev.natsu.type.TFun(emptyList(), type, dev.natsu.type.ClosedRow(emptySet()))
+        return LazyAtom(CpsClosure(freshName(), Abi.CPS, emptyList(), body, functionType))
+    }
+
     private fun methodParameters(owner: String, name: String): List<dev.natsu.core.CParam>? {
         var current = classes[owner]
         while (current != null) {
@@ -499,6 +527,16 @@ class CpsLowering(private val program: CoreProgram) {
                                resultType)
                 }
                 is Binding.Field  -> throw unsupported(span, "calls to field values")
+                is Binding.Lazy   -> {
+                    val type = TypeOps.prune(callee.type)
+                    if (type is dev.natsu.type.TFun) {
+                        FunctionCall(ForceAtom(VarAtom(callee.name, callee.type), callee.type),
+                                     AbiAnalysis.of(type.row),
+                                     resultType)
+                    } else {
+                        throw unsupported(span, "calls to lazy values")
+                    }
+                }
                 is Binding.State  -> throw unsupported(span, "calls to state values")
                 is Binding.Resume -> throw unsupported(span, "resume used indirectly")
                 is Binding.Local  -> {
@@ -612,10 +650,11 @@ class CpsLowering(private val program: CoreProgram) {
         val receiver = lowerAtom(expression.receiver, context)
         val owner = nominal(expression.receiver.type)
             ?: throw unsupported(expression.span, "field access on non-nominal receivers")
-        val declaring = findField(owner, expression.name)
+        val found = findField(owner, expression.name)
             ?: throw JvmBackendException("Dispatching '${expression.name}' through '$owner' needs abstract method support (TODO)",
                                          expression.span)
-        return FieldAtom(receiver, declaring, expression.name, expression.type)
+        val atom = FieldAtom(receiver, found.first, expression.name, expression.type)
+        return if (found.second) ForceAtom(atom, expression.type) else atom
     }
 
     private fun nominal(type: Type): String? {
@@ -638,10 +677,11 @@ class CpsLowering(private val program: CoreProgram) {
         else          -> enums.keys.firstOrNull { JvmNames.split(it).second == name }
     }
 
-    private fun findField(owner: String, name: String): String? {
+    private fun findField(owner: String, name: String): Pair<String, Boolean>? {
         var current = classes[owner]
         while (current != null) {
-            if (current.fields.any { it.name == name } || current.params.any { it.isField && it.name == name }) return current.name
+            current.fields.firstOrNull { it.name == name }?.let { return current.name to it.lazy }
+            if (current.params.any { it.isField && it.name == name }) return current.name to false
             current = current.parent?.let { classes[it.name] }
         }
         return null
@@ -679,7 +719,11 @@ class CpsLowering(private val program: CoreProgram) {
 
     private fun resolve(atom: CVarAtom, context: Context): Atom = when (val binding = context.bindings[atom.name]) {
         is Binding.Local  -> VarAtom(atom.name, atom.type)
-        is Binding.Field  -> FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type)
+        is Binding.Field  -> {
+            val field = FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type)
+            if (binding.lazy) ForceAtom(field, atom.type) else field
+        }
+        is Binding.Lazy   -> ForceAtom(VarAtom(atom.name, atom.type), atom.type)
         is Binding.Method -> throw unsupported(atom.span, "method values")
         is Binding.State  -> throw unsupported(atom.span, "state values")
         is Binding.Resume -> throw unsupported(atom.span, "resume values")
@@ -693,7 +737,11 @@ class CpsLowering(private val program: CoreProgram) {
             return EnumAtom(case.enumName, case.tag, emptyList(), atom.type)
         }
         return when {
-            atom.name in valueNames -> GlobalAtom(atom.name, atom.type)
+            atom.name in valueNames -> {
+                val global = GlobalAtom(atom.name, atom.type)
+                val value = values[atom.name]
+                if (value?.lazy == true) ForceAtom(global, atom.type) else global
+            }
             atom.name in functions -> functionValue(functions.getValue(atom.name), atom.type)
             atom.name in classes   -> throw unsupported(atom.span, "class values")
             atom.name in traits    -> throw unsupported(atom.span, "trait values")

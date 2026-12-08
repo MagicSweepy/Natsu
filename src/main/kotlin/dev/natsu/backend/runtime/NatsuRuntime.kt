@@ -224,6 +224,12 @@ object NatsuRuntime {
     fun runHandle(frame: HandlerFrame, action: ActionBody): Any? = run(handle(frame, action))
 
     @JvmStatic
+    fun forceValue(value: Any?): Any? = when (value) {
+        is NatsuCpsFunction -> run(Step.more { value.invoke(emptyArray(), DoneCont()) })
+        else                -> value
+    }
+
+    @JvmStatic
     fun drive(action: ActionBody): Any? = run(Step.more { action.run(DoneCont()) })
 
     @JvmStatic

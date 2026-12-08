@@ -8,4 +8,5 @@ data class CpsValue(val name: String,
                     val initializer: Term,
                     val span: Span,
                     val pattern: PatternTerm? = null,
-                    val bindings: List<String> = emptyList())
+                    val bindings: List<String> = emptyList(),
+                    val lazy: Boolean = false)

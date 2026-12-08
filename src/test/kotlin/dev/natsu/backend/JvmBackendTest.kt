@@ -570,6 +570,41 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `evaluates lazy bindings and fields once`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            lazy let top: Int = {
+              println("top")
+              40
+            }
+
+            open class Holder() {
+              lazy let value: Int = {
+                println("field")
+                7
+              }
+            }
+
+            def local(): Int = {
+              lazy let cached = {
+                println("local")
+                1
+              }
+              cached + cached
+            }
+
+            def main(): Unit @io = {
+              println("${'$'}{local()}")
+              println("${'$'}{top + 2}")
+              println("${'$'}{Holder().value}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `builds an executable jar`() {
         val directory = Files.createTempDirectory("natsu-jar").toFile()
         val jar = File(directory, "effect.jar")

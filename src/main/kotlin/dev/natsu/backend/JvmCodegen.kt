@@ -31,6 +31,7 @@ import dev.natsu.backend.ir.DoubleAtom
 import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.ForceAtom
 import dev.natsu.backend.ir.FunctionCall
 import dev.natsu.backend.ir.GlobalAtom
 import dev.natsu.backend.ir.HandleTerm
@@ -39,6 +40,7 @@ import dev.natsu.backend.ir.IndexAtom
 import dev.natsu.backend.ir.IntAtom
 import dev.natsu.backend.ir.InterpolationPart
 import dev.natsu.backend.ir.LetTerm
+import dev.natsu.backend.ir.LazyAtom
 import dev.natsu.backend.ir.LiteralPatternTerm
 import dev.natsu.backend.ir.MatchTerm
 import dev.natsu.backend.ir.MethodCall
@@ -1681,6 +1683,28 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                     visitor.visitFieldInsn(PUTFIELD, name, "self", closureInterfaceDescriptor(atom.closure.abi))
                     visitor.visitVarInsn(ALOAD, temporary)
                 }
+            }
+            is LazyAtom         -> {
+                val closureContext = closureClass(atom.closure, context)
+                val name = closureContext.className ?: throw JvmBackendException("Missing closure owner (TODO)")
+                val temporary = context.temporary()
+                visitor.visitTypeInsn(NEW, name)
+                visitor.visitInsn(DUP)
+                emitCaptureEnv(visitor, context, closureContext)
+                visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", "([Ljava/lang/Object;)V", false)
+                visitor.visitVarInsn(ASTORE, temporary)
+                visitor.visitTypeInsn(NEW, "dev/natsu/backend/runtime/LazyValue")
+                visitor.visitInsn(DUP)
+                visitor.visitVarInsn(ALOAD, temporary)
+                visitor.visitMethodInsn(INVOKESPECIAL,
+                                        "dev/natsu/backend/runtime/LazyValue",
+                                        "<init>",
+                                        "(Ldev/natsu/backend/runtime/NatsuCpsFunction;)V",
+                                        false)
+            }
+            is ForceAtom       -> {
+                emitAtom(visitor, atom.value, context)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "forceValue", "(Ljava/lang/Object;)Ljava/lang/Object;", false)
             }
             is TupleAtom        -> emitTuple(visitor, atom, context)
             is EnumAtom         -> {
