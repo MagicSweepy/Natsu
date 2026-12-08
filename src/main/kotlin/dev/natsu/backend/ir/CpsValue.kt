@@ -6,4 +6,6 @@ import dev.natsu.type.Type
 data class CpsValue(val name: String,
                     val type: Type,
                     val initializer: Term,
-                    val span: Span)
+                    val span: Span,
+                    val pattern: PatternTerm? = null,
+                    val bindings: List<String> = emptyList())

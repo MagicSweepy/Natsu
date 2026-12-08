@@ -191,6 +191,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, fieldEnv) else null
         }
+        val abstractMethods = declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
+        }
         return CClass(globalValue(declaration.name),
                       info?.typeParams.orEmpty(),
                       parameters,
@@ -198,7 +201,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                       traitNames,
                       fields,
                       methods,
-                      declaration.span)
+                      declaration.span,
+                      abstractMethods)
     }
 
     private fun lowerTrait(declaration: TraitDecl): CTrait {
@@ -206,7 +210,10 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
         }
-        return CTrait(globalType(declaration.name), info?.typeParams.orEmpty(), methods, declaration.span)
+        val abstractMethods = declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
+        }
+        return CTrait(globalType(declaration.name), info?.typeParams.orEmpty(), methods, declaration.span, abstractMethods)
     }
 
     private fun lowerEnum(declaration: EnumDecl): CEnum {
@@ -297,6 +304,18 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        lower(body, env),
                        declaration.span,
                        declaration.modifiers.isTailrec)
+    }
+
+    private fun lowerSignature(declaration: FunctionDecl): CMethodSignature {
+        val signature = universe.signatureOf(declaration)
+            ?: throw unsupported(declaration, "missing abstract method signature in core lowering")
+        return CMethodSignature(declaration.name,
+                                signature.typeParams,
+                                signature.scheme.rowVars,
+                                parameters(declaration.params, signature.paramTypes),
+                                signature.resultType,
+                                signature.row,
+                                declaration.span)
     }
 
     private fun lowerFields(members: List<Decl>, outer: Map<String, Local>): Pair<List<CField>, Map<String, Local>> {

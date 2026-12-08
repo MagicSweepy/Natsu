@@ -22,6 +22,7 @@ import dev.natsu.backend.ir.CpsEnum
 import dev.natsu.backend.ir.CpsEnumCase
 import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
+import dev.natsu.backend.ir.CpsMethodSignature
 import dev.natsu.backend.ir.CpsParam
 import dev.natsu.backend.ir.CpsProgram
 import dev.natsu.backend.ir.CpsTrait
@@ -125,7 +126,12 @@ class JvmCodegen(private val program: CpsProgram) {
     private val traits: Map<String, CpsTrait> = program.traits.associateBy { it.name }
     private val enums: Map<String, CpsEnum> = program.enums.associateBy { it.name }
     private val functions: Map<String, CpsFunction> = program.functions.associateBy { it.name }
-    private val values: Map<String, CpsValue> = program.values.associateBy { it.name }
+    private val valueNames: Set<String> = linkedSetOf<String>().also { names ->
+        program.values.forEach { value ->
+            names.add(value.name)
+            names.addAll(value.bindings)
+        }
+    }
     private val enumCases: Map<String, CaseInfo> = linkedMapOf<String, CaseInfo>().also { cases ->
         program.enums.forEach { declaration ->
             declaration.cases.forEach { case -> cases[case.name] = CaseInfo(declaration.name, case.tag, case) }
@@ -157,9 +163,11 @@ class JvmCodegen(private val program: CpsProgram) {
     fun compile(): Map<String, ByteArray> {
         program.classes.forEach { declaration ->
             declaration.methods.forEach { methodAbis[methodKey(declaration.name, it.name)] = it.abi }
+            declaration.abstractMethods.forEach { methodAbis[methodKey(declaration.name, it.name)] = it.abi }
         }
         program.traits.forEach { declaration ->
             declaration.methods.forEach { methodAbis[methodKey(declaration.name, it.name)] = it.abi }
+            declaration.abstractMethods.forEach { methodAbis[methodKey(declaration.name, it.name)] = it.abi }
         }
         program.enums.forEach { declaration ->
             declaration.methods.forEach { methodAbis[methodKey(declaration.name, it.name)] = it.abi }
@@ -216,7 +224,8 @@ class JvmCodegen(private val program: CpsProgram) {
         val internal = internal(declaration.name)
         val superName = declaration.parent?.let { internal(it.name) } ?: OBJECT
         val writer = writer()
-        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, superName, declaration.traits.map { internal(it) }.toTypedArray())
+        val flags = ACC_PUBLIC or ACC_SUPER or (if (declaration.abstractMethods.isNotEmpty()) ACC_ABSTRACT else 0)
+        writer.visit(V1_8, flags, internal, null, superName, declaration.traits.map { internal(it) }.toTypedArray())
         declaration.fields.forEach { field ->
             writer.visitField(ACC_PUBLIC, field.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
         }
@@ -228,8 +237,15 @@ class JvmCodegen(private val program: CpsProgram) {
             val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
             instanceMethod(writer, method, context)
         }
+        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, signature) }
         writer.visitEnd()
         return writer.toByteArray()
+    }
+
+    private fun abstractMethod(writer: ClassWriter, signature: CpsMethodSignature) {
+        val descriptor = if (signature.abi == Abi.CPS) cpsMethodDescriptor(signature.params.size)
+                         else methodDescriptor(signature.params.size)
+        writer.visitMethod(ACC_PUBLIC or ACC_ABSTRACT, signature.name, descriptor, null, null).visitEnd()
     }
 
     private fun emitConstructor(writer: ClassWriter, declaration: CpsClass) {
@@ -273,6 +289,7 @@ class JvmCodegen(private val program: CpsProgram) {
             context.bindParameters(method.params)
             instanceMethod(writer, method, context)
         }
+        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, signature) }
         writer.visitEnd()
         return writer.toByteArray()
     }
@@ -478,15 +495,39 @@ class JvmCodegen(private val program: CpsProgram) {
         val writer = writer()
         writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, OBJECT, null)
         declaration.values.forEach { value ->
-            writer.visitField(ACC_PUBLIC or ACC_STATIC, local(value.name), OBJECT_DESCRIPTOR, null, null).visitEnd()
+            if (value.pattern == null) {
+                writer.visitField(ACC_PUBLIC or ACC_STATIC, local(value.name), OBJECT_DESCRIPTOR, null, null).visitEnd()
+            } else {
+                value.bindings.forEach { binding ->
+                    writer.visitField(ACC_PUBLIC or ACC_STATIC, local(binding), OBJECT_DESCRIPTOR, null, null).visitEnd()
+                }
+            }
         }
         if (declaration.values.isNotEmpty()) {
             val visitor = writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null)
             visitor.visitCode()
             val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
             declaration.values.forEach { value ->
-                emitTerm(visitor, value.initializer, context, valueMode = true)
-                visitor.visitFieldInsn(PUTSTATIC, internal, local(value.name), OBJECT_DESCRIPTOR)
+                if (value.pattern == null) {
+                    emitTerm(visitor, value.initializer, context, valueMode = true)
+                    visitor.visitFieldInsn(PUTSTATIC, internal, local(value.name), OBJECT_DESCRIPTOR)
+                } else {
+                    emitTerm(visitor, value.initializer, context, valueMode = true)
+                    val temporary = context.temporary()
+                    visitor.visitVarInsn(ASTORE, temporary)
+                    val fail = Label()
+                    val end = Label()
+                    emitPattern(visitor, value.pattern, context, temporary, fail)
+                    value.bindings.forEach { binding ->
+                        visitor.visitVarInsn(ALOAD, context.slot(binding))
+                        visitor.visitFieldInsn(PUTSTATIC, internal, local(binding), OBJECT_DESCRIPTOR)
+                    }
+                    visitor.visitJumpInsn(GOTO, end)
+                    visitor.visitLabel(fail)
+                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "()Ljava/lang/Object;", false)
+                    visitor.visitInsn(POP)
+                    visitor.visitLabel(end)
+                }
             }
             visitor.visitInsn(RETURN)
             visitor.visitMaxs(0, 0)
@@ -1682,7 +1723,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             return
         }
         val (namespace, name) = JvmNames.split(atom.name)
-        if (atom.name !in values) throw JvmBackendException("Unknown value '${atom.name}' (TODO)")
+        if (atom.name !in valueNames) throw JvmBackendException("Unknown value '${atom.name}' (TODO)")
         visitor.visitFieldInsn(GETSTATIC, JvmNames.module(namespace), name, OBJECT_DESCRIPTOR)
     }
 

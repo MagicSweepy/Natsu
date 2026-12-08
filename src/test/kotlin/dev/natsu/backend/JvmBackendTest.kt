@@ -1,6 +1,8 @@
 package dev.natsu.backend
 
 import dev.natsu.test.TestPlatform
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -177,11 +179,13 @@ class JvmBackendTest {
             namespace demo
 
             let greeting: String = "hello"
+            let (first, second) = (1, 2)
 
             def message(): String = "${'$'}greeting world"
 
             def main(): Unit @io = {
               println(message())
+              println("${'$'}{first + second}")
             }
             """.trimIndent(),
         )
@@ -535,6 +539,55 @@ class JvmBackendTest {
             }
             """.trimIndent(),
         )
+    }
+
+    @Test
+    fun `dispatches abstract class and trait methods`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            trait Named {
+              def name(): String = "shape"
+            }
+
+            abstract class Shape {
+              abstract def area(): Double
+            }
+
+            class Square(let side: Double) :: Shape, Named {
+              override def area(): Double = side * side
+            }
+
+            def main(): Unit @io = {
+              let shape: Shape = Square(2.0)
+              println("${'$'}{shape.area()}")
+              let named: Named = Square(3.0)
+              println("${'$'}{named.name()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `builds an executable jar`() {
+        val directory = Files.createTempDirectory("natsu-jar").toFile()
+        val jar = File(directory, "effect.jar")
+        try {
+            val program = TestPlatform.lower(TestPlatform.example("effect"))
+            val backend = JvmBackend(program)
+            val classes = backend.compile()
+            backend.buildJar(classes, null, jar)
+            val home = System.getProperty("java.home")
+            val executable = File(home, if (System.getProperty("os.name").startsWith("Windows")) "bin/java.exe" else "bin/java")
+            val process = ProcessBuilder(executable.path, "-jar", jar.path).redirectErrorStream(true).start()
+            val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+            val status = process.waitFor()
+            assertEquals(0, status, output)
+            assertEquals("Hello, Natsu\n", output.replace("\r\n", "\n"))
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

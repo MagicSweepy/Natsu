@@ -24,6 +24,14 @@ data class CMethod(val name: String,
                    val span: Span,
                    val tailrec: Boolean = false)
 
+data class CMethodSignature(val name: String,
+                            val typeParams: List<TVar>,
+                            val rowParams: List<RowVar>,
+                            val params: List<CParam>,
+                            val resultType: Type,
+                            val row: Row,
+                            val span: Span)
+
 data class CParentClass(val name: String, val arguments: List<CExpr>, val span: Span)
 
 data class CClass(val name: String,
@@ -33,12 +41,14 @@ data class CClass(val name: String,
                   val traits: List<String>,
                   val fields: List<CField>,
                   val methods: List<CMethod>,
-                  val span: Span)
+                  val span: Span,
+                  val abstractMethods: List<CMethodSignature> = emptyList())
 
 data class CTrait(val name: String,
                   val typeParams: List<TVar>,
                   val methods: List<CMethod>,
-                  val span: Span)
+                  val span: Span,
+                  val abstractMethods: List<CMethodSignature> = emptyList())
 
 data class CEnumCase(val name: String, val fields: List<CParam>, val span: Span)
 

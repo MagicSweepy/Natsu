@@ -18,6 +18,7 @@ import dev.natsu.backend.ir.CpsEnumCase
 import dev.natsu.backend.ir.CpsField
 import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
+import dev.natsu.backend.ir.CpsMethodSignature
 import dev.natsu.backend.ir.CpsParam
 import dev.natsu.backend.ir.CpsParent
 import dev.natsu.backend.ir.CpsProgram
@@ -132,6 +133,12 @@ class CpsLowering(private val program: CoreProgram) {
     private val enums: Map<String, CEnum> = program.enums.associateBy { it.name }
     private val functions: Map<String, CFunction> = program.functions.associateBy { it.name }
     private val values: Map<String, CValue> = program.values.associateBy { it.name }
+    private val valueNames: Set<String> = linkedSetOf<String>().also { names ->
+        program.values.forEach { value ->
+            names.add(value.name)
+            value.pattern?.let { pattern -> names.addAll(patternNames(pattern)) }
+        }
+    }
     private val enumCases: Map<String, CaseInfo> = linkedMapOf<String, CaseInfo>().also { cases ->
         program.enums.forEach { declaration ->
             declaration.cases.forEachIndexed { tag, case ->
@@ -187,9 +194,17 @@ class CpsLowering(private val program: CoreProgram) {
     )
 
     private fun lowerValue(value: CValue): CpsValue {
-        if (value.pattern != null) throw unsupported(value.span, "top-level destructuring values")
         if (value.lazy) throw unsupported(value.span, "lazy top-level values")
-        return CpsValue(value.name, value.type, lowerExpr(value.value, Context(emptyMap(), null)), value.span)
+        val names = value.pattern?.let { patternNames(it) }.orEmpty()
+        val pattern = value.pattern?.let { lowerPattern(it) ?: throw unsupported(value.span, "top-level pattern") }
+        val bindings = names
+        val name = if (value.pattern != null) names.firstOrNull() ?: value.name else value.name
+        return CpsValue(name,
+                        value.type,
+                        lowerExpr(value.value, Context(emptyMap(), null)),
+                        value.span,
+                        pattern,
+                        bindings)
     }
 
     private fun lowerClass(declaration: CClass): CpsClass {
@@ -224,14 +239,23 @@ class CpsLowering(private val program: CoreProgram) {
                         declaration.traits,
                         fields,
                         declaration.methods.map { lowerMethod(it, methodContext) },
-                        declaration.span)
+                        declaration.span,
+                        declaration.abstractMethods.map { lowerSignature(it) })
     }
 
     private fun lowerTrait(declaration: CTrait): CpsTrait = CpsTrait(
         declaration.name,
         declaration.methods.map { lowerMethod(it, Context(emptyMap(), declaration.name)) },
         declaration.span,
+        declaration.abstractMethods.map { lowerSignature(it) },
     )
+
+    private fun lowerSignature(signature: dev.natsu.core.CMethodSignature): CpsMethodSignature =
+        CpsMethodSignature(signature.name,
+                           AbiAnalysis.of(signature.row),
+                           signature.params.map { CpsParam(it.name, it.type) },
+                           signature.resultType,
+                           signature.span)
 
     private fun lowerEnum(declaration: CEnum): CpsEnum = CpsEnum(
         declaration.name,
@@ -450,9 +474,11 @@ class CpsLowering(private val program: CoreProgram) {
         var current = classes[owner]
         while (current != null) {
             current.methods.firstOrNull { it.name == name }?.let { return it.params }
+            current.abstractMethods.firstOrNull { it.name == name }?.let { return it.params }
             current = current.parent?.let { classes[it.name] }
         }
         traits[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.params }
+        traits[owner]?.abstractMethods?.firstOrNull { it.name == name }?.let { return it.params }
         enums[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.params }
         return null
     }
@@ -557,11 +583,15 @@ class CpsLowering(private val program: CoreProgram) {
     private fun isMethod(owner: String, name: String): Boolean {
         var current = classes[owner]
         while (current != null) {
-            if (current.methods.any { it.name == name }) return true
-            current.traits.forEach { trait -> if (traits[trait]?.methods?.any { it.name == name } == true) return true }
+            if (current.methods.any { it.name == name } || current.abstractMethods.any { it.name == name }) return true
+            current.traits.forEach { trait ->
+                if (traits[trait]?.methods?.any { it.name == name } == true ||
+                    traits[trait]?.abstractMethods?.any { it.name == name } == true) return true
+            }
             current = current.parent?.let { classes[it.name] }
         }
         if (traits[owner]?.methods?.any { it.name == name } == true) return true
+        if (traits[owner]?.abstractMethods?.any { it.name == name } == true) return true
         return enums[owner]?.methods?.any { it.name == name } == true
     }
 
@@ -663,7 +693,7 @@ class CpsLowering(private val program: CoreProgram) {
             return EnumAtom(case.enumName, case.tag, emptyList(), atom.type)
         }
         return when {
-            atom.name in values    -> GlobalAtom(atom.name, atom.type)
+            atom.name in valueNames -> GlobalAtom(atom.name, atom.type)
             atom.name in functions -> functionValue(functions.getValue(atom.name), atom.type)
             atom.name in classes   -> throw unsupported(atom.span, "class values")
             atom.name in traits    -> throw unsupported(atom.span, "trait values")
