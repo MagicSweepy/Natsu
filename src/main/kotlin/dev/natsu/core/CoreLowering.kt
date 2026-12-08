@@ -588,7 +588,11 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         is VariablePattern    -> CVarPattern(pattern.name, pattern.span)
         is LiteralPattern     -> CLiteralPattern(literalAtom(pattern.expression, env), pattern.span)
         is TuplePattern       -> CTuplePattern(pattern.elements.map { lowerPattern(it, env) }, pattern.span)
-        is ConstructorPattern -> CCtorPattern(globalValue(pattern.name), pattern.arguments.map { lowerPattern(it, env) }, pattern.span)
+        is ConstructorPattern -> {
+            val qualified = resolved.moduleScope.qualifiedConstructors[pattern]
+            val name = if (qualified != null) qualify(qualified.namespace, qualified.name) else globalValue(pattern.name)
+            CCtorPattern(name, pattern.arguments.map { lowerPattern(it, env) }, pattern.span)
+        }
         is OrPattern          -> COrPattern(pattern.alternatives.map { lowerPattern(it, env) }, pattern.span)
     }
 

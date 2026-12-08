@@ -43,7 +43,8 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
 
     private fun evaluate(text: String) {
         val standalone = parse(text)
-        if (standalone != null && standalone.diagnostics.isEmpty() && standalone.module.declarations.isNotEmpty()) {
+        if (standalone != null && standalone.diagnostics.isEmpty() &&
+            (standalone.module.declarations.isNotEmpty() || standalone.module.namespace != null)) {
             declare(text)
         } else {
             evaluateExpression(text)

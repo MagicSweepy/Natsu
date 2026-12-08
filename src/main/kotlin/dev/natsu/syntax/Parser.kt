@@ -1108,14 +1108,21 @@ class Parser(private val source: SourceFile,
             }
             TokenKind.LPAREN         -> parseTuplePattern()
             TokenKind.IDENTIFIER     -> {
-                advance()
-                when {
-                    token.text == "_"                -> WildcardPattern(token.span)
-                    token.text.first().isUpperCase() -> {
-                        val arguments = if (at(TokenKind.LPAREN)) parsePatternArguments() else emptyList()
-                        ConstructorPattern(token.text, arguments, Span(token.span.start, lastConsumedEnd()))
+                if (atDottedConstructorPattern()) {
+                    val start = token.span.start
+                    val name = parseQualifiedName().text
+                    val arguments = if (at(TokenKind.LPAREN)) parsePatternArguments() else emptyList()
+                    ConstructorPattern(name, arguments, Span(start, lastConsumedEnd()))
+                } else {
+                    advance()
+                    when {
+                        token.text == "_"                -> WildcardPattern(token.span)
+                        token.text.first().isUpperCase() -> {
+                            val arguments = if (at(TokenKind.LPAREN)) parsePatternArguments() else emptyList()
+                            ConstructorPattern(token.text, arguments, Span(token.span.start, lastConsumedEnd()))
+                        }
+                        else                             -> VariablePattern(token.text, token.span)
                     }
-                    else                             -> VariablePattern(token.text, token.span)
                 }
             }
             TokenKind.KEYWORD        -> when (token.text) {
@@ -1383,7 +1390,24 @@ class Parser(private val source: SourceFile,
         = token.kind == TokenKind.KEYWORD && token.text in MODIFIER_KEYWORDS
 
     private fun atConstructorPattern(): Boolean
-        = at(TokenKind.IDENTIFIER) && current().text.first().isUpperCase() && peek(1).kind == TokenKind.LPAREN
+        = atDottedConstructorPattern() ||
+            (at(TokenKind.IDENTIFIER) && current().text.first().isUpperCase() && peek(1).kind == TokenKind.LPAREN)
+
+    private fun atDottedConstructorPattern(): Boolean {
+        if (!at(TokenKind.IDENTIFIER))
+            return false
+        var lookahead = index
+        var last = tokens[lookahead]
+        var segments = 1
+        while (lookahead + 2 < tokens.size &&
+               tokens[lookahead + 1].kind == TokenKind.DOT &&
+               tokens[lookahead + 2].kind == TokenKind.IDENTIFIER) {
+            lookahead += 2
+            last = tokens[lookahead]
+            segments++
+        }
+        return segments > 1 && last.text.firstOrNull()?.isUpperCase() == true
+    }
 
     private fun looksLikeLambda(): Boolean {
         if (!at(TokenKind.LPAREN))

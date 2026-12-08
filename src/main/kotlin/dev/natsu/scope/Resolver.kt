@@ -69,6 +69,7 @@ class Resolver(private val source: SourceFile,
     private val types = Scope(null)
     private val imports = ImportScope()
     private val qualifiedAccesses = linkedMapOf<FieldAccessExpr, QualifiedValue>()
+    private val qualifiedConstructors = linkedMapOf<ConstructorPattern, QualifiedValue>()
     private val enumCases = linkedMapOf<String, List<Symbol>>()
     private val effectOperations = linkedMapOf<String, List<Symbol>>()
     private val memberScopes = linkedMapOf<String, Scope>()
@@ -104,7 +105,8 @@ class Resolver(private val source: SourceFile,
         buildMemberScopes(module.declarations)
         module.declarations.forEach { resolveDeclaration(it) }
 
-        return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports, qualifiedAccesses)
+        return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports,
+                           qualifiedAccesses, qualifiedConstructors, declaredMembers.mapValues { it.value.toMap() })
     }
 
     private fun collectImports(usings: List<UsingDecl>) {
@@ -690,6 +692,29 @@ class Resolver(private val source: SourceFile,
         return QualifiedValue(namespace, name)
     }
 
+    private fun moduleQualifiedPattern(name: String, span: Span): QualifiedValue? {
+        val separator = name.lastIndexOf('.')
+        if (separator <= 0)
+            return null
+        val namespace = name.substring(0, separator)
+        val simple = name.substring(separator + 1)
+        val module = modules.find(namespace)
+        if (module == null) {
+            diagnostics.error("Unknown module '$namespace'", span)
+            return QualifiedValue(namespace, simple)
+        }
+        val symbol = module.values.lookupLocal(simple)
+        if (symbol == null) {
+            diagnostics.error("Unknown constructor '$simple' in module '$namespace'", span)
+            return QualifiedValue(namespace, simple)
+        }
+        if (symbol.kind != SymbolKind.CONSTRUCTOR) {
+            diagnostics.error("'$simple' is not a constructor", span)
+        }
+        checkAccess(symbol, span)
+        return QualifiedValue(namespace, simple)
+    }
+
     private fun findStaticMember(owner: String, name: String): Symbol? =
         declaredMembers["object:$owner"]?.get(name)
             ?: declaredMembers["class:$owner"]?.get(name)
@@ -708,13 +733,39 @@ class Resolver(private val source: SourceFile,
             declaredMembers["class:$parent"]?.get(name)?.let { return it }
             declaredMembers["trait:$parent"]?.get(name)?.let { return it }
         }
+        if (traitName != null) {
+            dependencyMember(traitName, name)?.let { return it }
+        } else {
+            access.supertypes.forEach { parent ->
+                dependencyMember(parent, name)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun dependencyMember(owner: String, name: String): Symbol? {
+        val preferred = imports.types(owner).firstOrNull()?.namespace
+        if (preferred != null) {
+            modules.find(preferred)?.let { module ->
+                module.declaredMembers["class:$owner"]?.get(name)?.let { return it }
+                module.declaredMembers["trait:$owner"]?.get(name)?.let { return it }
+            }
+        }
+        modules.all().forEach { module ->
+            module.declaredMembers["class:$owner"]?.get(name)?.let { return it }
+            module.declaredMembers["trait:$owner"]?.get(name)?.let { return it }
+        }
         return null
     }
 
     private fun checkConstructors(pattern: Pattern, scope: Scope) {
         when (pattern) {
             is ConstructorPattern -> {
-                checkValue(pattern.name, pattern.span, scope)
+                if (pattern.name.contains('.')) {
+                    moduleQualifiedPattern(pattern.name, pattern.span)?.let { qualifiedConstructors[pattern] = it }
+                } else {
+                    checkValue(pattern.name, pattern.span, scope)
+                }
                 pattern.arguments.forEach { checkConstructors(it, scope) }
             }
             is TuplePattern       -> pattern.elements.forEach { checkConstructors(it, scope) }
@@ -819,6 +870,9 @@ class Resolver(private val source: SourceFile,
         candidates.forEach { parent ->
             declaredMembers["class:$parent"]?.get(name)?.let { return it }
             declaredMembers["trait:$parent"]?.get(name)?.let { return it }
+        }
+        candidates.forEach { parent ->
+            dependencyMember(parent, name)?.let { return it }
         }
         return null
     }

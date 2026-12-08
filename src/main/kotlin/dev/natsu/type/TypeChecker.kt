@@ -286,6 +286,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun checkClassMembers(decl: ClassDecl) {
         val info = universe.classes[decl.name] ?: return
         val memberEnv = env.child()
+        defineInheritedMembers(info.parents, memberEnv, level)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
             memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
@@ -1528,8 +1529,9 @@ class TypeChecker(private val universe: TypeUniverse,
         is VariablePattern    -> true
         is TuplePattern       -> pattern.elements.all { isIrrefutable(it) }
         is ConstructorPattern -> {
+            val simple = pattern.name.substringAfterLast('.')
             val enum = universe.enums.values.firstOrNull { info ->
-                info.cases.any { case -> case.name == pattern.name }
+                info.cases.any { case -> case.name == simple }
             }
             enum != null && enum.cases.size == 1 && pattern.arguments.all { isIrrefutable(it) }
         }
@@ -1567,7 +1569,12 @@ class TypeChecker(private val universe: TypeUniverse,
                 }.toMap()
             }
             is ConstructorPattern -> {
-                val scheme = universe.constructorScheme(pattern.name)
+                val qualified = universe.moduleScope.qualifiedConstructors[pattern]
+                val scheme = if (qualified != null) {
+                    universe.moduleValue(qualified.namespace, qualified.name)
+                } else {
+                    universe.constructorScheme(pattern.name)
+                }
                 if (scheme == null) {
                     diagnostics.error("Unknown constructor '${pattern.name}'", pattern.span)
                     return emptyMap()

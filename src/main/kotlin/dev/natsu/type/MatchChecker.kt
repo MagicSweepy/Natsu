@@ -160,7 +160,7 @@ class MatchChecker(private val universe: TypeUniverse,
         is VariablePattern    -> listOf(Simple.Wild)
         is LiteralPattern     -> listOf(literal(pattern.expression))
         is ConstructorPattern -> cartesian(pattern.arguments.map { expand(it) }).map { arguments ->
-            Simple.Ctor(pattern.name, arguments)
+            Simple.Ctor(pattern.name.substringAfterLast('.'), arguments)
         }
         is TuplePattern       -> cartesian(pattern.elements.map { expand(it) }).map { elements ->
             Simple.Ctor("tuple", elements)
