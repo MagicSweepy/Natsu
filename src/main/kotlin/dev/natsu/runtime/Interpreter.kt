@@ -108,9 +108,21 @@ class Interpreter(private var program: CoreProgram,
         }
     }
 
-    fun execute(): Value {
+    fun execute(mainName: String? = null): Value {
         initialize()
-        val main = globals["main"] ?: throw RuntimeError("No main function")
+        val key = when {
+            mainName != null                 -> mainName
+            globals.containsKey("main")      -> "main"
+            else                             -> {
+                val candidates = globals.keys.filter { it.endsWith("#main") }
+                when (candidates.size) {
+                    0    -> null
+                    1    -> candidates.single()
+                    else -> throw RuntimeError("Ambiguous main function")
+                }
+            }
+        }
+        val main = key?.let { globals[it] } ?: throw RuntimeError("No main function")
         return run(apply(main, emptyList(), emptyHandlers, done))
     }
 
@@ -141,11 +153,13 @@ class Interpreter(private var program: CoreProgram,
     }
 
     fun discardValue(name: String) {
-        if (globals.remove(name) != null && valueCount > 0)
+        val key = if (globals.containsKey(name)) name else globals.keys.firstOrNull { it.endsWith("#$name") }
+        if (key != null && globals.remove(key) != null && valueCount > 0)
             valueCount--
     }
 
-    fun topLevel(name: String): Value? = globals[name]
+    fun topLevel(name: String): Value?
+        = globals[name] ?: globals.entries.firstOrNull { it.key.endsWith("#$name") }?.value
 
     fun display(value: Value): String = render(value)
 
@@ -189,7 +203,7 @@ class Interpreter(private var program: CoreProgram,
                 val tag = nextTag++
                 val runtime = CtorRuntime(case.name, tag, case.fields.size)
                 constructors[case.name] = runtime
-                constructorNames[tag] = case.name
+                constructorNames[tag] = displayName(case.name)
                 enumRuntimes[tag] = enumRuntime
                 if (case.fields.isEmpty()) {
                     globals[case.name] = VCtor(tag, emptyList())
@@ -1258,6 +1272,8 @@ class Interpreter(private var program: CoreProgram,
         else     -> throw RuntimeError("Expected a boolean")
     }
 
+    private fun displayName(name: String): String = name.substringAfterLast('#')
+
     private fun render(value: Value): String = when (value) {
         is VUnit            -> "()"
         is VInt             -> value.value.toString()
@@ -1274,17 +1290,17 @@ class Interpreter(private var program: CoreProgram,
         is VStateBinding    -> "<state ${value.name}>"
         is VDict            -> value.fields.keys.joinToString(", ", "{", "}")
         is VObject          -> value.fields.keys.joinToString(", ", "{", "}")
-        is VInstance        -> "<${value.runtime.name}>"
-        is VSuper           -> "<super ${value.owner.name}>"
-        is VOwner           -> "<owner ${value.owner.name}>"
+        is VInstance        -> "<${displayName(value.runtime.name)}>"
+        is VSuper           -> "<super ${displayName(value.owner.name)}>"
+        is VOwner           -> "<owner ${displayName(value.owner.name)}>"
         is VMethodRef       -> "<method ${value.name}>"
         is VObjectMethodRef -> "<method ${value.name}>"
         is VEnumMethodRef   -> "<method ${value.name}>"
-        is VClass           -> "<class ${value.runtime.name}>"
+        is VClass           -> "<class ${displayName(value.runtime.name)}>"
         is VClosure         -> "<function>"
         is VBuiltin         -> "<builtin ${value.name}>"
-        is VOperation       -> "<operation ${value.name}>"
-        is VConstructor     -> "<constructor ${value.name}>"
+        is VOperation       -> "<operation ${displayName(value.name)}>"
+        is VConstructor     -> "<constructor ${displayName(value.name)}>"
         is VThunk           -> value.forced?.let { render(it) } ?: "<lazy>"
         is VByName          -> "<by-name>"
         is VResume          -> "<resume>"

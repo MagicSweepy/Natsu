@@ -36,16 +36,9 @@ fun main(args: Array<String>) {
         "check" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
-            val result = Syntax.parse(source)
-            val resolved = if (result.diagnostics.none { it.isError }) Resolve.resolve(source, result.module) else null
-            val typeChecked = if (resolved != null && resolved.diagnostics.none { it.isError }) {
-                TypeCheck.check(resolved)
-            } else {
-                null
-            }
-            val diagnostics = result.diagnostics + resolved?.diagnostics.orEmpty() + typeChecked?.diagnostics.orEmpty()
-            printDiagnostics(source, diagnostics)
-            if (diagnostics.any { it.isError }) {
+            val result = moduleLoader(path).load(source)
+            result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
+            if (result.hasErrors) {
                 exitProcess(1)
             }
             println("OK ${source.path}")
@@ -53,20 +46,13 @@ fun main(args: Array<String>) {
         "run" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
-            val parsed = Syntax.parse(source)
-            val resolved = if (parsed.diagnostics.none { it.isError }) Resolve.resolve(source, parsed.module) else null
-            val typeChecked = if (resolved != null && resolved.diagnostics.none { it.isError }) {
-                TypeCheck.check(resolved)
-            } else {
-                null
-            }
-            val diagnostics = parsed.diagnostics + resolved?.diagnostics.orEmpty() + typeChecked?.diagnostics.orEmpty()
-            printDiagnostics(source, diagnostics)
-            if (diagnostics.any { it.isError }) {
+            val result = moduleLoader(path).load(source)
+            result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
+            if (result.hasErrors) {
                 exitProcess(1)
             }
             try {
-                Interpreter(parsed.module).execute()
+                Interpreter(result.program).execute(result.rootMain)
             } catch (error: RuntimeError) {
                 printRuntimeError(source, error)
                 exitProcess(1)
@@ -131,8 +117,30 @@ private fun readSource(path: String): SourceFile? {
         System.err.println("File not found: $path")
         return null
     }
+    return readFile(file)
+}
+
+private fun readFile(file: File): SourceFile {
     val text = file.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
-    return SourceFile(path, text)
+    return SourceFile(file.path, text)
+}
+
+private fun moduleLoader(path: String): ModuleLoader {
+    val rootDir = File(path).absoluteFile.parentFile ?: File(".")
+    return ModuleLoader { namespace ->
+        moduleFile(rootDir, namespace)?.let { readFile(it) }
+    }
+}
+
+private fun moduleFile(rootDir: File, namespace: String): File? {
+    val segments = namespace.split('.').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) {
+        return null
+    }
+    val candidates = listOf(File(rootDir, segments.joinToString(File.separator) + ".nat"),
+                            File(rootDir, namespace.replace('.', '-') + ".nat"),
+                            File(rootDir, segments.last() + ".nat"))
+    return candidates.firstOrNull { it.isFile }
 }
 
 private fun printDiagnostics(source: SourceFile, diagnostics: List<Diagnostic>) {

@@ -88,9 +88,7 @@ class Resolver(private val source: SourceFile,
         val PRELUDE_TYPES = setOf("List")
         val BUILTIN_EFFECTS = setOf("io", "exn")
 
-        val VALUE_KINDS = setOf(
-            SymbolKind.CONSTRUCTOR, SymbolKind.OBJECT, SymbolKind.EXPOSE,
-        )
+        val VALUE_KINDS = setOf(SymbolKind.CONSTRUCTOR, SymbolKind.OBJECT, SymbolKind.EXPOSE)
     }
 
     fun resolve(module: ModuleAST): ModuleScope {
@@ -151,7 +149,22 @@ class Resolver(private val source: SourceFile,
             diagnostics.error("Unknown import '$name' in module '$modulePath'", span)
             return
         }
-        symbols.distinct().forEach { imports.add(it) }
+        symbols.filter { !importable(it) }.forEach { symbol -> reportImportVisibility(symbol, span) }
+        symbols.filter { importable(it) }.distinct().forEach { imports.add(it) }
+    }
+
+    private fun importable(symbol: Symbol): Boolean
+        = symbol.visibility != Visibility.PRIVATE && symbol.visibility != Visibility.PACKAGE
+
+    private fun reportImportVisibility(symbol: Symbol, span: Span) {
+        when (symbol.visibility) {
+            Visibility.PRIVATE -> diagnostics.error("private name '${symbol.name}' is not accessible here", span)
+            Visibility.PACKAGE -> {
+                val namespace = access.namespace.ifEmpty { "<default>" }
+                diagnostics.error("package-visible name '${symbol.name}' is outside namespace $namespace", span)
+            }
+            else               -> Unit
+        }
     }
 
     private fun exportSymbols(module: ModuleScope): List<Symbol> {
@@ -160,7 +173,7 @@ class Resolver(private val source: SourceFile,
         module.types.lookupLocalAll().forEach { symbols.add(it) }
         module.enumCases.values.forEach { symbols.addAll(it) }
         module.effectOperations.values.forEach { symbols.addAll(it) }
-        return symbols.distinct()
+        return symbols.distinct().filter { importable(it) }
     }
 
     private fun declare(decl: Decl, index: Int) {

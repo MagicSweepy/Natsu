@@ -62,6 +62,52 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         .filterIsInstance<FunctionDecl>()
         .associate { it.name to byNameFlags(it) }
 
+    private val namespace = resolved.moduleScope.namespace
+    private val imports = resolved.moduleScope.imports
+    private val ownValueNames: Set<String> = linkedSetOf<String>().also { names ->
+        module.declarations.forEach { declaration ->
+            when (declaration) {
+                is FunctionDecl -> names.add(declaration.name)
+                is LetDecl      -> {
+                    val pattern = declaration.pattern
+                    if (pattern == null) names.add(declaration.name) else names.addAll(patternNames(pattern))
+                }
+                is ClassDecl    -> names.add(declaration.name)
+                is ObjectDecl   -> names.add(declaration.name)
+                is ExposeDecl   -> names.add(declaration.name)
+                is EnumDecl     -> declaration.cases.forEach { names.add(it.name) }
+                is EffectDecl   -> declaration.operations.forEach { names.add(it.name) }
+                else            -> Unit
+            }
+        }
+    }
+    private val ownTypeNames: Set<String> = module.declarations.mapNotNull { declaration ->
+        when (declaration) {
+            is ClassDecl  -> declaration.name
+            is TraitDecl  -> declaration.name
+            is EnumDecl   -> declaration.name
+            is EffectDecl -> declaration.name
+            else          -> null
+        }
+    }.toSet()
+
+    private fun qualify(targetNamespace: String, name: String): String
+        = if (targetNamespace.isEmpty()) name else "$targetNamespace#$name"
+
+    private fun globalValue(name: String): String {
+        if (name in ownValueNames)
+            return qualify(namespace, name)
+        val imported = imports.values(name).firstOrNull()
+        return if (imported != null && imported.namespace.isNotEmpty()) qualify(imported.namespace, name) else name
+    }
+
+    private fun globalType(name: String): String {
+        if (name in ownTypeNames)
+            return qualify(namespace, name)
+        val imported = imports.types(name).firstOrNull()
+        return if (imported != null && imported.namespace.isNotEmpty()) qualify(imported.namespace, name) else name
+    }
+
     private sealed interface Local {
         data class Plain(val name: String, val byName: Boolean = false) : Local
         data class State(val name: String) : Local
@@ -98,7 +144,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val signature = universe.signatureOf(declaration)
             ?: throw unsupported(declaration, "missing function signature in core lowering")
         return CFunction(
-            declaration.name,
+            globalValue(declaration.name),
             signature.typeParams,
             signature.scheme.rowVars,
             parameters(declaration.params, signature.paramTypes),
@@ -128,9 +174,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         declaration.parents.forEach { reference ->
             val name = reference.name.text.substringAfterLast('.')
             if (universe.classes.containsKey(name)) {
-                parent = CParentClass(name, reference.arguments.map { lower(it.value, parameterEnv) }, reference.span)
+                parent = CParentClass(globalType(name), reference.arguments.map { lower(it.value, parameterEnv) }, reference.span)
             } else {
-                traitNames.add(name)
+                traitNames.add(globalType(name))
             }
         }
         val fields = arrayListOf<CField>()
@@ -146,7 +192,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, fieldEnv) else null
         }
-        return CClass(declaration.name,
+        return CClass(globalValue(declaration.name),
                       info?.typeParams.orEmpty(),
                       parameters,
                       parent,
@@ -161,34 +207,34 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
         }
-        return CTrait(declaration.name, info?.typeParams.orEmpty(), methods, declaration.span)
+        return CTrait(globalType(declaration.name), info?.typeParams.orEmpty(), methods, declaration.span)
     }
 
     private fun lowerEnum(declaration: EnumDecl): CEnum {
         val info = universe.enums[declaration.name]
         val cases = declaration.cases.mapIndexed { index, case ->
             val fieldTypes = info?.cases?.getOrNull(index)?.fieldTypes.orEmpty()
-            CEnumCase(case.name,
+            CEnumCase(globalValue(case.name),
                       case.fields.mapIndexed { fieldIndex, field ->
                           CParam(field.name ?: "", fieldTypes.getOrNull(fieldIndex) ?: TConst("Unit"))
                       },
                       case.span)
         }
         val traits = declaration.parents.mapNotNull { reference ->
-            reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }
+            reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }?.let { globalType(it) }
         }
         val methods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
         }
-        return CEnum(declaration.name, info?.typeParams.orEmpty(), traits, cases, methods, declaration.span)
+        return CEnum(qualify(namespace, declaration.name), info?.typeParams.orEmpty(), traits, cases, methods, declaration.span)
     }
 
     private fun lowerEffect(declaration: EffectDecl): CEffect {
         val info = universe.effects[declaration.name]
         val operations = declaration.operations.map { operation ->
-            COperation(operation.name, operation.params.size, operation.span)
+            COperation(globalValue(operation.name), operation.params.size, operation.span)
         }
-        return CEffect(declaration.name, info?.typeParams.orEmpty(), operations, declaration.span)
+        return CEffect(qualify(namespace, declaration.name), info?.typeParams.orEmpty(), operations, declaration.span)
     }
 
     private fun lowerObject(declaration: ObjectDecl): CObject {
@@ -199,12 +245,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         declaration.parents.forEach { reference ->
             val name = reference.name.text.substringAfterLast('.')
             if (universe.classes.containsKey(name)) {
-                parent = CParentClass(name, reference.arguments.map { lower(it.value, emptyMap()) }, reference.span)
+                parent = CParentClass(globalType(name), reference.arguments.map { lower(it.value, emptyMap()) }, reference.span)
             } else if (universe.traits.containsKey(name)) {
-                traits.add(name)
+                traits.add(globalType(name))
             }
         }
-        return CObject(declaration.name, parent, traits, fields, methods, declaration.span)
+        return CObject(globalValue(declaration.name), parent, traits, fields, methods, declaration.span)
     }
 
     private fun lowerExpose(declaration: ExposeDecl): CExpose {
@@ -214,7 +260,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val members = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body != null) lowerMethod(member, parameterEnv) else null
         }
-        return CExpose(declaration.name,
+        return CExpose(globalValue(declaration.name),
                        info?.typeParams.orEmpty(),
                        parameters,
                        declaration.hasParameterList,
@@ -227,8 +273,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             throw unsupported(declaration, "top-level state binding in core lowering")
         val initializer = declaration.initializer
             ?: throw unsupported(declaration, "top-level value without initializer in core lowering")
-        val pattern = declaration.pattern?.let { lowerPattern(it, emptyMap()) }
-        return CValue(declaration.name,
+        val pattern = declaration.pattern?.let { qualifyBoundVariables(lowerPattern(it, emptyMap())) }
+        return CValue(globalValue(declaration.name),
                       pattern,
                       lower(initializer, emptyMap()),
                       declaration.modifiers.isLazy,
@@ -279,7 +325,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         is UnitLiteralExpr   -> CAtomExpr(CUnitAtom(TConst("Unit"), expression.span))
         is StringLiteralExpr -> lowerString(expression, env)
         is VariableExpr      -> variable(expression, env)
-        is SuperExpr         -> CAtomExpr(CSuperAtom(expression.traitName, TConst("Nothing"), expression.span))
+        is SuperExpr         -> CAtomExpr(CSuperAtom(expression.traitName?.let { globalType(it) }, TConst("Nothing"), expression.span))
         is FieldAccessExpr   -> {
             val builder = Builder(env)
             val receiver = builder.atom(expression.receiver)
@@ -366,7 +412,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerHandle(expression: HandleExpr, env: Map<String, Local>): CExpr {
         val clauses = expression.clauses.map { clause ->
             val inner = env + clause.params.map { it to Local.Plain(it) } + ("resume" to Local.Plain("resume"))
-            CHandlerClause(clause.operation, clause.params, lower(clause.body, inner), clause.span)
+            CHandlerClause(globalValue(clause.operation), clause.params, lower(clause.body, inner), clause.span)
         }
         return CHandle(lower(expression.action, env), clauses, typeOf(expression), expression.span)
     }
@@ -405,7 +451,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 CAtomExpr(CVarAtom(local.name, type, expression.span))
             }
             is Local.Function -> CAtomExpr(CVarAtom(local.name, type, expression.span))
-            null              -> CAtomExpr(CVarAtom(expression.name, type, expression.span))
+            null              -> CAtomExpr(CVarAtom(globalValue(expression.name), type, expression.span))
         }
     }
 
@@ -453,7 +499,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             declaration.parents.forEach { reference ->
                 val parentName = reference.name.text.substringAfterLast('.')
                 if (universe.classes.containsKey(parentName)) {
-                    parent = CParentClass(parentName, reference.arguments.map { lower(it.value, env) }, reference.span)
+                    parent = CParentClass(globalType(parentName), reference.arguments.map { lower(it.value, env) }, reference.span)
                 }
             }
             val literal = CObjectLiteral(declaration.name, parent, fields, methods, TConst(declaration.name), declaration.span)
@@ -537,8 +583,16 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         is VariablePattern    -> CVarPattern(pattern.name, pattern.span)
         is LiteralPattern     -> CLiteralPattern(literalAtom(pattern.expression, env), pattern.span)
         is TuplePattern       -> CTuplePattern(pattern.elements.map { lowerPattern(it, env) }, pattern.span)
-        is ConstructorPattern -> CCtorPattern(pattern.name, pattern.arguments.map { lowerPattern(it, env) }, pattern.span)
+        is ConstructorPattern -> CCtorPattern(globalValue(pattern.name), pattern.arguments.map { lowerPattern(it, env) }, pattern.span)
         is OrPattern          -> COrPattern(pattern.alternatives.map { lowerPattern(it, env) }, pattern.span)
+    }
+
+    private fun qualifyBoundVariables(pattern: CPattern): CPattern = when (pattern) {
+        is CVarPattern    -> CVarPattern(globalValue(pattern.name), pattern.span)
+        is CCtorPattern   -> CCtorPattern(pattern.name, pattern.arguments.map { qualifyBoundVariables(it) }, pattern.span)
+        is CTuplePattern  -> CTuplePattern(pattern.elements.map { qualifyBoundVariables(it) }, pattern.span)
+        is COrPattern     -> COrPattern(pattern.alternatives.map { qualifyBoundVariables(it) }, pattern.span)
+        is CLiteralPattern, is CWildcardPattern -> pattern
     }
 
     private fun literalAtom(expression: Expr, env: Map<String, Local>): CAtom = when (expression) {
@@ -597,7 +651,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             is Local.Function -> local.byName
             is Local.Plain    -> null
             is Local.State    -> null
-            null              -> moduleFunctions[expression.name]
+            null              -> moduleFunctions[expression.name] ?: universe.byNameParameters[globalValue(expression.name)]
         }
         else            -> null
     }
