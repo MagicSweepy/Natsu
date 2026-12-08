@@ -114,7 +114,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         data class Function(val name: String, val byName: List<Boolean>) : Local
     }
 
-    fun lower(): CoreProgram {
+    fun lower(): CoreProgram = lower(module.declarations)
+
+    fun lower(declarations: List<Decl>): CoreProgram {
         val functions = arrayListOf<CFunction>()
         val classes = arrayListOf<CClass>()
         val traits = arrayListOf<CTrait>()
@@ -123,7 +125,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val objects = arrayListOf<CObject>()
         val exposes = arrayListOf<CExpose>()
         val values = arrayListOf<CValue>()
-        module.declarations.forEach { declaration ->
+        declarations.forEach { declaration ->
             when (declaration) {
                 is FunctionDecl -> declaration.body?.let { functions.add(lowerFunction(declaration)) }
                 is ClassDecl    -> classes.add(lowerClass(declaration))
@@ -143,28 +145,24 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val body = declaration.body ?: throw unsupported(declaration, "function without body in core lowering")
         val signature = universe.signatureOf(declaration)
             ?: throw unsupported(declaration, "missing function signature in core lowering")
-        return CFunction(
-            globalValue(declaration.name),
-            signature.typeParams,
-            signature.scheme.rowVars,
-            parameters(declaration.params, signature.paramTypes),
-            signature.resultType,
-            signature.row,
-            lower(body, parametersEnv(declaration.params)),
-            declaration.span,
-        )
+        return CFunction(globalValue(declaration.name),
+                         signature.typeParams,
+                         signature.scheme.rowVars,
+                         parameters(declaration.params, signature.paramTypes),
+                         signature.resultType,
+                         signature.row,
+                         lower(body, parametersEnv(declaration.params)),
+                         declaration.span)
     }
 
     private fun lowerClass(declaration: ClassDecl): CClass {
         val info = universe.classes[declaration.name]
         val constructorTypes = (info?.constructor?.type as? TFun)?.params.orEmpty()
         val parameters = declaration.params.mapIndexed { index, parameter ->
-            CClassParam(
-                parameter.name,
-                constructorTypes.getOrNull(index) ?: TConst("Unit"),
-                parameter.type is ByNeedTypeAST,
-                parameter.isField,
-            )
+            CClassParam(parameter.name,
+                        constructorTypes.getOrNull(index) ?: TConst("Unit"),
+                        parameter.type is ByNeedTypeAST,
+                        parameter.isField)
         }
         val parameterEnv = parameters.associate { parameter ->
             parameter.name to Local.Plain(parameter.name, parameter.byName)

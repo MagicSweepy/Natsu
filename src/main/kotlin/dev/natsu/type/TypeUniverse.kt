@@ -30,7 +30,9 @@ import java.util.IdentityHashMap
 class TypeUniverse(val moduleScope: ModuleScope,
                    private val modules: ModuleTable,
                    private val diagnostics: DiagnosticPool,
-                   private val fresh: Fresh) {
+                   private val fresh: Fresh,
+                   private val importedSignatures: Map<FunctionDecl, FunctionSignature> = emptyMap(),
+                   private val cachedSignatures: Map<String, FunctionSignature> = emptyMap()) {
     val environment = TypeEnvironment()
     val globalEnv = TypeEnv(null)
 
@@ -43,6 +45,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private val exposeSchemes = linkedMapOf<String, Scheme>()
     val signatures = arrayListOf<FunctionSignature>()
     val signatureIndex = IdentityHashMap<FunctionDecl, FunctionSignature>()
+    private val reusedSignatures = linkedSetOf<FunctionDecl>()
+    private val signatureNames = linkedMapOf<String, FunctionSignature>()
     val letSchemes = linkedMapOf<String, Scheme>()
     val byNameParameters = linkedMapOf<String, List<Boolean>>()
     private val moduleValueSchemes = linkedMapOf<String, Scheme?>()
@@ -61,6 +65,10 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     fun signatureOf(decl: FunctionDecl): FunctionSignature? = signatureIndex[decl]
+
+    fun isCached(decl: FunctionDecl): Boolean = decl in reusedSignatures
+
+    fun exportedSignatures(): Map<String, FunctionSignature> = signatureNames.toMap()
 
     fun moduleValue(namespace: String, name: String): Scheme? {
         val key = "$namespace#$name"
@@ -301,14 +309,20 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 scope.define(parameter.name, TypeParamInfo(variable))
                 variable
             }
-            val rows = RowScope(fresh, null)
-            val paramTypes = member.params.map { resolve(it.type, scope, rows) }
-            val resultType = member.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
-            val row = member.effect?.let { resolveEffect(it, scope, rows) } ?: ClosedRow(emptySet())
-            val type = TFun(paramTypes, resultType, row)
-            markImportedPayloads(type)
+            val imported = importedSignatures[member]
+            val scheme = if (imported != null) {
+                importedScheme(imported, classParams, typeParams)
+            } else {
+                val rows = RowScope(fresh, null)
+                val paramTypes = member.params.map { resolve(it.type, scope, rows) }
+                val resultType = member.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
+                val row = member.effect?.let { resolveEffect(it, scope, rows) } ?: ClosedRow(emptySet())
+                val type = TFun(paramTypes, resultType, row)
+                markImportedPayloads(type)
+                Scheme(classParams + typeParams, rows.variables(), type)
+            }
             methods[member.name] = MethodInfo(classParams,
-                                              Scheme(classParams + typeParams, rows.variables(), type),
+                                              scheme,
                                               member.modifiers.visibility,
                                               member.body != null,
                                               implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract || member.modifiers.isOverride,
@@ -464,6 +478,19 @@ class TypeUniverse(val moduleScope: ModuleScope,
             scope.define(parameter.name, TypeParamInfo(variable))
             variable
         }
+        val key = signatureKey(owner, decl.name)
+        val cached = cachedSignatures[key]
+        if (cached != null) {
+            val scheme = importedScheme(cached, classParams, typeParams)
+            val type = scheme.type as TFun
+            reusedSignatures.add(decl)
+            val signature = FunctionSignature(decl, typeParams, classParams, type.params, type.result, type.row, type,
+                                              scheme, scope, owner, isMethod)
+            signatures.add(signature)
+            signatureIndex[decl] = signature
+            signatureNames[key] = signature
+            return signature
+        }
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
@@ -474,7 +501,63 @@ class TypeUniverse(val moduleScope: ModuleScope,
         val signature = FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, scope, owner, isMethod)
         signatures.add(signature)
         signatureIndex[decl] = signature
+        signatureNames[signatureKey(owner, decl.name)] = signature
         return signature
+    }
+
+    private fun signatureKey(owner: String?, name: String): String =
+        if (owner == null) name else "$owner#$name"
+
+    private fun importedScheme(signature: FunctionSignature,
+                               classParams: List<TVar>,
+                               typeParams: List<TVar>): Scheme {
+        val types = ImportedSignature(signature, classParams, typeParams)
+        return Scheme(classParams + typeParams + types.extraTypeVars, types.extraRowVars, types.type())
+    }
+
+    private inner class ImportedSignature(private val signature: FunctionSignature,
+                                          private val classParams: List<TVar>,
+                                          private val typeParams: List<TVar>) {
+        private val typeMap = linkedMapOf<TVar, Type>()
+        private val rowMap = linkedMapOf<RowVar, Row>()
+        private val extraTypes = arrayListOf<TVar>()
+        private val extraRows = arrayListOf<RowVar>()
+
+        init {
+            signature.classParams.forEachIndexed { index, variable ->
+                if (variable.binding == null) {
+                    classParams.getOrNull(index)?.let { typeMap[variable] = it }
+                }
+            }
+            signature.typeParams.forEachIndexed { index, variable ->
+                if (variable.binding == null) {
+                    typeParams.getOrNull(index)?.let { typeMap[variable] = it }
+                }
+            }
+            TypeOps.freeTypeVars(signature.type).forEach { variable ->
+                if (variable !in typeMap) {
+                    val copy = fresh.typeVar(0, variable.kind, variable.name).also { created ->
+                        created.inferred = variable.inferred
+                        created.wildcard = variable.wildcard
+                    }
+                    typeMap[variable] = copy
+                    extraTypes.add(copy)
+                }
+            }
+            TypeOps.freeRowVars(signature.type).forEach { variable ->
+                val copy = fresh.rowVar(0, variable.name)
+                rowMap[variable] = copy
+                extraRows.add(copy)
+            }
+        }
+
+        val extraTypeVars: List<TVar>
+            get() = extraTypes
+
+        val extraRowVars: List<RowVar>
+            get() = extraRows
+
+        fun type(): Type = TypeOps.substitute(signature.type, typeMap, rowMap)
     }
 
     private fun buildValues() {
@@ -588,13 +671,16 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun importedFunctionScheme(decl: FunctionDecl, namespace: String): Scheme {
         val (params, scope) = typeParameters(decl.typeParams)
+        byNameParameters[qualify(namespace, decl.name)] = decl.params.map { it.type is dev.natsu.syntax.ByNeedTypeAST }
+        importedSignatures[decl]?.let { imported ->
+            return importedScheme(imported, emptyList(), params)
+        }
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
         val row = decl.effect?.let { resolveEffect(it, scope, rows) } ?: ClosedRow(emptySet())
         val type = TFun(paramTypes, resultType, row)
         markImportedPayloads(type)
-        byNameParameters[qualify(namespace, decl.name)] = decl.params.map { it.type is dev.natsu.syntax.ByNeedTypeAST }
         return Scheme(params, rows.variables(), type)
     }
 

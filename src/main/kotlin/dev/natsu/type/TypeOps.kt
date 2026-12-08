@@ -118,6 +118,12 @@ object TypeOps {
         return target
     }
 
+    fun freeRowVars(type: Type): Set<RowVar> {
+        val target = linkedSetOf<RowVar>()
+        freeRowVarsOfType(type, target)
+        return target
+    }
+
     private fun freeRowVarsOfType(type: Type, target: MutableSet<RowVar>) {
         when (val pruned = prune(type)) {
             is TVar    -> Unit

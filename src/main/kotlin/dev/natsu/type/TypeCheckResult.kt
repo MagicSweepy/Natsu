@@ -12,4 +12,5 @@ data class TypeCheckResult(val diagnostics: List<Diagnostic>,
                            val lambdaParameterTypes: Map<LambdaParameter, Type>,
                            val localFunctionSignatures: Map<FunctionDecl, FunctionSignature>,
                            val localExposeParameters: Map<ExposeDecl, List<Type>>,
-                           val universe: TypeUniverse)
+                           val universe: TypeUniverse,
+                           val signatures: Map<String, FunctionSignature> = emptyMap())

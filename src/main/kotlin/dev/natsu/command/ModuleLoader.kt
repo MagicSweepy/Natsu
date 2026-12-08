@@ -10,9 +10,11 @@ import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Resolve
 import dev.natsu.scope.ResolveResult
 import dev.natsu.source.SourceFile
+import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.ModuleAST
 import dev.natsu.syntax.Span
 import dev.natsu.syntax.Syntax
+import dev.natsu.type.FunctionSignature
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
 import java.util.IdentityHashMap
@@ -109,12 +111,14 @@ class ModuleLoader(private val readModule: (String) -> SourceFile?) {
                     return null
                 }
                 val table = ModuleTable(loaded.values.associate { it.namespace to it.resolved.moduleScope })
+                val signatures = IdentityHashMap<FunctionDecl, FunctionSignature>()
+                loaded.values.forEach { signatures.putAll(it.checked.universe.signatureIndex) }
                 val resolved = Resolve.resolve(source, module, table)
                 report(source, resolved.diagnostics)
                 if (resolved.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null
                 }
-                val checked = TypeCheck.check(resolved, table)
+                val checked = TypeCheck.check(resolved, table, signatures)
                 report(source, checked.diagnostics)
                 if (checked.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null

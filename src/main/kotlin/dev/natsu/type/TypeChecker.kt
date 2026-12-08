@@ -173,7 +173,8 @@ class TypeChecker(private val universe: TypeUniverse,
                         return@forEach
                     components[index].forEach { member ->
                         val signature = universe.signatureOf(member) ?: return@forEach
-                        checkFunctionBody(signature, env, 1)
+                        if (!universe.isCached(member))
+                            checkFunctionBody(signature, env, 1)
                     }
                     components[index].forEach { member ->
                         val signature = universe.signatureOf(member) ?: return@forEach
@@ -299,7 +300,9 @@ class TypeChecker(private val universe: TypeUniverse,
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
-                is FunctionDecl -> universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
+                is FunctionDecl -> universe.signatureOf(member)?.let {
+                    if (!universe.isCached(member)) checkFunctionBody(it, memberEnv, 1)
+                }
                 is LetDecl      -> checkMemberLet(member, memberEnv)
                 else            -> Unit
             }
@@ -337,7 +340,9 @@ class TypeChecker(private val universe: TypeUniverse,
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
-                is FunctionDecl -> universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
+                is FunctionDecl -> universe.signatureOf(member)?.let {
+                    if (!universe.isCached(member)) checkFunctionBody(it, memberEnv, 1)
+                }
                 is LetDecl      -> checkMemberLet(member, memberEnv)
                 else            -> Unit
             }
@@ -517,7 +522,9 @@ class TypeChecker(private val universe: TypeUniverse,
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
-                universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
+                universe.signatureOf(member)?.let {
+                    if (!universe.isCached(member)) checkFunctionBody(it, memberEnv, 1)
+                }
             }
         }
         currentClass = previousClass
@@ -537,7 +544,9 @@ class TypeChecker(private val universe: TypeUniverse,
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
-                universe.signatureOf(member)?.let { checkFunctionBody(it, memberEnv, 1) }
+                universe.signatureOf(member)?.let {
+                    if (!universe.isCached(member)) checkFunctionBody(it, memberEnv, 1)
+                }
             }
         }
         checkTraitParents(info.methods, info.parents, decl.span)
@@ -561,7 +570,9 @@ class TypeChecker(private val universe: TypeUniverse,
                 memberEnv.define(member.name, ValueInfo(signature.scheme))
             }
         }
-        signatures.values.forEach { checkFunctionBody(it, memberEnv, 1) }
+        signatures.values.forEach {
+            if (!universe.isCached(it.decl)) checkFunctionBody(it, memberEnv, 1)
+        }
         checkExposeInterface(exposeInfo, decl.span)
     }
 
@@ -1277,7 +1288,6 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-
     private fun typeScopeFor(params: List<TVar>): TypeScope {
         val scope = TypeScope(null)
         params.forEach { variable ->
@@ -1402,10 +1412,7 @@ class TypeChecker(private val universe: TypeUniverse,
             } else {
                 operations[clause.operation] = operation
                 if (actionClosed && actionLabels.none { it.name == operation.effect }) {
-                    diagnostics.warning(
-                        "unused handler clause for operation '${clause.operation}'",
-                        clause.span,
-                    )
+                    diagnostics.warning("unused handler clause for operation '${clause.operation}'", clause.span)
                 }
             }
         }
@@ -2070,34 +2077,34 @@ class TypeChecker(private val universe: TypeUniverse,
         is StringLiteralExpr,
         is UnitLiteralExpr,
         is VariableExpr,
-        is LambdaExpr    -> true
-        is TupleExpr     -> expression.elements.all { isValue(it) }
-        is CallExpr      -> {
+        is LambdaExpr         -> true
+        is TupleExpr          -> expression.elements.all { isValue(it) }
+        is CallExpr           -> {
             val callee = expression.callee
             callee is VariableExpr && universe.constructorScheme(callee.name) != null
                     && expression.arguments.all { isValue(it.value) }
         }
-        else             -> false
+        else                  -> false
     }
 
     private fun collectReferences(expression: Expr, target: MutableSet<String>) {
         when (expression) {
-            is VariableExpr   -> target.add(expression.name)
-            is FieldAccessExpr -> collectReferences(expression.receiver, target)
-            is CallExpr       -> {
+            is VariableExpr      -> target.add(expression.name)
+            is FieldAccessExpr   -> collectReferences(expression.receiver, target)
+            is CallExpr          -> {
                 collectReferences(expression.callee, target)
                 expression.arguments.forEach { collectReferences(it.value, target) }
             }
-            is UnaryExpr      -> collectReferences(expression.operand, target)
-            is BinaryExpr     -> {
+            is UnaryExpr         -> collectReferences(expression.operand, target)
+            is BinaryExpr        -> {
                 collectReferences(expression.left, target)
                 collectReferences(expression.right, target)
             }
-            is AssignExpr     -> {
+            is AssignExpr        -> {
                 collectReferences(expression.target, target)
                 collectReferences(expression.value, target)
             }
-            is BlockExpr      -> expression.statements.forEach { statement ->
+            is BlockExpr         -> expression.statements.forEach { statement ->
                 when (statement) {
                     is ExprStatement -> collectReferences(statement.expression, target)
                     is DeclStatement -> {
@@ -2111,35 +2118,35 @@ class TypeChecker(private val universe: TypeUniverse,
                     }
                 }
             }
-            is IfExpr         -> {
+            is IfExpr            -> {
                 collectReferences(expression.condition, target)
                 collectReferences(expression.thenBranch, target)
                 expression.elseBranch?.let { collectReferences(it, target) }
             }
-            is LambdaExpr     -> collectReferences(expression.body, target)
-            is HandleExpr     -> {
+            is LambdaExpr        -> collectReferences(expression.body, target)
+            is HandleExpr        -> {
                 collectReferences(expression.action, target)
                 expression.clauses.forEach { collectReferences(it.body, target) }
             }
-            is ThrowExpr      -> collectReferences(expression.value, target)
-            is CatchExpr      -> {
+            is ThrowExpr         -> collectReferences(expression.value, target)
+            is CatchExpr         -> {
                 collectReferences(expression.action, target)
                 collectReferences(expression.handler, target)
             }
-            is MatchExpr      -> {
+            is MatchExpr         -> {
                 collectReferences(expression.scrutinee, target)
                 expression.branches.forEach { branch ->
                     branch.guard?.let { collectReferences(it, target) }
                     collectReferences(branch.body, target)
                 }
             }
-            is TupleExpr      -> expression.elements.forEach { collectReferences(it, target) }
-            is TupleIndexExpr -> collectReferences(expression.receiver, target)
+            is TupleExpr         -> expression.elements.forEach { collectReferences(it, target) }
+            is TupleIndexExpr    -> collectReferences(expression.receiver, target)
             is StringLiteralExpr -> expression.parts.forEach { part ->
                 if (part is StringInterpolationPart)
                     collectReferences(part.expression, target)
             }
-            else              -> Unit
+            else                 -> Unit
         }
     }
 

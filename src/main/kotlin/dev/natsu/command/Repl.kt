@@ -12,6 +12,7 @@ import dev.natsu.scope.Resolve
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ParseResult
 import dev.natsu.syntax.Syntax
+import dev.natsu.type.FunctionSignature
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
 import dev.natsu.type.TypePrinter
@@ -23,6 +24,10 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
            private val out: PrintStream = System.out,
            private val err: PrintStream = System.err) {
     private val declarations = StringBuilder()
+    private var declarationCount = 0
+    private var namespace = ""
+    private var signatures: Map<String, FunctionSignature> = emptyMap()
+    private var program: CoreProgram = CoreProgram.EMPTY
     private var interpreter: Interpreter? = null
 
     fun start() {
@@ -52,53 +57,110 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
     }
 
     private fun declare(text: String) {
-        val compiled = compile(declarations.toString() + text, printWarnings = true) ?: return
+        val source = SourceFile("repl.nat", declarations.toString() + text)
+        val parsed = Syntax.parse(source)
+        if (hasErrors(source, parsed.diagnostics)) {
+            return
+        }
+        val declared = parsed.module.namespace?.name?.text ?: ""
+        if (declarationCount > 0 && declared != namespace) {
+            val span = parsed.module.namespace?.span ?: parsed.module.span
+            err.println(DiagnosticRenderer.render(source, Diagnostic(WarningLevel.ERROR,
+                                                                    "namespace must be declared before other declarations",
+                                                                    span)))
+            return
+        }
+        val resolved = Resolve.resolve(source, parsed.module)
+        if (hasErrors(source, resolved.diagnostics)) {
+            return
+        }
+        val checked = TypeCheck.check(resolved, cached = signatures)
+        if (hasErrors(source, checked.diagnostics)) {
+            return
+        }
+        printDiagnostics(source, checked.diagnostics)
+        val additions = parsed.module.declarations.drop(declarationCount)
+        val lowered = try {
+            CoreLowering(resolved, checked).lower(additions)
+        } catch (error: CoreLoweringException) {
+            printCoreError(source, error)
+            return
+        }
+        val merged = program.append(lowered)
         val session = interpreter
         if (session == null) {
-            val started = Interpreter(compiled.program, out, input)
+            val started = Interpreter(merged, out, input)
             try {
                 started.initializeIncremental()
             } catch (error: RuntimeError) {
-                printRuntimeError(compiled.source, error)
+                printRuntimeError(source, error)
                 return
             }
             interpreter = started
         } else {
             val before = session.initializedValueCount
-            session.load(compiled.program)
+            session.load(merged)
             try {
                 session.initializeIncremental()
             } catch (error: RuntimeError) {
                 session.rewindValues(before)
-                printRuntimeError(compiled.source, error)
+                session.load(program)
+                printRuntimeError(source, error)
                 return
             }
         }
+        program = merged
+        signatures = checked.signatures
+        declarationCount = parsed.module.declarations.size
+        namespace = declared
         declarations.append(text).append('\n')
     }
 
     private fun evaluateExpression(text: String) {
-        val compiled = compile("$declarations\nlet __repl = $text", printWarnings = true) ?: return
+        val source = SourceFile("repl.nat", "$declarations\nlet __repl = $text")
+        val parsed = Syntax.parse(source)
+        if (hasErrors(source, parsed.diagnostics)) {
+            return
+        }
+        val resolved = Resolve.resolve(source, parsed.module)
+        if (hasErrors(source, resolved.diagnostics)) {
+            return
+        }
+        val checked = TypeCheck.check(resolved, cached = signatures)
+        if (hasErrors(source, checked.diagnostics)) {
+            return
+        }
+        printDiagnostics(source, checked.diagnostics)
+        val additions = parsed.module.declarations.drop(declarationCount)
+        val lowered = try {
+            CoreLowering(resolved, checked).lower(additions)
+        } catch (error: CoreLoweringException) {
+            printCoreError(source, error)
+            return
+        }
+        val transient = program.append(lowered)
         val session = interpreter
         if (session == null) {
-            val started = Interpreter(compiled.program, out, input)
+            val started = Interpreter(transient, out, input)
             interpreter = started
-            evaluateIn(started, compiled)
+            evaluateIn(started, checked, source)
+            started.load(program)
         } else {
-            session.load(compiled.program)
-            evaluateIn(session, compiled)
+            session.load(transient)
+            evaluateIn(session, checked, source)
+            session.load(program)
         }
     }
 
-    private fun evaluateIn(session: Interpreter, compiled: Compiled) {
+    private fun evaluateIn(session: Interpreter, checked: TypeCheckResult, source: SourceFile) {
         try {
             session.initializeIncremental()
             val value = session.topLevel("__repl") ?: return
-            val type = compiled.checked.inferred["__repl"]
+            val type = checked.inferred["__repl"]
             val renderedType = type?.let { " : ${TypePrinter.print(it)}" } ?: ""
             out.println("${session.display(value)}$renderedType")
         } catch (error: RuntimeError) {
-            printRuntimeError(compiled.source, error)
+            printRuntimeError(source, error)
         } finally {
             session.discardValue("__repl")
         }
@@ -116,33 +178,12 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
 
     private fun parse(text: String): ParseResult? = Syntax.parse(SourceFile("repl.nat", text))
 
-    private fun compile(text: String, printWarnings: Boolean): Compiled? {
-        val source = SourceFile("repl.nat", text)
-        val parsed = Syntax.parse(source)
-        if (parsed.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
-            printDiagnostics(source, parsed.diagnostics)
-            return null
+    private fun hasErrors(source: SourceFile, diagnostics: List<Diagnostic>): Boolean {
+        if (diagnostics.none { it.warningLevel == WarningLevel.ERROR }) {
+            return false
         }
-        val resolved = Resolve.resolve(source, parsed.module)
-        if (resolved.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
-            printDiagnostics(source, resolved.diagnostics)
-            return null
-        }
-        val checked = TypeCheck.check(resolved)
-        if (checked.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
-            printDiagnostics(source, checked.diagnostics)
-            return null
-        }
-        if (printWarnings) {
-            printDiagnostics(source, checked.diagnostics)
-        }
-        val program = try {
-            CoreLowering(resolved, checked).lower()
-        } catch (error: CoreLoweringException) {
-            printCoreError(source, error)
-            return null
-        }
-        return Compiled(source, checked, program)
+        printDiagnostics(source, diagnostics)
+        return true
     }
 
     private fun printDiagnostics(source: SourceFile, diagnostics: List<Diagnostic>) {
@@ -162,6 +203,4 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
         val position = source.position(span.start)
         err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
     }
-
-    private data class Compiled(val source: SourceFile, val checked: TypeCheckResult, val program: CoreProgram)
 }
