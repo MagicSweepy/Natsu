@@ -3,8 +3,6 @@ package dev.natsu.backend
 import dev.natsu.test.TestPlatform
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertTrue
 
 class JvmBackendTest {
     private fun assertBackendsAgree(text: String, input: String = "") {
@@ -208,28 +206,212 @@ class JvmBackendTest {
     }
 
     @Test
-    fun `reports unsupported effects`() {
-        val error = assertFailsWith<JvmBackendException> {
-            TestPlatform.compileJvm(
-                """
-                namespace demo
+    fun `runs the effect example`() {
+        TestPlatform.assertOutput(TestPlatform.runJvmExample("effect"), "Hello, Natsu\n")
+    }
 
-                effect ask {
-                  def ask(): Int
-                }
+    @Test
+    fun `runs effectful functions and nested handlers`() {
+        assertBackendsAgree(
+            """
+            namespace demo
 
-                def main(): Unit @io = {
-                  let answer = handle {
-                    ask() + 1
-                  } with {
-                    ask() -> resume(41)
+            effect ask {
+              def ask(): Int
+            }
+
+            effect tell {
+              def tell(): Unit
+            }
+
+            def answer(): Int @ask = ask() + 1
+
+            def nested(): Int =
+              handle {
+                handle {
+                  answer()
+                } with {
+                  ask() -> {
+                    tell()
+                    resume(41)
                   }
-                  println("${'$'}answer")
                 }
-                """.trimIndent(),
-            )
-        }
-        assertTrue(error.message?.contains("does not support") == true, error.message)
+              } with {
+                tell() -> resume(())
+              }
+
+            def main(): Unit @io = {
+              let direct = handle {
+                answer()
+              } with {
+                ask() -> resume(41)
+              }
+              println("${'$'}direct")
+              println("${'$'}{nested()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs multi-shot handlers`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect ask {
+              def ask(): Int
+            }
+
+            def answer(): Int =
+              handle {
+                ask() + 1
+              } with {
+                ask() -> resume(1) + resume(2)
+              }
+
+            def main(): Unit @io = println("${'$'}{answer()}")
+            """.trimIndent(),
+            input = "",
+        )
+    }
+
+    @Test
+    fun `runs state handlers and isolates multi-shot state`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect ask {
+              def ask(): Int
+            }
+
+            def countTo(): Int = {
+              let count by state(initial = 0)
+              count = count + 1
+              count
+            }
+
+            def counter(): Int = {
+              let count by state(initial = 0)
+              count = count + 1
+              let answer = ask()
+              count = count + 1
+              count
+            }
+
+            def run(): Int =
+              handle {
+                counter()
+              } with {
+                ask() -> resume(1) + resume(2)
+              }
+
+            def main(): Unit @io = {
+              println("${'$'}{countTo()}")
+              println("${'$'}{run()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `catches throws and resumes effectful actions`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect choose {
+              def choose(): Int
+            }
+
+            def risky(): Int = throw "boom"
+
+            def recovered(): Int =
+              handle {
+                catch {
+                  if (choose() == 0) throw "zero" else 5
+                } with {
+                  message -> 9
+                }
+              } with {
+                choose() -> resume(0)
+              }
+
+            def main(): Unit @io = {
+              let value = catch {
+                risky()
+              } with {
+                message -> {
+                  println("caught ${'$'}message")
+                  7
+                }
+              }
+              println("${'$'}value")
+              println("${'$'}{recovered()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs effects in class methods`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect ask {
+              def ask(): Int
+            }
+
+            class Box(let value: Int) {
+              def doubled(): Int =
+                handle {
+                  ask()
+                } with {
+                  ask() -> resume(value * 2)
+                }
+
+              def get(): Int @ask = ask() + value
+            }
+
+            def main(): Unit @io = {
+              let box = Box(21)
+              println("${'$'}{box.doubled()}")
+              let value = handle {
+                box.get()
+              } with {
+                ask() -> resume(20)
+              }
+              println("${'$'}value")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs deep effect recursion`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect ask {
+              def ask(): Int
+            }
+
+            def loop(n: Int): Int @ask =
+              if (n <= 0) ask() else loop(n - 1) + 1
+
+            def main(): Unit @io = {
+              let value = handle {
+                loop(100000)
+              } with {
+                ask() -> resume(0)
+              }
+              println("${'$'}value")
+            }
+            """.trimIndent(),
+        )
     }
 
     @Test

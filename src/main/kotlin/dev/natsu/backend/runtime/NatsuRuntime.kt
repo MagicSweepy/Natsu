@@ -163,4 +163,136 @@ object NatsuRuntime {
         left is String && right is String  -> left == right
         else                               -> left == right
     }
+
+    private var handlers: HandlerFrame? = null
+
+    @JvmStatic
+    fun currentHandlers(): HandlerFrame? = handlers
+
+    @JvmStatic
+    fun setHandlers(frame: HandlerFrame?) {
+        handlers = frame
+    }
+
+    @JvmStatic
+    fun run(step: Step): Any? {
+        var current = step
+        while (true) {
+            val thunk = current.thunk ?: return current.value
+            val saved = handlers
+            handlers = current.handlers
+            try {
+                current = thunk.run()
+            } finally {
+                handlers = saved
+            }
+        }
+    }
+
+    @JvmStatic
+    fun call(continuation: Cont, value: Any?): Step = Step.more { continuation.invoke(value) }
+
+    @JvmStatic
+    fun moreThunk(thunk: Thunk): Step = Step.more(thunk)
+
+    @JvmStatic
+    fun resume(frame: HandlerFrame, resume: Cont, clause: Cont, value: Any?): Step {
+        frame.push(clause)
+        return Step.more { resume.invoke(value) }
+    }
+
+    @JvmStatic
+    fun handle(frame: HandlerFrame, action: ActionBody): Step = Step.more {
+        val saved = handlers
+        handlers = frame
+        try {
+            action.run(HandlerExit(frame))
+        } finally {
+            handlers = saved
+        }
+    }
+
+    @JvmStatic
+    fun noMatchStep(): Step = throw IllegalStateException("No matching branch")
+
+    @JvmStatic
+    fun runHandle(frame: HandlerFrame, action: ActionBody): Any? = run(handle(frame, action))
+
+    @JvmStatic
+    fun drive(action: ActionBody): Any? = run(Step.more { action.run(DoneCont()) })
+
+    @JvmStatic
+    fun catchStep(action: ActionBody, handler: CatchHandler, continuation: Cont): Step = Step.more {
+        try {
+            val value = drive(action)
+            continuation.invoke(value)
+        } catch (error: NatsuThrow) {
+            val value = run(Step.more { handler.run(error.payload, DoneCont()) })
+            continuation.invoke(value)
+        }
+    }
+
+    @JvmStatic
+    fun perform(operation: String, arguments: Array<Any?>, resume: Cont): Step {
+        var frame = handlers
+        while (frame != null && !frame.clauses.containsKey(operation)) {
+            frame = frame.outer
+        }
+        if (frame == null) throw IllegalStateException("Unhandled effect operation '$operation'")
+        val clause = frame.clauses.getValue(operation)
+        val snapshot = snapshotStates()
+        val resumer = SnapshotCont(resume, snapshot)
+        val saved = handlers
+        handlers = frame.outer
+        try {
+            return clause.invoke(arguments, resumer, frame)
+        } finally {
+            handlers = saved
+        }
+    }
+
+    class StateEntry(val key: String, var value: Any?)
+
+    fun snapshotStates(): List<StateEntry> = states.map { StateEntry(it.key, it.value) }
+
+    fun restoreStates(snapshot: List<StateEntry>) {
+        states.clear()
+        snapshot.forEach { states.add(StateEntry(it.key, it.value)) }
+    }
+
+    private val states = ArrayList<StateEntry>()
+
+    @JvmStatic
+    fun statePush(key: String, initial: Any?) {
+        states.add(StateEntry(key, initial))
+    }
+
+    @JvmStatic
+    fun statePop(key: String) {
+        for (index in states.indices.reversed()) {
+            if (states[index].key == key) {
+                states.removeAt(index)
+                return
+            }
+        }
+    }
+
+    @JvmStatic
+    fun stateGet(key: String): Any? {
+        for (index in states.indices.reversed()) {
+            if (states[index].key == key) return states[index].value
+        }
+        throw IllegalStateException("State '$key' is out of scope")
+    }
+
+    @JvmStatic
+    fun stateSet(key: String, value: Any?) {
+        for (index in states.indices.reversed()) {
+            if (states[index].key == key) {
+                states[index].value = value
+                return
+            }
+        }
+        throw IllegalStateException("State '$key' is out of scope")
+    }
 }

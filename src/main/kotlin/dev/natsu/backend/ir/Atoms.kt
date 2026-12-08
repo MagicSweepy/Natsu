@@ -33,3 +33,5 @@ data class FieldAtom(val receiver: Atom,
                      override val type: Type) : Atom
 
 data class IndexAtom(val receiver: Atom, val index: Int, override val type: Type) : Atom
+
+data class StateGetAtom(val name: String, override val type: Type) : Atom

@@ -27,6 +27,7 @@ import dev.natsu.backend.ir.EnumAtom
 import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.FieldAtom
 import dev.natsu.backend.ir.GlobalAtom
+import dev.natsu.backend.ir.HandleTerm
 import dev.natsu.backend.ir.IfTerm
 import dev.natsu.backend.ir.IndexAtom
 import dev.natsu.backend.ir.IntAtom
@@ -37,14 +38,22 @@ import dev.natsu.backend.ir.MatchTerm
 import dev.natsu.backend.ir.MethodCall
 import dev.natsu.backend.ir.OrPatternTerm
 import dev.natsu.backend.ir.PatternTerm
+import dev.natsu.backend.ir.PerformTerm
 import dev.natsu.backend.ir.PrimAtom
+import dev.natsu.backend.ir.ResumeTerm
 import dev.natsu.backend.ir.ReturnTerm
 import dev.natsu.backend.ir.SelfAtom
+import dev.natsu.backend.ir.StateGetAtom
+import dev.natsu.backend.ir.StateLetTerm
+import dev.natsu.backend.ir.StateSetTerm
 import dev.natsu.backend.ir.StaticCall
 import dev.natsu.backend.ir.StringAtom
 import dev.natsu.backend.ir.SuperCall
 import dev.natsu.backend.ir.Term
 import dev.natsu.backend.ir.TextPart
+import dev.natsu.backend.ir.ThrowTerm
+import dev.natsu.backend.ir.CatchTerm
+import dev.natsu.backend.ir.ClauseTerm
 import dev.natsu.backend.ir.TupleAtom
 import dev.natsu.backend.ir.TuplePatternTerm
 import dev.natsu.backend.ir.UnaryOperatorPrim
@@ -129,6 +138,9 @@ class CpsLowering(private val program: CoreProgram) {
     }
 
     private val builtins = setOf("println", "print", "readln", "panic")
+    private val effectOperations: Set<String> = linkedSetOf<String>().also { operations ->
+        program.effects.forEach { effect -> effect.operations.forEach { operations.add(it.name) } }
+    }
     private var fresh = 0
 
     private sealed interface Binding {
@@ -140,6 +152,8 @@ class CpsLowering(private val program: CoreProgram) {
                           val name: String,
                           val superCall: Boolean,
                           val enclosing: String?) : Binding
+        data class State(val key: String) : Binding
+        data object Resume : Binding
     }
 
     private class Context(val bindings: Map<String, Binding>, val self: String?) {
@@ -282,12 +296,50 @@ class CpsLowering(private val program: CoreProgram) {
             }
             MatchTerm(scrutinee, branches, expression.span)
         }
-        is CHandle      -> throw unsupported(expression.span, "effect handlers")
-        is CThrow       -> throw unsupported(expression.span, "throw expressions")
-        is CCatch       -> throw unsupported(expression.span, "catch expressions")
-        is CStateGet    -> throw unsupported(expression.span, "state bindings")
-        is CStateSet    -> throw unsupported(expression.span, "state bindings")
-        is CStateLet    -> throw unsupported(expression.span, "state bindings")
+        is CHandle      -> {
+            val action = lowerExpr(expression.action, context)
+            val clauses = expression.clauses.map { clause ->
+                val inner = context.withLocals(clause.params + "resume").with(mapOf("resume" to Binding.Resume))
+                ClauseTerm(clause.operation, clause.params, lowerExpr(clause.body, inner), clause.span)
+            }
+            val result = freshName()
+            HandleTerm(action, clauses, result, cont(VarAtom(result, expression.type)), expression.span)
+        }
+        is CThrow       -> ThrowTerm(lowerAtom(expression.value, context), expression.span)
+        is CCatch       -> {
+            val action = lowerExpr(expression.action, context)
+            val handlerContext = if (expression.binding == "_") context
+                                 else context.withLocals(listOf(expression.binding))
+            val handler = lowerExpr(expression.handler, handlerContext)
+            val result = freshName()
+            CatchTerm(action,
+                      expression.binding,
+                      handler,
+                      result,
+                      cont(VarAtom(result, expression.type)),
+                      expression.span)
+        }
+        is CStateGet    -> {
+            val binding = context.bindings[expression.name] as? Binding.State
+                ?: throw unsupported(expression.span, "state bindings")
+            cont(StateGetAtom(binding.key, expression.type))
+        }
+        is CStateSet    -> {
+            val binding = context.bindings[expression.name] as? Binding.State
+                ?: throw unsupported(expression.span, "state bindings")
+            StateSetTerm(binding.key,
+                         lowerAtom(expression.value, context),
+                         cont(UnitAtom(expression.type)))
+        }
+        is CStateLet    -> {
+            val key = freshName()
+            StateLetTerm(key,
+                         lowerExpr(expression.initial, context),
+                         lower(expression.body,
+                               context.with(mapOf(expression.name to Binding.State(key))),
+                               cont),
+                         expression.span)
+        }
         is CForce       -> throw unsupported(expression.span, "by-name parameters")
         is CLazyLet     -> throw unsupported(expression.span, "lazy values")
         is CLetFun      -> throw unsupported(expression.span, "local functions")
@@ -296,6 +348,23 @@ class CpsLowering(private val program: CoreProgram) {
     }
 
     private fun lowerCall(expression: CApply, context: Context, cont: (Atom) -> Term): Term {
+        val operation = (expression.callee as? CVarAtom)?.name
+        val resume = operation != null && context.bindings[operation] is Binding.Resume
+        if (resume) {
+            return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+                val result = freshName()
+                ResumeTerm(arguments.firstOrNull() ?: UnitAtom(TConst("Unit")),
+                           ContLam(result, cont(VarAtom(result, expression.type))))
+            }
+        }
+        if (operation != null && operation in effectOperations) {
+            return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+                val result = freshName()
+                PerformTerm(operation,
+                            arguments,
+                            ContLam(result, cont(VarAtom(result, expression.type))))
+            }
+        }
         val target = callTarget(expression.callee, expression.type, context, expression.span)
         requireStrict(target, expression.span)
         return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
@@ -366,6 +435,8 @@ class CpsLowering(private val program: CoreProgram) {
                                resultType)
                 }
                 is Binding.Field  -> throw unsupported(span, "calls to field values")
+                is Binding.State  -> throw unsupported(span, "calls to state values")
+                is Binding.Resume -> throw unsupported(span, "resume used indirectly")
                 is Binding.Local  -> throw unsupported(span, "calls to local values")
                 null              -> globalCallTarget(callee.name, resultType, span)
             }
@@ -519,6 +590,8 @@ class CpsLowering(private val program: CoreProgram) {
         is Binding.Local  -> VarAtom(atom.name, atom.type)
         is Binding.Field  -> FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type)
         is Binding.Method -> throw unsupported(atom.span, "method values")
+        is Binding.State  -> throw unsupported(atom.span, "state values")
+        is Binding.Resume -> throw unsupported(atom.span, "resume values")
         null              -> global(atom)
     }
 
