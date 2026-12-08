@@ -1,16 +1,13 @@
 package dev.natsu.command
 
 import dev.natsu.core.CoreDumper
-import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
 import dev.natsu.diagnostic.DiagnosticRenderer
 import dev.natsu.diagnostic.WarningLevel
-import dev.natsu.scope.Resolve
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ASTDumper
 import dev.natsu.syntax.Syntax
-import dev.natsu.type.TypeCheck
 import dev.natsu.runtime.Interpreter
 import dev.natsu.runtime.RuntimeError
 import java.io.File
@@ -75,25 +72,12 @@ fun main(args: Array<String>) {
         "core" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
-            val parsed = Syntax.parse(source)
-            val resolved = if (parsed.diagnostics.none { it.isError }) Resolve.resolve(source, parsed.module) else null
-            val checked = if (resolved != null && resolved.diagnostics.none { it.isError }) {
-                TypeCheck.check(resolved)
-            } else {
-                null
-            }
-            val diagnostics = parsed.diagnostics + resolved?.diagnostics.orEmpty() + checked?.diagnostics.orEmpty()
-            printDiagnostics(source, diagnostics)
-            if (diagnostics.any { it.isError }) {
+            val result = moduleLoader(path).load(source)
+            result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
+            if (result.hasErrors) {
                 exitProcess(1)
             }
-            try {
-                val program = CoreLowering(resolved!!, checked!!).lower()
-                println(CoreDumper().dump(program))
-            } catch (error: CoreLoweringException) {
-                printCoreError(source, error)
-                exitProcess(1)
-            }
+            println(CoreDumper().dump(result.program))
         }
         else -> {
             System.err.println("Unknown command: $command")

@@ -83,6 +83,7 @@ class ModuleLoader(private val readModule: (String) -> SourceFile?) {
             }
             try {
                 var dependencyFailed = false
+                val missing = linkedSetOf<String>()
                 module.usings.forEach { using ->
                     val dependency = when {
                         using.wildcard           -> using.path.text
@@ -101,10 +102,15 @@ class ModuleLoader(private val readModule: (String) -> SourceFile?) {
                         return@forEach
                     }
                     val dependencySource = readModule(dependency)
-                    if (dependencySource != null) {
-                        if (loadModule(dependencySource, dependency) == null) {
-                            dependencyFailed = true
+                    if (dependencySource == null) {
+                        if (missing.add(dependency)) {
+                            fail(source, "Module '$dependency' not found", using.span)
                         }
+                        dependencyFailed = true
+                        return@forEach
+                    }
+                    if (loadModule(dependencySource, dependency) == null) {
+                        dependencyFailed = true
                     }
                 }
                 if (dependencyFailed) {

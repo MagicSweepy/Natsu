@@ -24,6 +24,7 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
            private val out: PrintStream = System.out,
            private val err: PrintStream = System.err) {
     private val declarations = StringBuilder()
+    private val pending = StringBuilder()
     private var declarationCount = 0
     private var namespace = ""
     private var signatures: Map<String, FunctionSignature> = emptyMap()
@@ -33,23 +34,58 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
     fun start() {
         out.println("Natsu REPL (M3). Type :quit to exit.")
         while (true) {
-            out.print("natsu> ")
+            out.print(if (pending.isEmpty()) "natsu> " else "  ...> ")
             out.flush()
-            val line = input.readLine() ?: break
-            val text = line.trim()
-            when (text) {
-                ""            -> Unit
-                ":quit", ":q" -> return
-                ":help"       -> out.println("Enter declarations or expressions. :quit exits.")
-                else          -> evaluate(text)
+            val line = input.readLine()
+            if (line == null) {
+                if (pending.isNotEmpty()) {
+                    err.println("repl.nat: error: incomplete declaration")
+                }
+                return
             }
+            val text = line.trim()
+            if (text == ":quit" || text == ":q") {
+                return
+            }
+            if (text == ":help") {
+                out.println("Enter declarations or expressions. :quit exits; :cancel drops a pending multi-line entry.")
+                continue
+            }
+            if (pending.isNotEmpty() && text == ":cancel") {
+                pending.setLength(0)
+                continue
+            }
+            if (pending.isEmpty() && text.isEmpty()) {
+                continue
+            }
+            pending.append(line).append('\n')
+            if (incomplete(pending.toString())) {
+                continue
+            }
+            val entry = pending.toString()
+            pending.setLength(0)
+            evaluate(entry)
         }
+    }
+
+    private fun incomplete(text: String): Boolean {
+        val source = SourceFile("repl.nat", text)
+        val parsed = Syntax.parse(source)
+        if (parsed.diagnostics.any { it.warningLevel == WarningLevel.ERROR && it.message.contains("end of file") }) {
+            return true
+        }
+        if (parsed.diagnostics.none { it.warningLevel == WarningLevel.ERROR }) {
+            return false
+        }
+        val expression = Syntax.parse(SourceFile("repl.nat", "let __repl = $text"))
+        return expression.diagnostics.any { it.warningLevel == WarningLevel.ERROR && it.message.contains("end of file") }
     }
 
     private fun evaluate(text: String) {
         val standalone = parse(text)
-        if (standalone != null && standalone.diagnostics.isEmpty() &&
-            (standalone.module.declarations.isNotEmpty() || standalone.module.namespace != null)) {
+        if (standalone.diagnostics.isEmpty() &&
+            (standalone.module.declarations.isNotEmpty() || standalone.module.namespace != null ||
+                standalone.module.usings.isNotEmpty())) {
             declare(text)
         } else {
             evaluateExpression(text)
@@ -60,6 +96,13 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
         val source = SourceFile("repl.nat", declarations.toString() + text)
         val parsed = Syntax.parse(source)
         if (hasErrors(source, parsed.diagnostics)) {
+            return
+        }
+        if (parsed.module.usings.isNotEmpty()) {
+            val using = parsed.module.usings.first()
+            err.println(DiagnosticRenderer.render(source, Diagnostic(WarningLevel.ERROR,
+                                                                    "using is not supported in the REPL",
+                                                                    using.span)))
             return
         }
         val declared = parsed.module.namespace?.name?.text ?: ""
@@ -113,7 +156,10 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
         signatures = checked.signatures
         declarationCount = parsed.module.declarations.size
         namespace = declared
-        declarations.append(text).append('\n')
+        declarations.append(text)
+        if (!text.endsWith("\n")) {
+            declarations.append('\n')
+        }
     }
 
     private fun evaluateExpression(text: String) {
@@ -176,7 +222,7 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
         err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
     }
 
-    private fun parse(text: String): ParseResult? = Syntax.parse(SourceFile("repl.nat", text))
+    private fun parse(text: String): ParseResult = Syntax.parse(SourceFile("repl.nat", text))
 
     private fun hasErrors(source: SourceFile, diagnostics: List<Diagnostic>): Boolean {
         if (diagnostics.none { it.warningLevel == WarningLevel.ERROR }) {
