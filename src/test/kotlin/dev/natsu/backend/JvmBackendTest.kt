@@ -1,0 +1,250 @@
+package dev.natsu.backend
+
+import dev.natsu.test.TestPlatform
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class JvmBackendTest {
+    private fun assertBackendsAgree(text: String, input: String = "") {
+        val interpreted = TestPlatform.run(text, input)
+        val compiled = TestPlatform.runJvm(text, input)
+        assertEquals(interpreted.output, compiled.output)
+    }
+
+    @Test
+    fun `runs the hello world example`() {
+        TestPlatform.assertOutput(TestPlatform.runJvmExample("helloworld"), "Hello, World\n")
+    }
+
+    @Test
+    fun `runs functions arithmetic and matches`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def factorial(n: Int): Int = if (n <= 1) 1 else n * factorial(n - 1)
+
+            def classify(value: Int): String =
+              match (value) {
+                case 0 -> "zero"
+                case n if n < 0 -> "negative"
+                default -> "positive"
+              }
+
+            def main(): Unit @io = {
+              println("${'$'}{factorial(5)}")
+              println("${'$'}{classify(-2)} ${'$'}{classify(0)} ${'$'}{classify(7)}")
+              let pair = (1, "a")
+              let (left, right) = pair
+              println("${'$'}left-${'$'}right")
+              println("${'$'}{3.5 * 2.0}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs classes inheritance and traits`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            trait Greeter {
+              def greet(name: String): String = "hello ${'$'}name"
+            }
+
+            open class Base(let x: Int) {
+              open def describe(): String = "base ${'$'}x"
+            }
+
+            class Child(x: Int, let y: Int) :: Base(x), Greeter {
+              override def describe(): String = super.describe() + " child ${'$'}y"
+            }
+
+            def main(): Unit @io = {
+              let child = Child(1, 2)
+              println(child.describe())
+              let greeter: Greeter = child
+              println(greeter.greet("natsu"))
+              println("${'$'}{child.x}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs enums and constructor patterns`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            enum Shape {
+              case Circle(radius: Int)
+              case Square(side: Int)
+              case Empty
+            }
+
+            def area(shape: Shape): Int =
+              match (shape) {
+                case Circle(radius) -> radius * radius
+                case Square(side) -> side * side
+                case Empty -> 0
+              }
+
+            def main(): Unit @io = {
+              println("${'$'}{area(Circle(2))} ${'$'}{area(Square(3))} ${'$'}{area(Empty)}")
+              println("${'$'}{Circle(2)} ${'$'}{Empty}")
+              println("${'$'}{Circle(2) == Circle(2)} ${'$'}{Circle(2) == Empty}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs multi-module programs`() {
+        val sources = TestPlatform.sources(
+            "app.util" to """
+                namespace app.util
+
+                enum Color {
+                  case Red
+                  case Blue
+                }
+
+                open class Box(let value: Int) {
+                  open def doubled(): Int = value * 2
+                }
+
+                class FancyBox(value: Int) :: Box(value) {
+                  override def doubled(): Int = super.doubled() + 1
+                }
+
+                def add(a: Int, b: Int): Int = a + b
+            """.trimIndent(),
+            "app.main" to """
+                namespace app.main
+
+                using app.util.*
+
+                def main(): Unit @io = {
+                  println("${'$'}{add(1, 2)}")
+                  println("${'$'}{Red}")
+                  let box = FancyBox(5)
+                  println("${'$'}{box.doubled()}")
+                }
+            """.trimIndent(),
+        )
+        val interpreted = TestPlatform.runModule(sources, "app.main")
+        val compiled = TestPlatform.runJvmModule(sources, "app.main")
+        assertEquals(interpreted.output, compiled.output)
+    }
+
+    @Test
+    fun `calls methods on computed receivers`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            class Point(let x: Int, let y: Int) {
+              def sum(): Int = x + y
+            }
+
+            def make(): Point = Point(10, 20)
+
+            def main(): Unit @io = {
+              println("${'$'}{Point(1, 2).sum()}")
+              println("${'$'}{make().sum()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs programs without a namespace`() {
+        assertBackendsAgree(
+            """
+            def main(): Unit @io = {
+              println("plain")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs top-level values`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            let greeting: String = "hello"
+
+            def message(): String = "${'$'}greeting world"
+
+            def main(): Unit @io = {
+              println(message())
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `reads standard input`() {
+        TestPlatform.assertOutput(
+            TestPlatform.runJvm(
+                """
+                namespace demo
+
+                def main(): Unit @io = {
+                  let name = readln()
+                  println("hi ${'$'}name")
+                }
+                """.trimIndent(),
+                input = "Natsu\n",
+            ),
+            "hi Natsu\n",
+        )
+    }
+
+    @Test
+    fun `reports unsupported effects`() {
+        val error = assertFailsWith<JvmBackendException> {
+            TestPlatform.compileJvm(
+                """
+                namespace demo
+
+                effect ask {
+                  def ask(): Int
+                }
+
+                def main(): Unit @io = {
+                  let answer = handle {
+                    ask() + 1
+                  } with {
+                    ask() -> resume(41)
+                  }
+                  println("${'$'}answer")
+                }
+                """.trimIndent(),
+            )
+        }
+        assertTrue(error.message?.contains("does not support") == true, error.message)
+    }
+
+    @Test
+    fun `emits class file version 52`() {
+        val classes = TestPlatform.compileJvm(
+            """
+            namespace demo
+
+            def main(): Unit @io = {
+              println("hello")
+            }
+            """.trimIndent(),
+        )
+        val bytes = classes.entries.single { it.key.endsWith("/Module") }.value
+        val major = ((bytes[6].toInt() and 0xff) shl 8) or (bytes[7].toInt() and 0xff)
+        assertEquals(52, major)
+    }
+}

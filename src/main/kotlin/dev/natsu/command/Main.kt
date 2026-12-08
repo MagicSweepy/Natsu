@@ -1,5 +1,7 @@
 package dev.natsu.command
 
+import dev.natsu.backend.JvmBackend
+import dev.natsu.backend.JvmBackendException
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
@@ -27,7 +29,7 @@ fun main(args: Array<String>) {
 
     when (val command = args[0]) {
         "--version", "-v" -> {
-            println("natsu $VERSION (M3)")
+            println("natsu $VERSION (M4a)")
         }
         "--help", "-h", "help" -> printUsage()
         "check" -> {
@@ -41,21 +43,44 @@ fun main(args: Array<String>) {
             println("OK ${source.path}")
         }
         "run" -> {
-            val path = requireFile(args, command)
+            val options = runOptions(args)
+            val path = options.path
             val source = readSource(path) ?: exitProcess(2)
             val result = moduleLoader(path).load(source)
             result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
             if (result.hasErrors) {
                 exitProcess(1)
             }
-            try {
-                Interpreter(result.program).execute(result.rootMain)
-            } catch (error: RuntimeError) {
-                printRuntimeError(result.sourceOf(error.span) ?: source, error)
-                exitProcess(1)
-            } catch (error: CoreLoweringException) {
-                printCoreError(source, error)
-                exitProcess(1)
+            when (options.backend) {
+                "interp" -> {
+                    try {
+                        Interpreter(result.program).execute(result.rootMain)
+                    } catch (error: RuntimeError) {
+                        printRuntimeError(result.sourceOf(error.span) ?: source, error)
+                        exitProcess(1)
+                    } catch (error: CoreLoweringException) {
+                        printCoreError(source, error)
+                        exitProcess(1)
+                    }
+                }
+                "jvm"    -> {
+                    val backend = JvmBackend(result.program)
+                    try {
+                        val classes = backend.compile()
+                        options.dumpClasses?.let { directory -> backend.dump(classes, File(directory)) }
+                        backend.run(classes, result.rootMain)
+                    } catch (error: JvmBackendException) {
+                        printBackendError(result.sourceOf(error.span) ?: source, error)
+                        exitProcess(1)
+                    } catch (error: RuntimeException) {
+                        System.err.println("${source.path}: error: ${error.message}")
+                        exitProcess(1)
+                    }
+                }
+                else     -> {
+                    System.err.println("Unknown backend: ${options.backend}")
+                    exitProcess(2)
+                }
             }
         }
         "repl" -> Repl().start()
@@ -85,6 +110,34 @@ fun main(args: Array<String>) {
             exitProcess(2)
         }
     }
+}
+
+private data class RunOptions(val path: String, val backend: String, val dumpClasses: String?)
+
+private fun runOptions(args: Array<String>): RunOptions {
+    var path: String? = null
+    var backend = "interp"
+    var dumpClasses: String? = null
+    args.drop(1).forEach { argument ->
+        when {
+            argument.startsWith("--backend=")      -> backend = argument.substringAfter('=')
+            argument.startsWith("--dump-classes=") -> dumpClasses = argument.substringAfter('=')
+            argument.startsWith("--")              -> {
+                System.err.println("Unknown option: $argument")
+                exitProcess(2)
+            }
+            path == null                           -> path = argument
+            else                                   -> {
+                System.err.println("Unexpected argument: $argument")
+                exitProcess(2)
+            }
+        }
+    }
+    if (path == null) {
+        System.err.println("run requires a .nat file path")
+        exitProcess(2)
+    }
+    return RunOptions(path, backend, dumpClasses)
 }
 
 private fun requireFile(args: Array<String>, command: String): String {
@@ -153,6 +206,16 @@ private fun printCoreError(source: SourceFile, error: CoreLoweringException) {
     System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
 }
 
+private fun printBackendError(source: SourceFile, error: JvmBackendException) {
+    val span = error.span
+    if (span == null) {
+        System.err.println("${source.path}: error: ${error.message}")
+        return
+    }
+    val position = source.position(span.start)
+    System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
+}
+
 private fun configureUtf8Console() {
     System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
     System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
@@ -165,7 +228,8 @@ private fun printUsage() {
 
         Usage:
           natsu check <file.nat>   lex, parse, resolve and type check
-          natsu run <file.nat>     check and run main
+          natsu run [--backend=interp|jvm] [--dump-classes=<dir>] <file.nat>
+                                   check and run main
           natsu repl               interactive expressions and declarations
           natsu parse <file.nat>   print AST
           natsu core <file.nat>    print typed ANF core

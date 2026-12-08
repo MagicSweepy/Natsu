@@ -1,0 +1,846 @@
+package dev.natsu.backend
+
+import dev.natsu.backend.ir.Abi
+import dev.natsu.backend.ir.Atom
+import dev.natsu.backend.ir.BinaryOperatorPrim
+import dev.natsu.backend.ir.BoolAtom
+import dev.natsu.backend.ir.BoxAtom
+import dev.natsu.backend.ir.BuiltinCall
+import dev.natsu.backend.ir.CallTerm
+import dev.natsu.backend.ir.CastAtom
+import dev.natsu.backend.ir.CharAtom
+import dev.natsu.backend.ir.ClassConstruction
+import dev.natsu.backend.ir.Cont
+import dev.natsu.backend.ir.ContLam
+import dev.natsu.backend.ir.ContVar
+import dev.natsu.backend.ir.CpsClass
+import dev.natsu.backend.ir.CpsEnum
+import dev.natsu.backend.ir.CpsEnumCase
+import dev.natsu.backend.ir.CpsFunction
+import dev.natsu.backend.ir.CpsMethod
+import dev.natsu.backend.ir.CpsParam
+import dev.natsu.backend.ir.CpsProgram
+import dev.natsu.backend.ir.CpsTrait
+import dev.natsu.backend.ir.CpsValue
+import dev.natsu.backend.ir.DoubleAtom
+import dev.natsu.backend.ir.EnumAtom
+import dev.natsu.backend.ir.EnumConstruction
+import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.GlobalAtom
+import dev.natsu.backend.ir.IfTerm
+import dev.natsu.backend.ir.IndexAtom
+import dev.natsu.backend.ir.IntAtom
+import dev.natsu.backend.ir.InterpolationPart
+import dev.natsu.backend.ir.LetTerm
+import dev.natsu.backend.ir.LiteralPatternTerm
+import dev.natsu.backend.ir.MatchTerm
+import dev.natsu.backend.ir.MethodCall
+import dev.natsu.backend.ir.OrPatternTerm
+import dev.natsu.backend.ir.PatternTerm
+import dev.natsu.backend.ir.PrimAtom
+import dev.natsu.backend.ir.ReturnTerm
+import dev.natsu.backend.ir.SelfAtom
+import dev.natsu.backend.ir.StaticCall
+import dev.natsu.backend.ir.StringAtom
+import dev.natsu.backend.ir.SuperCall
+import dev.natsu.backend.ir.Term
+import dev.natsu.backend.ir.TextPart
+import dev.natsu.backend.ir.TupleAtom
+import dev.natsu.backend.ir.TuplePatternTerm
+import dev.natsu.backend.ir.UnaryOperatorPrim
+import dev.natsu.backend.ir.UnboxAtom
+import dev.natsu.backend.ir.UnitAtom
+import dev.natsu.backend.ir.VarAtom
+import dev.natsu.backend.ir.VariablePatternTerm
+import dev.natsu.backend.ir.WildcardPatternTerm
+import dev.natsu.type.TApp
+import dev.natsu.type.TConst
+import dev.natsu.type.Type
+import dev.natsu.type.TypeOps
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Label
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes.AALOAD
+import org.objectweb.asm.Opcodes.AASTORE
+import org.objectweb.asm.Opcodes.ACC_ABSTRACT
+import org.objectweb.asm.Opcodes.ACC_INTERFACE
+import org.objectweb.asm.Opcodes.ACC_PRIVATE
+import org.objectweb.asm.Opcodes.ACC_PUBLIC
+import org.objectweb.asm.Opcodes.ACC_STATIC
+import org.objectweb.asm.Opcodes.ACC_SUPER
+import org.objectweb.asm.Opcodes.ACONST_NULL
+import org.objectweb.asm.Opcodes.ALOAD
+import org.objectweb.asm.Opcodes.ANEWARRAY
+import org.objectweb.asm.Opcodes.ARETURN
+import org.objectweb.asm.Opcodes.ARRAYLENGTH
+import org.objectweb.asm.Opcodes.ASTORE
+import org.objectweb.asm.Opcodes.CHECKCAST
+import org.objectweb.asm.Opcodes.DUP
+import org.objectweb.asm.Opcodes.GETFIELD
+import org.objectweb.asm.Opcodes.GETSTATIC
+import org.objectweb.asm.Opcodes.GOTO
+import org.objectweb.asm.Opcodes.ICONST_0
+import org.objectweb.asm.Opcodes.ICONST_1
+import org.objectweb.asm.Opcodes.ICONST_M1
+import org.objectweb.asm.Opcodes.IFEQ
+import org.objectweb.asm.Opcodes.IF_ACMPEQ
+import org.objectweb.asm.Opcodes.IF_ICMPNE
+import org.objectweb.asm.Opcodes.ILOAD
+import org.objectweb.asm.Opcodes.INSTANCEOF
+import org.objectweb.asm.Opcodes.INVOKEINTERFACE
+import org.objectweb.asm.Opcodes.INVOKESPECIAL
+import org.objectweb.asm.Opcodes.INVOKESTATIC
+import org.objectweb.asm.Opcodes.INVOKEVIRTUAL
+import org.objectweb.asm.Opcodes.IRETURN
+import org.objectweb.asm.Opcodes.LCONST_0
+import org.objectweb.asm.Opcodes.LCONST_1
+import org.objectweb.asm.Opcodes.NEW
+import org.objectweb.asm.Opcodes.POP
+import org.objectweb.asm.Opcodes.PUTFIELD
+import org.objectweb.asm.Opcodes.PUTSTATIC
+import org.objectweb.asm.Opcodes.RETURN
+import org.objectweb.asm.Opcodes.V1_8
+
+class JvmCodegen(private val program: CpsProgram) {
+    private data class CaseInfo(val enumName: String, val tag: Int, val case: CpsEnumCase)
+
+    private data class ModuleDecl(val namespace: String,
+                                  val functions: List<CpsFunction>,
+                                  val values: List<CpsValue>)
+
+    private val classes: Map<String, CpsClass> = program.classes.associateBy { it.name }
+    private val traits: Map<String, CpsTrait> = program.traits.associateBy { it.name }
+    private val enums: Map<String, CpsEnum> = program.enums.associateBy { it.name }
+    private val functions: Map<String, CpsFunction> = program.functions.associateBy { it.name }
+    private val values: Map<String, CpsValue> = program.values.associateBy { it.name }
+    private val enumCases: Map<String, CaseInfo> = linkedMapOf<String, CaseInfo>().also { cases ->
+        program.enums.forEach { declaration ->
+            declaration.cases.forEach { case -> cases[case.name] = CaseInfo(declaration.name, case.tag, case) }
+        }
+    }
+
+    private companion object {
+        const val OBJECT = "java/lang/Object"
+        const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
+        const val RUNTIME = "dev/natsu/backend/runtime/NatsuRuntime"
+    }
+
+    fun compile(): Map<String, ByteArray> {
+        program.functions.forEach { checkDirect(it.name, it.abi) }
+        program.classes.forEach { declaration -> declaration.methods.forEach { checkDirect(it.name, it.abi) } }
+        program.traits.forEach { declaration -> declaration.methods.forEach { checkDirect(it.name, it.abi) } }
+        program.enums.forEach { declaration -> declaration.methods.forEach { checkDirect(it.name, it.abi) } }
+
+        val bytes = linkedMapOf<String, ByteArray>()
+        program.classes.forEach { bytes[internal(it.name)] = classBytes(it) }
+        program.traits.forEach { bytes[internal(it.name)] = traitBytes(it) }
+        program.enums.forEach { bytes[internal(it.name)] = enumBytes(it) }
+        moduleDeclarations().forEach { declaration -> bytes[JvmNames.module(declaration.namespace)] = moduleBytes(declaration) }
+        return bytes
+    }
+
+    private fun checkDirect(name: String, abi: Abi) {
+        if (abi == Abi.CPS)
+            throw JvmBackendException("The JVM backend needs the CPS ABI for '$name', which is not implemented yet (TODO)")
+    }
+
+    private fun moduleDeclarations(): List<ModuleDecl> {
+        val declarations = linkedMapOf<String, ModuleDecl>()
+        fun add(namespace: String) {
+            declarations.getOrPut(namespace) {
+                ModuleDecl(namespace,
+                           program.functions.filter { JvmNames.split(it.name).first == namespace },
+                           program.values.filter { JvmNames.split(it.name).first == namespace })
+            }
+        }
+        program.functions.forEach { add(JvmNames.split(it.name).first) }
+        program.values.forEach { add(JvmNames.split(it.name).first) }
+        return declarations.values.toList()
+    }
+
+    private fun internal(qualified: String): String = JvmNames.type(qualified)
+
+    private fun local(qualified: String): String = JvmNames.split(qualified).second
+
+    private fun namespace(qualified: String): String = JvmNames.split(qualified).first
+
+    private fun writer(): ClassWriter = object : ClassWriter(COMPUTE_FRAMES or COMPUTE_MAXS) {
+        override fun getCommonSuperClass(type1: String, type2: String): String = OBJECT
+    }
+
+    private fun classBytes(declaration: CpsClass): ByteArray {
+        val internal = internal(declaration.name)
+        val superName = declaration.parent?.let { internal(it.name) } ?: OBJECT
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, superName, declaration.traits.map { internal(it) }.toTypedArray())
+        declaration.fields.forEach { field ->
+            writer.visitField(ACC_PUBLIC, field.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        declaration.constructorFields.forEach { field ->
+            writer.visitField(ACC_PUBLIC, field.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        emitConstructor(writer, declaration)
+        declaration.methods.forEach { method ->
+            val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
+            instanceMethod(writer, method, context)
+        }
+        writer.visitEnd()
+        return writer.toByteArray()
+    }
+
+    private fun emitConstructor(writer: ClassWriter, declaration: CpsClass) {
+        val parameters = declaration.params.size
+        val visitor = writer.visitMethod(ACC_PUBLIC, "<init>", constructorDescriptor(parameters), null, null)
+        visitor.visitCode()
+        visitor.visitVarInsn(ALOAD, 0)
+        val parent = declaration.parent
+        if (parent != null) {
+            val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = parameters + 1)
+            context.bindParameters(declaration.params)
+            parent.arguments.forEach { emitTerm(visitor, it, context, valueMode = true) }
+            visitor.visitMethodInsn(INVOKESPECIAL, internal(parent.name), "<init>", constructorDescriptor(parent.arguments.size), false)
+        } else {
+            visitor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
+        }
+        val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = parameters + 1)
+        context.bindParameters(declaration.params)
+        declaration.params.forEachIndexed { index, parameter ->
+            if (declaration.constructorFields.any { it.name == parameter.name }) {
+                visitor.visitVarInsn(ALOAD, 0)
+                visitor.visitVarInsn(ALOAD, index + 1)
+                visitor.visitFieldInsn(PUTFIELD, internal(declaration.name), parameter.name, OBJECT_DESCRIPTOR)
+            }
+        }
+        declaration.fields.forEach { field ->
+            visitor.visitVarInsn(ALOAD, 0)
+            emitTerm(visitor, field.initializer, context, valueMode = true)
+            visitor.visitFieldInsn(PUTFIELD, internal(declaration.name), field.name, OBJECT_DESCRIPTOR)
+        }
+        visitor.visitInsn(RETURN)
+        visitor.visitMaxs(0, 0)
+        visitor.visitEnd()
+    }
+
+    private fun traitBytes(declaration: CpsTrait): ByteArray {
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_INTERFACE or ACC_ABSTRACT, internal(declaration.name), null, OBJECT, null)
+        declaration.methods.forEach { method ->
+            val visitor = writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptor(method.params.size), null, null)
+            visitor.visitCode()
+            val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = method.params.size + 1)
+            context.bindParameters(method.params)
+            emitTerm(visitor, method.body, context, valueMode = false)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        writer.visitEnd()
+        return writer.toByteArray()
+    }
+
+    private fun enumBytes(declaration: CpsEnum): ByteArray {
+        val internal = internal(declaration.name)
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, OBJECT, declaration.traits.map { internal(it) }.toTypedArray())
+        writer.visitField(ACC_PUBLIC, "tag", "I", null, null).visitEnd()
+        writer.visitField(ACC_PUBLIC, "fields", "[Ljava/lang/Object;", null, null).visitEnd()
+
+        val constructor = writer.visitMethod(ACC_PRIVATE, "<init>", "(I[Ljava/lang/Object;)V", null, null)
+        constructor.visitCode()
+        constructor.visitVarInsn(ALOAD, 0)
+        constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
+        constructor.visitVarInsn(ALOAD, 0)
+        constructor.visitVarInsn(ILOAD, 1)
+        constructor.visitFieldInsn(PUTFIELD, internal, "tag", "I")
+        constructor.visitVarInsn(ALOAD, 0)
+        constructor.visitVarInsn(ALOAD, 2)
+        constructor.visitFieldInsn(PUTFIELD, internal, "fields", "[Ljava/lang/Object;")
+        constructor.visitInsn(RETURN)
+        constructor.visitMaxs(0, 0)
+        constructor.visitEnd()
+
+        declaration.cases.forEach { case ->
+            val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(case.name), methodDescriptor(case.fields.size), null, null)
+            visitor.visitCode()
+            visitor.visitTypeInsn(NEW, internal)
+            visitor.visitInsn(DUP)
+            pushInt(visitor, case.tag)
+            pushInt(visitor, case.fields.size)
+            visitor.visitTypeInsn(ANEWARRAY, OBJECT)
+            case.fields.forEachIndexed { index, _ ->
+                visitor.visitInsn(DUP)
+                pushInt(visitor, index)
+                visitor.visitVarInsn(ALOAD, index)
+                visitor.visitInsn(AASTORE)
+            }
+            visitor.visitMethodInsn(INVOKESPECIAL, internal, "<init>", "(I[Ljava/lang/Object;)V", false)
+            visitor.visitInsn(ARETURN)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        declaration.methods.forEach { method ->
+            val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = method.params.size + 1)
+            context.bindParameters(method.params)
+            instanceMethod(writer, method, context)
+        }
+        enumToString(writer, internal, declaration)
+        enumEquals(writer, internal, declaration)
+        writer.visitEnd()
+        return writer.toByteArray()
+    }
+
+    private fun enumEquals(writer: ClassWriter, internal: String, declaration: CpsEnum) {
+        if (declaration.methods.any { it.name == "equals" }) return
+        val visitor = writer.visitMethod(ACC_PUBLIC, "equals", "(Ljava/lang/Object;)Z", null, null)
+        visitor.visitCode()
+        val same = Label()
+        val fail = Label()
+        visitor.visitVarInsn(ALOAD, 0)
+        visitor.visitVarInsn(ALOAD, 1)
+        visitor.visitJumpInsn(IF_ACMPEQ, same)
+        visitor.visitVarInsn(ALOAD, 1)
+        visitor.visitTypeInsn(INSTANCEOF, internal)
+        visitor.visitJumpInsn(IFEQ, fail)
+        visitor.visitVarInsn(ALOAD, 1)
+        visitor.visitTypeInsn(CHECKCAST, internal)
+        visitor.visitVarInsn(ASTORE, 2)
+        visitor.visitVarInsn(ALOAD, 0)
+        visitor.visitFieldInsn(GETFIELD, internal, "tag", "I")
+        visitor.visitVarInsn(ALOAD, 2)
+        visitor.visitFieldInsn(GETFIELD, internal, "tag", "I")
+        visitor.visitJumpInsn(IF_ICMPNE, fail)
+        visitor.visitVarInsn(ALOAD, 0)
+        visitor.visitFieldInsn(GETFIELD, internal, "fields", "[Ljava/lang/Object;")
+        visitor.visitVarInsn(ALOAD, 2)
+        visitor.visitFieldInsn(GETFIELD, internal, "fields", "[Ljava/lang/Object;")
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "valuesEqual", "(Ljava/lang/Object;Ljava/lang/Object;)Z", false)
+        visitor.visitInsn(IRETURN)
+        visitor.visitLabel(same)
+        visitor.visitInsn(ICONST_1)
+        visitor.visitInsn(IRETURN)
+        visitor.visitLabel(fail)
+        visitor.visitInsn(ICONST_0)
+        visitor.visitInsn(IRETURN)
+        visitor.visitMaxs(0, 0)
+        visitor.visitEnd()
+    }
+
+    private fun enumToString(writer: ClassWriter, internal: String, declaration: CpsEnum) {
+        if (declaration.methods.any { it.name == "toString" }) return
+        val visitor = writer.visitMethod(ACC_PUBLIC, "toString", "()Ljava/lang/String;", null, null)
+        visitor.visitCode()
+        declaration.cases.forEach { case ->
+            val next = Label()
+            visitor.visitVarInsn(ALOAD, 0)
+            visitor.visitFieldInsn(GETFIELD, internal, "tag", "I")
+            pushInt(visitor, case.tag)
+            visitor.visitJumpInsn(IF_ICMPNE, next)
+            if (case.fields.isEmpty()) {
+                visitor.visitLdcInsn(local(case.name))
+                visitor.visitInsn(ARETURN)
+            } else {
+                visitor.visitTypeInsn(NEW, "java/lang/StringBuilder")
+                visitor.visitInsn(DUP)
+                visitor.visitMethodInsn(INVOKESPECIAL, "java/lang/StringBuilder", "<init>", "()V", false)
+                appendString(visitor, local(case.name))
+                appendString(visitor, "(")
+                case.fields.forEachIndexed { index, _ ->
+                    if (index > 0) appendString(visitor, ", ")
+                    visitor.visitVarInsn(ALOAD, 0)
+                    visitor.visitFieldInsn(GETFIELD, internal, "fields", "[Ljava/lang/Object;")
+                    pushInt(visitor, index)
+                    visitor.visitInsn(AALOAD)
+                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "render", "(Ljava/lang/Object;)Ljava/lang/String;", false)
+                    visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
+                }
+                appendString(visitor, ")")
+                visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false)
+                visitor.visitInsn(ARETURN)
+            }
+            visitor.visitLabel(next)
+        }
+        visitor.visitLdcInsn("?")
+        visitor.visitInsn(ARETURN)
+        visitor.visitMaxs(0, 0)
+        visitor.visitEnd()
+    }
+
+    private fun appendString(visitor: MethodVisitor, text: String) {
+        visitor.visitLdcInsn(text)
+        visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
+    }
+
+    private fun instanceMethod(writer: ClassWriter, method: CpsMethod, context: Context) {
+        val visitor = writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptor(method.params.size), null, null)
+        visitor.visitCode()
+        context.bindParameters(method.params)
+        emitTerm(visitor, method.body, context, valueMode = false)
+        visitor.visitMaxs(0, 0)
+        visitor.visitEnd()
+    }
+
+    private fun moduleBytes(declaration: ModuleDecl): ByteArray {
+        val internal = JvmNames.module(declaration.namespace)
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, OBJECT, null)
+        declaration.values.forEach { value ->
+            writer.visitField(ACC_PUBLIC or ACC_STATIC, local(value.name), OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        if (declaration.values.isNotEmpty()) {
+            val visitor = writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null)
+            visitor.visitCode()
+            val context = Context(null, instance = false, slots = mutableMapOf(), nextSlot = 0)
+            declaration.values.forEach { value ->
+                emitTerm(visitor, value.initializer, context, valueMode = true)
+                visitor.visitFieldInsn(PUTSTATIC, internal, local(value.name), OBJECT_DESCRIPTOR)
+            }
+            visitor.visitInsn(RETURN)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        declaration.functions.forEach { function ->
+            val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), methodDescriptor(function.params.size), null, null)
+            visitor.visitCode()
+            val context = Context(null, instance = false, slots = mutableMapOf(), nextSlot = 0)
+            context.bindParameters(function.params)
+            emitTerm(visitor, function.body, context, valueMode = false)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        val main = declaration.functions.firstOrNull { local(it.name) == "main" && it.params.isEmpty() }
+        if (main != null) {
+            val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "main", "([Ljava/lang/String;)V", null, null)
+            visitor.visitCode()
+            visitor.visitMethodInsn(INVOKESTATIC, internal, "main", methodDescriptor(0), false)
+            visitor.visitInsn(POP)
+            visitor.visitInsn(RETURN)
+            visitor.visitMaxs(0, 0)
+            visitor.visitEnd()
+        }
+        writer.visitEnd()
+        return writer.toByteArray()
+    }
+
+    private inner class Context(val className: String?,
+                                val instance: Boolean,
+                                val slots: MutableMap<String, Int>,
+                                var nextSlot: Int) {
+        fun bindParameters(params: List<CpsParam>) {
+            params.forEachIndexed { index, parameter ->
+                slots[parameter.name] = if (instance) index + 1 else index
+            }
+            nextSlot = params.size + if (instance) 1 else 0
+        }
+
+        fun slot(name: String): Int = slots[name]
+            ?: throw JvmBackendException("Unknown local '$name' (TODO)")
+
+        fun allocate(name: String): Int {
+            slots[name]?.let { return it }
+            val slot = nextSlot++
+            slots[name] = slot
+            return slot
+        }
+
+        fun temporary(): Int = nextSlot++
+    }
+
+    private fun emitTerm(visitor: MethodVisitor, term: Term, context: Context, valueMode: Boolean) {
+        when (term) {
+            is ReturnTerm     -> {
+                emitAtom(visitor, term.atom, context)
+                if (!valueMode) visitor.visitInsn(ARETURN)
+            }
+            is LetTerm        -> {
+                emitAtom(visitor, term.atom, context)
+                visitor.visitVarInsn(ASTORE, context.allocate(term.name))
+                emitTerm(visitor, term.body, context, valueMode)
+            }
+            is IfTerm         -> emitIf(visitor, term, context, valueMode)
+            is MatchTerm      -> emitMatch(visitor, term, context, valueMode)
+            is CallTerm       -> {
+                emitCall(visitor, term, context)
+                emitContinuation(visitor, term.continuation, context, valueMode)
+            }
+        }
+    }
+
+    private fun emitIf(visitor: MethodVisitor, term: IfTerm, context: Context, valueMode: Boolean) {
+        val elseLabel = Label()
+        val end = Label()
+        emitAtom(visitor, term.condition, context)
+        emitBooleanTest(visitor)
+        visitor.visitJumpInsn(IFEQ, elseLabel)
+        emitTerm(visitor, term.thenTerm, context, valueMode)
+        if (valueMode) visitor.visitJumpInsn(GOTO, end)
+        visitor.visitLabel(elseLabel)
+        emitTerm(visitor, term.elseTerm, context, valueMode)
+        if (valueMode) visitor.visitLabel(end)
+    }
+
+    private fun emitMatch(visitor: MethodVisitor, term: MatchTerm, context: Context, valueMode: Boolean) {
+        val scrutinee = context.temporary()
+        emitAtom(visitor, term.scrutinee, context)
+        visitor.visitVarInsn(ASTORE, scrutinee)
+        val end = Label()
+        term.branches.forEach { branch ->
+            val next = Label()
+            branch.pattern?.let { emitPattern(visitor, it, context, scrutinee, next) }
+            branch.guard?.let { guard ->
+                emitTerm(visitor, guard, context, valueMode = true)
+                emitBooleanTest(visitor)
+                visitor.visitJumpInsn(IFEQ, next)
+            }
+            emitTerm(visitor, branch.body, context, valueMode)
+            if (valueMode) visitor.visitJumpInsn(GOTO, end)
+            visitor.visitLabel(next)
+        }
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "()Ljava/lang/Object;", false)
+        if (!valueMode) visitor.visitInsn(ARETURN)
+        if (valueMode) visitor.visitLabel(end)
+    }
+
+    private fun emitPattern(visitor: MethodVisitor,
+                            pattern: PatternTerm,
+                            context: Context,
+                            slot: Int,
+                            fail: Label) {
+        when (pattern) {
+            WildcardPatternTerm      -> Unit
+            is VariablePatternTerm   -> {
+                visitor.visitVarInsn(ALOAD, slot)
+                visitor.visitVarInsn(ASTORE, context.allocate(pattern.name))
+            }
+            is LiteralPatternTerm    -> {
+                visitor.visitVarInsn(ALOAD, slot)
+                emitAtom(visitor, pattern.atom, context)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "equal", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false)
+                emitBooleanTest(visitor)
+                visitor.visitJumpInsn(IFEQ, fail)
+            }
+            is TuplePatternTerm      -> emitTuplePattern(visitor, pattern, context, slot, fail)
+            is OrPatternTerm         -> emitOrPattern(visitor, pattern, context, slot, fail)
+            is dev.natsu.backend.ir.ConstructorPatternTerm -> emitConstructorPattern(visitor, pattern, context, slot, fail)
+        }
+    }
+
+    private fun emitTuplePattern(visitor: MethodVisitor,
+                                 pattern: TuplePatternTerm,
+                                 context: Context,
+                                 slot: Int,
+                                 fail: Label) {
+        val array = context.temporary()
+        visitor.visitVarInsn(ALOAD, slot)
+        visitor.visitTypeInsn(CHECKCAST, "[Ljava/lang/Object;")
+        visitor.visitVarInsn(ASTORE, array)
+        visitor.visitVarInsn(ALOAD, array)
+        visitor.visitInsn(ARRAYLENGTH)
+        pushInt(visitor, pattern.elements.size)
+        visitor.visitJumpInsn(IF_ICMPNE, fail)
+        pattern.elements.forEachIndexed { index, element ->
+            val child = context.temporary()
+            visitor.visitVarInsn(ALOAD, array)
+            pushInt(visitor, index)
+            visitor.visitInsn(AALOAD)
+            visitor.visitVarInsn(ASTORE, child)
+            emitPattern(visitor, element, context, child, fail)
+        }
+    }
+
+    private fun emitConstructorPattern(visitor: MethodVisitor,
+                                       pattern: dev.natsu.backend.ir.ConstructorPatternTerm,
+                                       context: Context,
+                                       slot: Int,
+                                       fail: Label) {
+        val internal = internal(pattern.enumName)
+        visitor.visitVarInsn(ALOAD, slot)
+        visitor.visitTypeInsn(CHECKCAST, internal)
+        visitor.visitFieldInsn(GETFIELD, internal, "tag", "I")
+        pushInt(visitor, pattern.tag)
+        visitor.visitJumpInsn(IF_ICMPNE, fail)
+        val fields = context.temporary()
+        visitor.visitVarInsn(ALOAD, slot)
+        visitor.visitTypeInsn(CHECKCAST, internal)
+        visitor.visitFieldInsn(GETFIELD, internal, "fields", "[Ljava/lang/Object;")
+        visitor.visitVarInsn(ASTORE, fields)
+        pattern.arguments.forEachIndexed { index, argument ->
+            val child = context.temporary()
+            visitor.visitVarInsn(ALOAD, fields)
+            pushInt(visitor, index)
+            visitor.visitInsn(AALOAD)
+            visitor.visitVarInsn(ASTORE, child)
+            emitPattern(visitor, argument, context, child, fail)
+        }
+    }
+
+    private fun emitOrPattern(visitor: MethodVisitor,
+                              pattern: OrPatternTerm,
+                              context: Context,
+                              slot: Int,
+                              fail: Label) {
+        if (pattern.alternatives.isEmpty()) {
+            visitor.visitJumpInsn(GOTO, fail)
+            return
+        }
+        val done = Label()
+        pattern.alternatives.dropLast(1).forEach { alternative ->
+            val next = Label()
+            emitPattern(visitor, alternative, context, slot, next)
+            visitor.visitJumpInsn(GOTO, done)
+            visitor.visitLabel(next)
+        }
+        emitPattern(visitor, pattern.alternatives.last(), context, slot, fail)
+        visitor.visitLabel(done)
+    }
+
+    private fun emitContinuation(visitor: MethodVisitor, continuation: Cont, context: Context, valueMode: Boolean) {
+        when (continuation) {
+            is ContLam -> {
+                visitor.visitVarInsn(ASTORE, context.allocate(continuation.param))
+                emitTerm(visitor, continuation.body, context, valueMode)
+            }
+            is ContVar ->
+                throw JvmBackendException("Continuation variables need the CPS ABI, which is not implemented yet (TODO)")
+        }
+    }
+
+    private fun emitCall(visitor: MethodVisitor, term: CallTerm, context: Context) {
+        val target = term.target
+        when (target) {
+            is StaticCall         -> {
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESTATIC,
+                                        JvmNames.module(namespace(target.name)),
+                                        local(target.name),
+                                        methodDescriptor(term.arguments.size),
+                                        false)
+            }
+            is BuiltinCall        -> emitBuiltin(visitor, target, term, context)
+            is ClassConstruction  -> {
+                val internal = internal(target.name)
+                visitor.visitTypeInsn(NEW, internal)
+                visitor.visitInsn(DUP)
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESPECIAL, internal, "<init>", constructorDescriptor(term.arguments.size), false)
+            }
+            is EnumConstruction   -> {
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                val info = enumCase(target.enumName, target.tag)
+                visitor.visitMethodInsn(INVOKESTATIC,
+                                        internal(info.enumName),
+                                        local(info.case.name),
+                                        methodDescriptor(term.arguments.size),
+                                        false)
+            }
+            is MethodCall         -> {
+                emitAtom(visitor, target.receiver, context)
+                val owner = target.traitOwner ?: target.owner
+                visitor.visitTypeInsn(CHECKCAST, internal(owner))
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                if (target.traitOwner != null) {
+                    visitor.visitMethodInsn(INVOKEINTERFACE, internal(owner), target.name, methodDescriptor(term.arguments.size), true)
+                } else {
+                    visitor.visitMethodInsn(INVOKEVIRTUAL, internal(owner), target.name, methodDescriptor(term.arguments.size), false)
+                }
+            }
+            is SuperCall          -> {
+                visitor.visitVarInsn(ALOAD, 0)
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                val owner = target.traitOwner ?: classes[target.enclosing]?.parent?.name
+                    ?: throw JvmBackendException("Cannot resolve super for '${target.enclosing}' (TODO)")
+                val itf = target.traitOwner != null
+                visitor.visitMethodInsn(INVOKESPECIAL, internal(owner), target.name, methodDescriptor(term.arguments.size), itf)
+            }
+        }
+    }
+
+    private fun enumCase(enumName: String, tag: Int): CaseInfo
+        = enumCases.values.firstOrNull { it.enumName == enumName && it.tag == tag }
+            ?: throw JvmBackendException("Unknown enum constructor '$enumName#$tag' (TODO)")
+
+    private fun emitBuiltin(visitor: MethodVisitor, target: BuiltinCall, term: CallTerm, context: Context) {
+        when (target.name) {
+            "println" -> {
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "println", "(Ljava/lang/Object;)V", false)
+                visitor.visitInsn(ACONST_NULL)
+            }
+            "print"   -> {
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "print", "(Ljava/lang/Object;)V", false)
+                visitor.visitInsn(ACONST_NULL)
+            }
+            "readln"  -> visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "readln", "()Ljava/lang/String;", false)
+            "panic"   -> {
+                term.arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "panic", "(Ljava/lang/Object;)Ljava/lang/Object;", false)
+            }
+        }
+    }
+
+    private fun emitAtom(visitor: MethodVisitor, atom: Atom, context: Context) {
+        when (atom) {
+            is UnitAtom         -> visitor.visitInsn(ACONST_NULL)
+            is IntAtom          -> {
+                pushLong(visitor, atom.value)
+                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false)
+            }
+            is DoubleAtom       -> {
+                visitor.visitLdcInsn(atom.value)
+                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false)
+            }
+            is BoolAtom         -> {
+                visitor.visitInsn(if (atom.value) ICONST_1 else ICONST_0)
+                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false)
+            }
+            is CharAtom         -> {
+                pushInt(visitor, atom.value.code)
+                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false)
+            }
+            is StringAtom       -> emitString(visitor, atom, context)
+            is VarAtom          -> visitor.visitVarInsn(ALOAD, context.slot(atom.name))
+            is GlobalAtom       -> emitGlobal(visitor, atom)
+            is SelfAtom         -> visitor.visitVarInsn(ALOAD, 0)
+            is TupleAtom        -> emitTuple(visitor, atom, context)
+            is EnumAtom         -> {
+                atom.arguments.forEach { emitAtom(visitor, it, context) }
+                val info = enumCase(atom.enumName, atom.tag)
+                visitor.visitMethodInsn(INVOKESTATIC,
+                                        internal(info.enumName),
+                                        local(info.case.name),
+                                        methodDescriptor(atom.arguments.size),
+                                        false)
+            }
+            is FieldAtom        -> {
+                emitAtom(visitor, atom.receiver, context)
+                visitor.visitTypeInsn(CHECKCAST, internal(atom.owner))
+                visitor.visitFieldInsn(GETFIELD, internal(atom.owner), atom.name, OBJECT_DESCRIPTOR)
+            }
+            is IndexAtom        -> {
+                emitAtom(visitor, atom.receiver, context)
+                visitor.visitTypeInsn(CHECKCAST, "[Ljava/lang/Object;")
+                pushInt(visitor, atom.index)
+                visitor.visitInsn(AALOAD)
+            }
+            is PrimAtom         -> emitPrim(visitor, atom, context)
+            is BoxAtom          -> emitAtom(visitor, atom.value, context)
+            is UnboxAtom        -> emitAtom(visitor, atom.value, context)
+            is CastAtom         -> {
+                emitAtom(visitor, atom.value, context)
+                val name = typeName(atom.type)
+                if (name != null && (name in classes || name in traits || name in enums)) {
+                    visitor.visitTypeInsn(CHECKCAST, internal(name))
+                }
+            }
+        }
+    }
+
+    private fun emitGlobal(visitor: MethodVisitor, atom: GlobalAtom) {
+        enumCases[atom.name]?.let { info ->
+            if (info.case.fields.isNotEmpty()) throw JvmBackendException("Cannot use '${atom.name}' as a value (TODO)")
+            visitor.visitMethodInsn(INVOKESTATIC, internal(info.enumName), local(info.case.name), "()Ljava/lang/Object;", false)
+            return
+        }
+        val (namespace, name) = JvmNames.split(atom.name)
+        if (atom.name !in values) throw JvmBackendException("Unknown value '${atom.name}' (TODO)")
+        visitor.visitFieldInsn(GETSTATIC, JvmNames.module(namespace), name, OBJECT_DESCRIPTOR)
+    }
+
+    private fun emitTuple(visitor: MethodVisitor, atom: TupleAtom, context: Context) {
+        pushInt(visitor, atom.elements.size)
+        visitor.visitTypeInsn(ANEWARRAY, OBJECT)
+        atom.elements.forEachIndexed { index, element ->
+            visitor.visitInsn(DUP)
+            pushInt(visitor, index)
+            emitAtom(visitor, element, context)
+            visitor.visitInsn(AASTORE)
+        }
+    }
+
+    private fun emitString(visitor: MethodVisitor, atom: StringAtom, context: Context) {
+        if (atom.parts.size == 1 && atom.parts[0] is TextPart) {
+            visitor.visitLdcInsn((atom.parts[0] as TextPart).text)
+            return
+        }
+        visitor.visitTypeInsn(NEW, "java/lang/StringBuilder")
+        visitor.visitInsn(DUP)
+        visitor.visitMethodInsn(INVOKESPECIAL, "java/lang/StringBuilder", "<init>", "()V", false)
+        atom.parts.forEach { part ->
+            when (part) {
+                is TextPart          -> {
+                    visitor.visitLdcInsn(part.text)
+                    visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
+                }
+                is InterpolationPart -> {
+                    emitAtom(visitor, part.atom, context)
+                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "render", "(Ljava/lang/Object;)Ljava/lang/String;", false)
+                    visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
+                }
+            }
+        }
+        visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false)
+    }
+
+    private fun emitPrim(visitor: MethodVisitor, atom: PrimAtom, context: Context) {
+        val method = when (val operator = atom.operator) {
+            is BinaryOperatorPrim -> when (operator.operator) {
+                dev.natsu.syntax.BinaryOperator.ADD           -> "add"
+                dev.natsu.syntax.BinaryOperator.SUBTRACT      -> "subtract"
+                dev.natsu.syntax.BinaryOperator.MULTIPLY      -> "multiply"
+                dev.natsu.syntax.BinaryOperator.DIVIDE        -> "divide"
+                dev.natsu.syntax.BinaryOperator.REMAINDER     -> "remainder"
+                dev.natsu.syntax.BinaryOperator.BIT_AND       -> "bitAnd"
+                dev.natsu.syntax.BinaryOperator.BIT_OR        -> "bitOr"
+                dev.natsu.syntax.BinaryOperator.AND           -> "and"
+                dev.natsu.syntax.BinaryOperator.OR            -> "or"
+                dev.natsu.syntax.BinaryOperator.EQUAL         -> "equal"
+                dev.natsu.syntax.BinaryOperator.NOT_EQUAL     -> "notEqual"
+                dev.natsu.syntax.BinaryOperator.LESS          -> "less"
+                dev.natsu.syntax.BinaryOperator.LESS_EQUAL    -> "lessEqual"
+                dev.natsu.syntax.BinaryOperator.GREATER       -> "greater"
+                dev.natsu.syntax.BinaryOperator.GREATER_EQUAL -> "greaterEqual"
+            }
+            is UnaryOperatorPrim  -> when (operator.operator) {
+                dev.natsu.syntax.UnaryOperator.NOT      -> "not"
+                dev.natsu.syntax.UnaryOperator.NEGATE   -> "negate"
+                dev.natsu.syntax.UnaryOperator.POSITIVE -> "positive"
+            }
+        }
+        atom.arguments.forEach { emitAtom(visitor, it, context) }
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, method, methodDescriptor(atom.arguments.size), false)
+    }
+
+    private fun emitBooleanTest(visitor: MethodVisitor) {
+        visitor.visitTypeInsn(CHECKCAST, "java/lang/Boolean")
+        visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false)
+    }
+
+    private fun pushLong(visitor: MethodVisitor, value: Long) {
+        when (value) {
+            0L    -> visitor.visitInsn(LCONST_0)
+            1L    -> visitor.visitInsn(LCONST_1)
+            else  -> visitor.visitLdcInsn(value)
+        }
+    }
+
+    private fun pushInt(visitor: MethodVisitor, value: Int) {
+        when (value) {
+            -1   -> visitor.visitInsn(ICONST_M1)
+            0    -> visitor.visitInsn(ICONST_0)
+            1    -> visitor.visitInsn(ICONST_1)
+            in 2..5 -> visitor.visitInsn(ICONST_0 + value)
+            else -> visitor.visitLdcInsn(value)
+        }
+    }
+
+    private fun typeName(type: Type): String? = when (val pruned = TypeOps.prune(type)) {
+        is TConst -> pruned.name
+        is TApp   -> (pruned.const as? TConst)?.name
+        else      -> null
+    }
+
+    private fun methodDescriptor(parameters: Int): String
+        = "(" + OBJECT_DESCRIPTOR.repeat(parameters) + ")Ljava/lang/Object;"
+
+    private fun constructorDescriptor(parameters: Int): String
+        = "(" + OBJECT_DESCRIPTOR.repeat(parameters) + ")V"
+}

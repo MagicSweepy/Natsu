@@ -1,0 +1,582 @@
+package dev.natsu.backend
+
+import dev.natsu.backend.ir.Atom
+import dev.natsu.backend.ir.BinaryOperatorPrim
+import dev.natsu.backend.ir.BoolAtom
+import dev.natsu.backend.ir.BranchTerm
+import dev.natsu.backend.ir.BuiltinCall
+import dev.natsu.backend.ir.CallTarget
+import dev.natsu.backend.ir.CallTerm
+import dev.natsu.backend.ir.CharAtom
+import dev.natsu.backend.ir.ClassConstruction
+import dev.natsu.backend.ir.ConstructorPatternTerm
+import dev.natsu.backend.ir.ContLam
+import dev.natsu.backend.ir.CpsClass
+import dev.natsu.backend.ir.CpsEnum
+import dev.natsu.backend.ir.CpsEnumCase
+import dev.natsu.backend.ir.CpsField
+import dev.natsu.backend.ir.CpsFunction
+import dev.natsu.backend.ir.CpsMethod
+import dev.natsu.backend.ir.CpsParam
+import dev.natsu.backend.ir.CpsParent
+import dev.natsu.backend.ir.CpsProgram
+import dev.natsu.backend.ir.CpsTrait
+import dev.natsu.backend.ir.CpsValue
+import dev.natsu.backend.ir.DoubleAtom
+import dev.natsu.backend.ir.EnumAtom
+import dev.natsu.backend.ir.EnumConstruction
+import dev.natsu.backend.ir.FieldAtom
+import dev.natsu.backend.ir.GlobalAtom
+import dev.natsu.backend.ir.IfTerm
+import dev.natsu.backend.ir.IndexAtom
+import dev.natsu.backend.ir.IntAtom
+import dev.natsu.backend.ir.InterpolationPart
+import dev.natsu.backend.ir.LetTerm
+import dev.natsu.backend.ir.LiteralPatternTerm
+import dev.natsu.backend.ir.MatchTerm
+import dev.natsu.backend.ir.MethodCall
+import dev.natsu.backend.ir.OrPatternTerm
+import dev.natsu.backend.ir.PatternTerm
+import dev.natsu.backend.ir.PrimAtom
+import dev.natsu.backend.ir.ReturnTerm
+import dev.natsu.backend.ir.SelfAtom
+import dev.natsu.backend.ir.StaticCall
+import dev.natsu.backend.ir.StringAtom
+import dev.natsu.backend.ir.SuperCall
+import dev.natsu.backend.ir.Term
+import dev.natsu.backend.ir.TextPart
+import dev.natsu.backend.ir.TupleAtom
+import dev.natsu.backend.ir.TuplePatternTerm
+import dev.natsu.backend.ir.UnaryOperatorPrim
+import dev.natsu.backend.ir.UnitAtom
+import dev.natsu.backend.ir.VarAtom
+import dev.natsu.backend.ir.VariablePatternTerm
+import dev.natsu.backend.ir.WildcardPatternTerm
+import dev.natsu.core.CApply
+import dev.natsu.core.CArgument
+import dev.natsu.core.CAtom
+import dev.natsu.core.CAtomExpr
+import dev.natsu.core.CBinary
+import dev.natsu.core.CBoolAtom
+import dev.natsu.core.CCatch
+import dev.natsu.core.CCharAtom
+import dev.natsu.core.CClass
+import dev.natsu.core.CDeferredArgument
+import dev.natsu.core.CDoubleAtom
+import dev.natsu.core.CEnum
+import dev.natsu.core.CEnumCase
+import dev.natsu.core.CExpr
+import dev.natsu.core.CExposeLiteral
+import dev.natsu.core.CForce
+import dev.natsu.core.CFunction
+import dev.natsu.core.CHandle
+import dev.natsu.core.CIf
+import dev.natsu.core.CIndex
+import dev.natsu.core.CIntAtom
+import dev.natsu.core.CLambdaAtom
+import dev.natsu.core.CLazyLet
+import dev.natsu.core.CLet
+import dev.natsu.core.CLetFun
+import dev.natsu.core.CLetPattern
+import dev.natsu.core.CMatch
+import dev.natsu.core.CInterpolationPart
+import dev.natsu.core.CMethod
+import dev.natsu.core.CObjectLiteral
+import dev.natsu.core.CPattern
+import dev.natsu.core.CSeq
+import dev.natsu.core.CSelect
+import dev.natsu.core.CStateGet
+import dev.natsu.core.CStateLet
+import dev.natsu.core.CStateSet
+import dev.natsu.core.CStrictArgument
+import dev.natsu.core.CStringAtom
+import dev.natsu.core.CSuperAtom
+import dev.natsu.core.CTextPart
+import dev.natsu.core.CThrow
+import dev.natsu.core.CTrait
+import dev.natsu.core.CTuple
+import dev.natsu.core.CTuplePattern
+import dev.natsu.core.CUnary
+import dev.natsu.core.CUnitAtom
+import dev.natsu.core.CValue
+import dev.natsu.core.CVarAtom
+import dev.natsu.core.CVarPattern
+import dev.natsu.core.CWildcardPattern
+import dev.natsu.core.COrPattern
+import dev.natsu.core.CCtorPattern
+import dev.natsu.core.CLiteralPattern
+import dev.natsu.core.CoreProgram
+import dev.natsu.syntax.Span
+import dev.natsu.type.TApp
+import dev.natsu.type.TConst
+import dev.natsu.type.Type
+import dev.natsu.type.TypeOps
+
+class CpsLowering(private val program: CoreProgram) {
+    private data class CaseInfo(val enumName: String, val tag: Int, val case: CEnumCase)
+
+    private val classes: Map<String, CClass> = program.classes.associateBy { it.name }
+    private val traits: Map<String, CTrait> = program.traits.associateBy { it.name }
+    private val enums: Map<String, CEnum> = program.enums.associateBy { it.name }
+    private val functions: Map<String, CFunction> = program.functions.associateBy { it.name }
+    private val values: Map<String, CValue> = program.values.associateBy { it.name }
+    private val enumCases: Map<String, CaseInfo> = linkedMapOf<String, CaseInfo>().also { cases ->
+        program.enums.forEach { declaration ->
+            declaration.cases.forEachIndexed { tag, case ->
+                cases[case.name] = CaseInfo(declaration.name, tag, case)
+            }
+        }
+    }
+
+    private val builtins = setOf("println", "print", "readln", "panic")
+    private var fresh = 0
+
+    private sealed interface Binding {
+        data class Local(val name: String) : Binding
+        data class Field(val owner: String, val name: String) : Binding
+        data class Method(val receiver: Atom?,
+                          val owner: String,
+                          val traitOwner: String?,
+                          val name: String,
+                          val superCall: Boolean,
+                          val enclosing: String?) : Binding
+    }
+
+    private class Context(val bindings: Map<String, Binding>, val self: String?) {
+        fun with(entries: Map<String, Binding>): Context = Context(bindings + entries, self)
+
+        fun withLocals(names: Iterable<String>): Context {
+            if (names.none()) return this
+            return Context(bindings + names.associateWith { Binding.Local(it) }, self)
+        }
+    }
+
+    fun lower(): CpsProgram = CpsProgram(
+        functions = program.functions.map { lowerFunction(it) },
+        classes = program.classes.map { lowerClass(it) },
+        traits = program.traits.map { lowerTrait(it) },
+        enums = program.enums.map { lowerEnum(it) },
+        values = program.values.map { lowerValue(it) },
+    )
+
+    private fun lowerFunction(function: CFunction): CpsFunction = CpsFunction(
+        function.name,
+        AbiAnalysis.of(function.row),
+        function.params.map { CpsParam(it.name, it.type) },
+        function.resultType,
+        lowerExpr(function.body, Context(paramBindings(function.params), null)),
+        function.span,
+    )
+
+    private fun lowerValue(value: CValue): CpsValue {
+        if (value.pattern != null) throw unsupported(value.span, "top-level destructuring values")
+        if (value.lazy) throw unsupported(value.span, "lazy top-level values")
+        return CpsValue(value.name, value.type, lowerExpr(value.value, Context(emptyMap(), null)), value.span)
+    }
+
+    private fun lowerClass(declaration: CClass): CpsClass {
+        declaration.params.forEach { parameter ->
+            if (parameter.byName) throw unsupported(declaration.span, "by-name parameters")
+        }
+        declaration.fields.forEach { field ->
+            if (field.lazy) throw unsupported(field.span, "lazy fields")
+        }
+        val params = declaration.params.map { CpsParam(it.name, it.type) }
+        val constructorFields = declaration.params.filter { it.isField }.map { CpsParam(it.name, it.type) }
+        val parameters = Context(declaration.params.associate { it.name to Binding.Local(it.name) }, declaration.name)
+        var fieldContext = parameters
+        declaration.params.filter { it.isField }.forEach { parameter ->
+            fieldContext = fieldContext.with(mapOf(parameter.name to Binding.Field(declaration.name, parameter.name)))
+        }
+        val fields = declaration.fields.map { field ->
+            val lowered = CpsField(field.name, field.type, lowerExpr(field.initializer, fieldContext), field.span)
+            fieldContext = fieldContext.with(mapOf(field.name to Binding.Field(declaration.name, field.name)))
+            lowered
+        }
+        val methodContext = Context(declaration.params.filter { it.isField }.associate { it.name to Binding.Field(declaration.name, it.name) } +
+                                            declaration.fields.associate { it.name to Binding.Field(declaration.name, it.name) },
+                                    declaration.name)
+        val parent = declaration.parent?.let { parent ->
+            CpsParent(parent.name, parent.arguments.map { lowerExpr(it, parameters) }, parent.span)
+        }
+        return CpsClass(declaration.name,
+                        params,
+                        constructorFields,
+                        parent,
+                        declaration.traits,
+                        fields,
+                        declaration.methods.map { lowerMethod(it, methodContext) },
+                        declaration.span)
+    }
+
+    private fun lowerTrait(declaration: CTrait): CpsTrait = CpsTrait(
+        declaration.name,
+        declaration.methods.map { lowerMethod(it, Context(emptyMap(), declaration.name)) },
+        declaration.span,
+    )
+
+    private fun lowerEnum(declaration: CEnum): CpsEnum = CpsEnum(
+        declaration.name,
+        declaration.traits,
+        declaration.cases.mapIndexed { tag, case -> CpsEnumCase(case.name, tag, case.fields.map { CpsParam(it.name, it.type) }, case.span) },
+        declaration.methods.map { lowerMethod(it, Context(emptyMap(), declaration.name)) },
+        declaration.span,
+    )
+
+    private fun lowerMethod(method: CMethod, outer: Context): CpsMethod {
+        method.params.forEach { parameter ->
+            if (parameter.byName) throw unsupported(method.span, "by-name parameters")
+        }
+        val context = outer.withLocals(method.params.map { it.name })
+        return CpsMethod(method.name,
+                         AbiAnalysis.of(method.row),
+                         method.params.map { CpsParam(it.name, it.type) },
+                         method.resultType,
+                         lowerExpr(method.body, context),
+                         method.span)
+    }
+
+    private fun paramBindings(params: List<dev.natsu.core.CParam>): Map<String, Binding>
+        = params.associate { it.name to Binding.Local(it.name) }
+
+    private fun lowerExpr(expression: CExpr, context: Context): Term = lower(expression, context) { ReturnTerm(it) }
+
+    private fun lower(expression: CExpr, context: Context, cont: (Atom) -> Term): Term = when (expression) {
+        is CAtomExpr    -> cont(lowerAtom(expression.atom, context))
+        is CLet         -> {
+            val method = lowerMethodLet(expression, context, cont)
+            method ?: lower(expression.value, context) { value ->
+                LetTerm(expression.name, value, lower(expression.body, context.withLocals(listOf(expression.name)), cont))
+            }
+        }
+        is CLetPattern  -> lower(expression.value, context) { value ->
+            val scrutinee = freshName()
+            val inner = context.withLocals(patternNames(expression.pattern))
+            val branch = BranchTerm(lowerPattern(expression.pattern), null, lower(expression.body, inner, cont), expression.span)
+            LetTerm(scrutinee,
+                    value,
+                    MatchTerm(VarAtom(scrutinee, expression.value.type), listOf(branch), expression.span))
+        }
+        is CSeq         -> lower(expression.head, context) { _ -> lower(expression.tail, context, cont) }
+        is CIf          -> IfTerm(lowerAtom(expression.condition, context),
+                                  lower(expression.thenBranch, context, cont),
+                                  lower(expression.elseBranch, context, cont))
+        is CApply       -> lowerCall(expression, context, cont)
+        is CTuple       -> cont(TupleAtom(expression.elements.map { lowerAtom(it, context) }, expression.type))
+        is CSelect      -> cont(field(expression, context))
+        is CIndex       -> cont(IndexAtom(lowerAtom(expression.receiver, context), expression.index, expression.type))
+        is CUnary       -> cont(PrimAtom(UnaryOperatorPrim(expression.operator),
+                                         listOf(lowerAtom(expression.operand, context)),
+                                         expression.type))
+        is CBinary      -> cont(PrimAtom(BinaryOperatorPrim(expression.operator),
+                                         listOf(lowerAtom(expression.left, context), lowerAtom(expression.right, context)),
+                                         expression.type))
+        is CMatch       -> {
+            val scrutinee = lowerAtom(expression.scrutinee, context)
+            val branches = expression.branches.map { branch ->
+                val inner = context.withLocals(patternNames(branch.pattern))
+                BranchTerm(lowerPattern(branch.pattern),
+                           branch.guard?.let { lower(it, inner) { atom -> ReturnTerm(atom) } },
+                           lower(branch.body, inner, cont),
+                           branch.span)
+            }
+            MatchTerm(scrutinee, branches, expression.span)
+        }
+        is CHandle      -> throw unsupported(expression.span, "effect handlers")
+        is CThrow       -> throw unsupported(expression.span, "throw expressions")
+        is CCatch       -> throw unsupported(expression.span, "catch expressions")
+        is CStateGet    -> throw unsupported(expression.span, "state bindings")
+        is CStateSet    -> throw unsupported(expression.span, "state bindings")
+        is CStateLet    -> throw unsupported(expression.span, "state bindings")
+        is CForce       -> throw unsupported(expression.span, "by-name parameters")
+        is CLazyLet     -> throw unsupported(expression.span, "lazy values")
+        is CLetFun      -> throw unsupported(expression.span, "local functions")
+        is CObjectLiteral -> throw unsupported(expression.span, "object expressions")
+        is CExposeLiteral -> throw unsupported(expression.span, "expose expressions")
+    }
+
+    private fun lowerCall(expression: CApply, context: Context, cont: (Atom) -> Term): Term {
+        val target = callTarget(expression.callee, expression.type, context, expression.span)
+        requireStrict(target, expression.span)
+        return lowerArguments(expression.arguments, 0, context, emptyList()) { arguments ->
+            val result = freshName()
+            CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))))
+        }
+    }
+
+    private fun lowerArguments(arguments: List<CArgument>,
+                               index: Int,
+                               context: Context,
+                               values: List<Atom>,
+                               cont: (List<Atom>) -> Term): Term {
+        if (index == arguments.size) return cont(values)
+        val next = index + 1
+        return when (val argument = arguments[index]) {
+            is CStrictArgument   -> lowerArguments(arguments,
+                                                   next,
+                                                   context,
+                                                   values + lowerAtom(argument.atom, context),
+                                                   cont)
+            is CDeferredArgument -> lower(argument.expression, context) { atom ->
+                lowerArguments(arguments, next, context, values + atom, cont)
+            }
+        }
+    }
+
+    private fun requireStrict(target: CallTarget, span: Span) {
+        val byName: Boolean? = when (target) {
+            is StaticCall        -> functions[target.name]?.params?.any { it.byName }
+            is MethodCall        -> methodParameters(target.owner, target.name)?.any { it.byName }
+            is SuperCall         -> (target.traitOwner?.let { owner ->
+                traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
+            } ?: methodParameters(target.enclosing, target.name))?.any { it.byName }
+            is ClassConstruction -> classes[target.name]?.params?.any { it.byName }
+            is EnumConstruction  -> enumCases.values
+                .firstOrNull { it.enumName == target.enumName && it.tag == target.tag }
+                ?.case?.fields?.any { it.byName }
+            is BuiltinCall       -> null
+        }
+        if (byName == true) throw unsupported(span, "by-name parameters")
+    }
+
+    private fun methodParameters(owner: String, name: String): List<dev.natsu.core.CParam>? {
+        var current = classes[owner]
+        while (current != null) {
+            current.methods.firstOrNull { it.name == name }?.let { return it.params }
+            current = current.parent?.let { classes[it.name] }
+        }
+        traits[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.params }
+        enums[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.params }
+        return null
+    }
+
+    private fun callTarget(callee: CAtom, resultType: Type, context: Context, span: Span): CallTarget = when (callee) {
+        is CVarAtom     -> {
+            when (val binding = context.bindings[callee.name]) {
+                is Binding.Method -> if (binding.superCall) {
+                    SuperCall(binding.enclosing ?: throw unsupported(span, "super outside a class or trait"),
+                              binding.traitOwner,
+                              binding.name,
+                              resultType)
+                } else {
+                    MethodCall(binding.receiver ?: throw unsupported(span, "method values"),
+                               binding.owner,
+                               binding.traitOwner,
+                               binding.name,
+                               resultType)
+                }
+                is Binding.Field  -> throw unsupported(span, "calls to field values")
+                is Binding.Local  -> throw unsupported(span, "calls to local values")
+                null              -> globalCallTarget(callee.name, resultType, span)
+            }
+        }
+        is CLambdaAtom  -> throw unsupported(span, "calls to lambda values")
+        is CSuperAtom   -> throw unsupported(span, "super used as a value")
+        is CUnitAtom    -> throw unsupported(span, "calls to unit literals")
+        is CIntAtom     -> throw unsupported(span, "calls to literals")
+        is CDoubleAtom  -> throw unsupported(span, "calls to literals")
+        is CBoolAtom    -> throw unsupported(span, "calls to literals")
+        is CCharAtom    -> throw unsupported(span, "calls to literals")
+        is CStringAtom  -> throw unsupported(span, "calls to literals")
+    }
+
+    private fun lowerMethodLet(expression: CLet, context: Context, cont: (Atom) -> Term): Term? {
+        val select = tailSelect(expression.value) ?: return null
+        if (TypeOps.prune(select.type) !is dev.natsu.type.TFun) return null
+        return lowerMethodChain(expression.value, expression.name, expression.body, context, cont)
+    }
+
+    private fun lowerMethodChain(value: CExpr,
+                                 target: String,
+                                 body: CExpr,
+                                 context: Context,
+                                 cont: (Atom) -> Term): Term?
+    {
+        return when (value) {
+            is CSelect -> {
+                val binding = methodBinding(value, context) ?: return null
+                lower(body, context.with(mapOf(target to binding)), cont)
+            }
+
+            is CLet     -> {
+                val select = tailSelect(value.body) ?: return null
+                if (TypeOps.prune(select.type) !is dev.natsu.type.TFun) return null
+                val nested = lowerMethodChain(value.body, target, body, context.withLocals(listOf(value.name)), cont) ?: return null
+                lower(value.value, context) { atom -> LetTerm(value.name, atom, nested) }
+            }
+
+            else        -> null
+        }
+    }
+
+    private fun tailSelect(expression: CExpr): CSelect? = when (expression) {
+        is CSelect -> expression
+        is CLet     -> tailSelect(expression.body)
+        else        -> null
+    }
+
+    private fun methodBinding(expression: CSelect, context: Context): Binding.Method? {
+        val superReceiver = expression.receiver as? CSuperAtom
+        if (superReceiver != null) {
+            return Binding.Method(null,
+                                  "",
+                                  superReceiver.traitName,
+                                  expression.name,
+                                  superCall = true,
+                                  enclosing = context.self ?: throw unsupported(expression.span, "super outside a class or trait"))
+        }
+        val owner = nominal(expression.receiver.type) ?: return null
+        if (!isMethod(owner, expression.name)) return null
+        return Binding.Method(lowerAtom(expression.receiver, context),
+                              owner,
+                              if (owner in traits) owner else null,
+                              expression.name,
+                              superCall = false,
+                              enclosing = null)
+    }
+
+    private fun isMethod(owner: String, name: String): Boolean {
+        var current = classes[owner]
+        while (current != null) {
+            if (current.methods.any { it.name == name }) return true
+            current.traits.forEach { trait -> if (traits[trait]?.methods?.any { it.name == name } == true) return true }
+            current = current.parent?.let { classes[it.name] }
+        }
+        if (traits[owner]?.methods?.any { it.name == name } == true) return true
+        return enums[owner]?.methods?.any { it.name == name } == true
+    }
+
+    private fun globalCallTarget(name: String, resultType: Type, span: Span): CallTarget {
+        enumCases[name]?.let { case ->
+            return EnumConstruction(case.enumName, case.tag, resultType)
+        }
+        return when {
+            name in builtins -> BuiltinCall(name, resultType)
+            name in classes  -> ClassConstruction(name, resultType)
+            name in functions -> StaticCall(name, AbiAnalysis.of(functions.getValue(name).row), resultType)
+            name in values   -> throw unsupported(span, "calls to top-level values")
+            else             -> throw JvmBackendException("Unknown function '$name'", span)
+        }
+    }
+
+    private fun field(expression: CSelect, context: Context): Atom {
+        val receiver = lowerAtom(expression.receiver, context)
+        val owner = nominal(expression.receiver.type)
+            ?: throw unsupported(expression.span, "field access on non-nominal receivers")
+        val declaring = findField(owner, expression.name)
+            ?: throw JvmBackendException("Dispatching '${expression.name}' through '$owner' needs abstract method support (TODO)",
+                                         expression.span)
+        return FieldAtom(receiver, declaring, expression.name, expression.type)
+    }
+
+    private fun nominal(type: Type): String? {
+        val name = typeName(type) ?: return null
+        return classKey(name) ?: traitKey(name) ?: enumKey(name)
+    }
+
+    private fun classKey(name: String): String? = when {
+        name in classes -> name
+        else            -> classes.keys.firstOrNull { JvmNames.split(it).second == name }
+    }
+
+    private fun traitKey(name: String): String? = when {
+        name in traits -> name
+        else           -> traits.keys.firstOrNull { JvmNames.split(it).second == name }
+    }
+
+    private fun enumKey(name: String): String? = when {
+        name in enums -> name
+        else          -> enums.keys.firstOrNull { JvmNames.split(it).second == name }
+    }
+
+    private fun findField(owner: String, name: String): String? {
+        var current = classes[owner]
+        while (current != null) {
+            if (current.fields.any { it.name == name } || current.params.any { it.isField && it.name == name }) return current.name
+            current = current.parent?.let { classes[it.name] }
+        }
+        return null
+    }
+
+    private fun lowerAtom(atom: CAtom, context: Context): Atom = when (atom) {
+        is CUnitAtom   -> UnitAtom(atom.type)
+        is CIntAtom    -> IntAtom(atom.value, atom.type)
+        is CDoubleAtom -> DoubleAtom(atom.value, atom.type)
+        is CBoolAtom   -> BoolAtom(atom.value, atom.type)
+        is CCharAtom   -> CharAtom(atom.value, atom.type)
+        is CStringAtom -> StringAtom(atom.parts.map { part ->
+            when (part) {
+                is CTextPart          -> TextPart(part.text)
+                is CInterpolationPart -> InterpolationPart(lowerAtom(part.atom, context))
+            }
+        }, atom.type)
+        is CVarAtom    -> resolve(atom, context)
+        is CLambdaAtom -> throw unsupported(atom.span, "lambda values")
+        is CSuperAtom  -> throw unsupported(atom.span, "super outside a method call")
+    }
+
+    private fun resolve(atom: CVarAtom, context: Context): Atom = when (val binding = context.bindings[atom.name]) {
+        is Binding.Local  -> VarAtom(atom.name, atom.type)
+        is Binding.Field  -> FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type)
+        is Binding.Method -> throw unsupported(atom.span, "method values")
+        null              -> global(atom)
+    }
+
+    private fun global(atom: CVarAtom): Atom {
+        enumCases[atom.name]?.let { case ->
+            if (case.case.fields.isNotEmpty())
+                throw unsupported(atom.span, "constructors used as values")
+            return EnumAtom(case.enumName, case.tag, emptyList(), atom.type)
+        }
+        return when {
+            atom.name in values    -> GlobalAtom(atom.name, atom.type)
+            atom.name in functions -> throw unsupported(atom.span, "function values")
+            atom.name in classes   -> throw unsupported(atom.span, "class values")
+            atom.name in traits    -> throw unsupported(atom.span, "trait values")
+            else                   -> throw JvmBackendException("Unknown global '${atom.name}'", atom.span)
+        }
+    }
+
+    private fun lowerPattern(pattern: CPattern?): PatternTerm? = when (pattern) {
+        null                     -> null
+        CWildcardPattern         -> WildcardPatternTerm
+        is CVarPattern           -> VariablePatternTerm(pattern.name)
+        is CLiteralPattern       -> LiteralPatternTerm(lowerAtom(pattern.atom, Context(emptyMap(), null)))
+        is CCtorPattern          -> {
+            val info = enumCases[pattern.name]
+                ?: throw JvmBackendException("Unknown constructor '${pattern.name}'", pattern.span)
+            ConstructorPatternTerm(info.enumName, info.tag, pattern.arguments.map { lowerPattern(it)!! })
+        }
+        is CTuplePattern         -> TuplePatternTerm(pattern.elements.map { lowerPattern(it)!! })
+        is COrPattern            -> OrPatternTerm(pattern.alternatives.map { lowerPattern(it)!! })
+    }
+
+    private fun typeName(type: Type): String? = when (val pruned = TypeOps.prune(type)) {
+        is TConst -> pruned.name
+        is TApp   -> (pruned.const as? TConst)?.name
+        else      -> null
+    }
+
+    private fun patternNames(pattern: CPattern?): List<String> {
+        if (pattern == null) return emptyList()
+        val names = linkedSetOf<String>()
+        collectPatternNames(pattern, names)
+        return names.toList()
+    }
+
+    private fun collectPatternNames(pattern: CPattern, target: MutableSet<String>) {
+        when (pattern) {
+            is CWildcardPattern    -> Unit
+            is CVarPattern         -> target.add(pattern.name)
+            is CLiteralPattern     -> Unit
+            is CTuplePattern       -> pattern.elements.forEach { collectPatternNames(it, target) }
+            is CCtorPattern        -> pattern.arguments.forEach { collectPatternNames(it, target) }
+            is COrPattern          -> pattern.alternatives.firstOrNull()?.let { collectPatternNames(it, target) }
+        }
+    }
+
+    private fun freshName(): String = "\$cps${fresh++}"
+
+    private fun unsupported(span: Span?, feature: String): JvmBackendException =
+        JvmBackendException("The JVM backend does not support $feature yet (TODO)", span)
+}

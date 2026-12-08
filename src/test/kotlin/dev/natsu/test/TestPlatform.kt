@@ -1,5 +1,6 @@
 package dev.natsu.test
 
+import dev.natsu.backend.JvmBackend
 import dev.natsu.command.ModuleLoader
 import dev.natsu.command.Repl
 import dev.natsu.core.CoreLowering
@@ -17,6 +18,7 @@ import dev.natsu.syntax.Syntax
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
@@ -137,6 +139,35 @@ object TestPlatform {
     fun example(name: String): String = File("examples/$name.nat").readText(Charsets.UTF_8)
 
     fun runExample(name: String, input: String = ""): Run = run(example(name), input)
+
+    fun runJvm(text: String, input: String = ""): Run = runJvmProgram(lower(text), null, input)
+
+    fun runJvmModule(sources: Map<String, String>, root: String, input: String = ""): Run {
+        val loaded = load(sources, root)
+        assertNoErrors(loaded)
+        return runJvmProgram(loaded.program, loaded.rootMain, input)
+    }
+
+    fun runJvmExample(name: String, input: String = ""): Run = runJvmProgram(lower(example(name)), null, input)
+
+    fun compileJvm(text: String): Map<String, ByteArray> = JvmBackend(lower(text)).compile()
+
+    fun runJvmProgram(program: CoreProgram, main: String?, input: String = ""): Run {
+        val backend = JvmBackend(program)
+        val classes = backend.compile()
+        val savedOut = System.out
+        val savedIn = System.`in`
+        val bytes = ByteArrayOutputStream()
+        System.setOut(PrintStream(bytes, true, "UTF-8"))
+        System.setIn(ByteArrayInputStream(input.toByteArray(Charsets.UTF_8)))
+        try {
+            backend.run(classes, main)
+        } finally {
+            System.setOut(savedOut)
+            System.setIn(savedIn)
+        }
+        return Run(output(bytes))
+    }
 
     fun assertSnapshot(path: String, actual: String) {
         val normalized = actual.replace("\r\n", "\n").trimEnd()
