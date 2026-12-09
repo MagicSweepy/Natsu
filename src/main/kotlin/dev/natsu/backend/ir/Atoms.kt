@@ -1,5 +1,6 @@
 package dev.natsu.backend.ir
 
+import dev.natsu.syntax.Span
 import dev.natsu.type.Type
 
 data class UnitAtom(override val type: Type) : Atom
@@ -42,7 +43,7 @@ data class IndexAtom(val receiver: Atom, val index: Int, override val type: Type
 
 data class ForceAtom(val value: Atom, override val type: Type) : Atom
 
-data class StateGetAtom(val name: String, override val type: Type) : Atom
+data class StateGetAtom(val name: String, override val type: Type, val span: Span? = null) : Atom
 
 data class LazyAtom(val closure: CpsClosure) : Atom {
     override val type: Type get() = closure.type

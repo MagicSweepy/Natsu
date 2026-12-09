@@ -29,10 +29,17 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun noMatch(): Any? = throw IllegalStateException("No matching branch")
+    fun noMatch(): Any? = noMatch(0, 0)
 
     @JvmStatic
-    fun panic(value: Any?): Any? = throw IllegalStateException("panic: ${render(value)}")
+    fun noMatch(start: Int, end: Int): Any? = throw NatsuRuntimeException("No matching branch", start, end)
+
+    @JvmStatic
+    fun panic(value: Any?): Any? = panic(value, 0, 0)
+
+    @JvmStatic
+    fun panic(value: Any?, start: Int, end: Int): Any? =
+        throw NatsuRuntimeException("panic: ${render(value)}", start, end)
 
     @JvmStatic
     fun render(value: Any?): String = when {
@@ -218,7 +225,10 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun noMatchStep(): Step = throw IllegalStateException("No matching branch")
+    fun noMatchStep(): Step = noMatchStep(0, 0)
+
+    @JvmStatic
+    fun noMatchStep(start: Int, end: Int): Step = throw NatsuRuntimeException("No matching branch", start, end)
 
     @JvmStatic
     fun runHandle(frame: HandlerFrame, action: ActionBody): Any? = run(handle(frame, action))
@@ -233,15 +243,19 @@ object NatsuRuntime {
     fun drive(action: ActionBody): Any? = run(Step.more { action.run(DoneCont()) })
 
     @JvmStatic
-    fun perform(operation: String, arguments: Array<Any?>, resume: Cont): Step {
+    fun perform(operation: String, arguments: Array<Any?>, resume: Cont): Step =
+        perform(operation, arguments, resume, 0, 0)
+
+    @JvmStatic
+    fun perform(operation: String, arguments: Array<Any?>, resume: Cont, start: Int, end: Int): Step {
         var frame = handlers
         while (frame != null && !frame.clauses.containsKey(operation)) {
             frame = frame.outer
         }
         if (frame == null) {
             if (operation == "\$throw")
-                throw NatsuThrow(arguments.firstOrNull())
-            throw IllegalStateException("Unhandled effect operation '$operation'")
+                throw NatsuThrow(arguments.firstOrNull(), start, end)
+            throw NatsuRuntimeException("Unhandled effect operation '$operation'", start, end)
         }
         val clause = frame.clauses.getValue(operation)
         val snapshot = snapshotStates()
@@ -282,21 +296,29 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun stateGet(key: String): Any? {
+    fun stateGet(key: String): Any? = stateGet(key, 0, 0)
+
+    @JvmStatic
+    fun stateGet(key: String, start: Int, end: Int): Any? {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) return states[index].value
         }
-        throw IllegalStateException("State '$key' is out of scope")
+        throw NatsuRuntimeException("State '$key' is out of scope", start, end)
     }
 
     @JvmStatic
     fun stateSet(key: String, value: Any?) {
+        stateSet(key, value, 0, 0)
+    }
+
+    @JvmStatic
+    fun stateSet(key: String, value: Any?, start: Int, end: Int) {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) {
                 states[index].value = value
                 return
             }
         }
-        throw IllegalStateException("State '$key' is out of scope")
+        throw NatsuRuntimeException("State '$key' is out of scope", start, end)
     }
 }

@@ -12,11 +12,15 @@ data class MatchTerm(val scrutinee: Atom, val branches: List<BranchTerm>, val sp
 
 data class BranchTerm(val pattern: PatternTerm?, val guard: Term?, val body: Term, val span: Span)
 
-data class CallTerm(val target: CallTarget, val arguments: List<Atom>, val continuation: Cont) : Term
+data class CallTerm(val target: CallTarget,
+                    val arguments: List<Atom>,
+                    val continuation: Cont,
+                    val span: Span? = null) : Term
 
 data class PerformTerm(val operation: String,
                        val arguments: List<Atom>,
-                       val continuation: Cont) : Term
+                       val continuation: Cont,
+                       val span: Span? = null) : Term
 
 data class ResumeTerm(val argument: Atom, val continuation: Cont) : Term
 
@@ -40,4 +44,5 @@ data class StateLetTerm(val name: String,
 
 data class StateSetTerm(val name: String,
                         val value: Atom,
-                        val continuation: Term) : Term
+                        val continuation: Term,
+                        val span: Span? = null) : Term

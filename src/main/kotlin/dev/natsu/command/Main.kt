@@ -2,6 +2,7 @@ package dev.natsu.command
 
 import dev.natsu.backend.JvmBackend
 import dev.natsu.backend.JvmBackendException
+import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
@@ -73,7 +74,12 @@ fun main(args: Array<String>) {
                         printBackendError(result.sourceOf(error.span) ?: source, error)
                         exitProcess(1)
                     } catch (error: RuntimeException) {
-                        System.err.println("${source.path}: error: ${error.message}")
+                        if (error is NatsuRuntimeException && error.start >= 0) {
+                            val position = source.position(error.start)
+                            System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
+                        } else {
+                            System.err.println("${source.path}: error: ${error.message}")
+                        }
                         exitProcess(1)
                     }
                 }

@@ -1,10 +1,13 @@
 package dev.natsu.backend
 
+import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.test.TestPlatform
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class JvmBackendTest {
     private fun assertBackendsAgree(text: String, input: String = "") {
@@ -570,6 +573,35 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `runs deep non-tail recursion`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def count(n: Int): Int = if (n == 0) 0 else 1 + count(n - 1)
+
+            def main(): Unit @io = println("${'$'}{count(100000)}")
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `reports panic source spans`() {
+        val program = TestPlatform.lower(
+            """
+            namespace demo
+
+            def main(): Unit @io = {
+              panic("boom")
+            }
+            """.trimIndent(),
+        )
+        val error = assertFailsWith<NatsuRuntimeException> { JvmBackend(program).run(null) }
+        assertTrue(error.start > 0)
+        assertTrue(error.end > error.start)
+    }
+
+    @Test
     fun `resolves a companion declared after its class`() {
         assertBackendsAgree(
             """
@@ -660,6 +692,8 @@ class JvmBackendTest {
               println(IntShow.show(2))
               let wrapped: Show[Int] = wrap(IntShow)
               println(wrapped.show(3))
+              let factory = wrap
+              println(factory(IntShow).show(4))
             }
             """.trimIndent(),
         )

@@ -142,6 +142,15 @@ class CpsLowering(private val program: CoreProgram) {
     private val traits: Map<String, CTrait> = program.traits.associateBy { it.name }
     private val enums: Map<String, CEnum> = program.enums.associateBy { it.name }
     private val functions: Map<String, CFunction> = program.functions.associateBy { it.name }
+    private val functionAbis: Map<String, Abi> = program.functions.associate { function ->
+        function.name to if (AbiAnalysis.of(function.row) == Abi.CPS || function.tailrec) {
+            AbiAnalysis.of(function.row)
+        } else if (mentions(function.body, function.name)) {
+            Abi.CPS
+        } else {
+            Abi.DIRECT
+        }
+    }
     private val objects: Map<String, dev.natsu.core.CObject> = program.objects.associateBy { it.name }
     private val exposes: Map<String, CExpose> = program.exposes.associateBy { it.name }
     private val values: Map<String, CValue> = program.values.associateBy { it.name }
@@ -200,13 +209,59 @@ class CpsLowering(private val program: CoreProgram) {
 
     private fun lowerFunction(function: CFunction): CpsFunction = CpsFunction(
         function.name,
-        AbiAnalysis.of(function.row),
+        functionAbis.getValue(function.name),
         function.params.map { CpsParam(it.name, it.type) },
         function.resultType,
         lowerExpr(function.body, Context(paramBindings(function.params), null)),
         function.span,
         function.tailrec,
     )
+
+    private fun mentions(expression: CExpr, name: String): Boolean = when (expression) {
+        is CAtomExpr        -> mentions(expression.atom, name)
+        is CLet             -> mentions(expression.value, name) || mentions(expression.body, name)
+        is CLazyLet         -> mentions(expression.value, name) || mentions(expression.body, name)
+        is CLetPattern      -> mentions(expression.value, name) || mentions(expression.body, name)
+        is CLetFun          -> mentions(expression.rest, name)
+        is CSeq             -> mentions(expression.head, name) || mentions(expression.tail, name)
+        is CIf              -> mentions(expression.condition, name) ||
+            mentions(expression.thenBranch, name) || mentions(expression.elseBranch, name)
+        is CApply           -> (expression.callee is CVarAtom && expression.callee.name == name) ||
+            mentions(expression.callee, name) || expression.arguments.any { argument -> mentions(argument, name) }
+        is CTuple           -> expression.elements.any { mentions(it, name) }
+        is CSelect          -> mentions(expression.receiver, name)
+        is CIndex           -> mentions(expression.receiver, name)
+        is CUnary           -> mentions(expression.operand, name)
+        is CBinary          -> mentions(expression.left, name) || mentions(expression.right, name)
+        is CMatch           -> mentions(expression.scrutinee, name) ||
+            expression.branches.any { branch -> branch.guard?.let { mentions(it, name) } == true || mentions(branch.body, name) }
+        is CHandle          -> mentions(expression.action, name) || expression.clauses.any { mentions(it.body, name) }
+        is CThrow           -> mentions(expression.value, name)
+        is CCatch           -> mentions(expression.action, name) || mentions(expression.handler, name)
+        is CStateGet        -> false
+        is CStateSet        -> mentions(expression.value, name)
+        is CStateLet        -> mentions(expression.initial, name) || mentions(expression.body, name)
+        is CForce           -> mentions(expression.target, name)
+        is CObjectLiteral   -> expression.fields.any { mentions(it.initializer, name) } ||
+            expression.methods.any { mentions(it.body, name) }
+        is CExposeLiteral   -> expression.members.any { mentions(it.body, name) }
+    }
+
+    private fun mentions(atom: CAtom, name: String): Boolean = when (atom) {
+        is CLambdaAtom  -> mentions(atom.body, name)
+        is CStringAtom  -> atom.parts.any { part ->
+            when (part) {
+                is CInterpolationPart -> mentions(part.atom, name)
+                is CTextPart          -> false
+            }
+        }
+        else            -> false
+    }
+
+    private fun mentions(argument: CArgument, name: String): Boolean = when (argument) {
+        is CStrictArgument   -> mentions(argument.atom, name)
+        is CDeferredArgument -> mentions(argument.expression, name)
+    }
 
     private fun lowerValue(value: CValue): CpsValue {
         if (value.lazy && value.pattern != null) throw unsupported(value.span, "lazy destructuring values")
@@ -418,14 +473,15 @@ class CpsLowering(private val program: CoreProgram) {
         is CStateGet    -> {
             val binding = context.bindings[expression.name] as? Binding.State
                 ?: throw unsupported(expression.span, "state bindings")
-            cont(StateGetAtom(binding.key, expression.type))
+            cont(StateGetAtom(binding.key, expression.type, expression.span))
         }
         is CStateSet    -> {
             val binding = context.bindings[expression.name] as? Binding.State
                 ?: throw unsupported(expression.span, "state bindings")
             StateSetTerm(binding.key,
                          lowerAtom(expression.value, context),
-                         cont(UnitAtom(expression.type)))
+                         cont(UnitAtom(expression.type)),
+                         expression.span)
         }
         is CStateLet    -> {
             val key = freshName()
@@ -441,7 +497,8 @@ class CpsLowering(private val program: CoreProgram) {
             val result = freshName()
             CallTerm(FunctionCall(target, Abi.CPS, expression.type),
                      emptyList(),
-                     ContLam(result, cont(VarAtom(result, expression.type))))
+                     ContLam(result, cont(VarAtom(result, expression.type))),
+                     expression.span)
         }
         is CLazyLet     -> {
             val body = lowerExpr(expression.value, context)
@@ -520,14 +577,15 @@ class CpsLowering(private val program: CoreProgram) {
                 val result = freshName()
                 PerformTerm(operation,
                             arguments,
-                            ContLam(result, cont(VarAtom(result, expression.type))))
+                            ContLam(result, cont(VarAtom(result, expression.type))),
+                            expression.span)
             }
         }
         val target = callTarget(expression.callee, expression.type, context, expression.span)
         val byName = targetByName(target)
         return lowerArguments(expression.arguments, byName, 0, context, emptyList()) { arguments ->
             val result = freshName()
-            CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))))
+            CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))), expression.span)
         }
     }
 
@@ -582,6 +640,17 @@ class CpsLowering(private val program: CoreProgram) {
     private fun lazyClosure(body: Term, type: Type): Atom {
         val functionType = dev.natsu.type.TFun(emptyList(), type, dev.natsu.type.ClosedRow(emptySet()))
         return LazyAtom(CpsClosure(freshName(), Abi.CPS, emptyList(), body, functionType))
+    }
+
+    private fun exposeFunctionValue(expose: CExpose, type: Type): Atom {
+        val functionType = TypeOps.prune(type) as? dev.natsu.type.TFun
+            ?: throw unsupported(null, "non-function expose factory types")
+        val result = freshName()
+        val params = expose.params.map { CpsParam(it.name, it.type) }
+        val body = CallTerm(ExposeCall(expose.name, expose.targetType),
+                            params.map { VarAtom(it.name, it.type) },
+                            ContLam(result, ReturnTerm(VarAtom(result, expose.targetType))))
+        return ClosureAtom(CpsClosure(freshName(), Abi.DIRECT, params, body, functionType), functionType)
     }
 
     private fun methodParameters(owner: String, name: String): List<dev.natsu.core.CParam>? {
@@ -760,7 +829,7 @@ class CpsLowering(private val program: CoreProgram) {
         return when {
             name in builtins -> BuiltinCall(name, resultType)
             name in classes  -> ClassConstruction(name, resultType)
-            name in functions -> StaticCall(name, AbiAnalysis.of(functions.getValue(name).row), resultType)
+            name in functions -> StaticCall(name, functionAbis.getValue(name), resultType)
             name in values   -> throw unsupported(span, "calls to top-level values")
             else             -> throw JvmBackendException("Unknown function '$name'", span)
         }
@@ -873,9 +942,10 @@ class CpsLowering(private val program: CoreProgram) {
             atom.name in exposes  -> {
                 val expose = exposes.getValue(atom.name)
                 if (expose.params.isNotEmpty() || expose.hasParameterList) {
-                    throw unsupported(atom.span, "expose factories as values")
+                    exposeFunctionValue(expose, atom.type)
+                } else {
+                    ExposeAtom(atom.name, atom.type)
                 }
-                ExposeAtom(atom.name, atom.type)
             }
             atom.name in objects   -> ObjectAtom(atom.name, atom.type)
             atom.name in valueNames -> {
@@ -896,9 +966,10 @@ class CpsLowering(private val program: CoreProgram) {
         val result = freshName()
         val body = CallTerm(StaticCall(function.name, AbiAnalysis.of(function.row), function.resultType),
                             arguments,
-                            ContLam(result, ReturnTerm(VarAtom(result, function.resultType))))
+                            ContLam(result, ReturnTerm(VarAtom(result, function.resultType))),
+                            function.span)
         return ClosureAtom(CpsClosure(freshName(),
-                                     AbiAnalysis.of(function.row),
+                                     functionAbis.getValue(function.name),
                                      params,
                                      body,
                                      type),
