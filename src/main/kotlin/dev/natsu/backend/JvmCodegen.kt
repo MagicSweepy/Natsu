@@ -26,6 +26,7 @@ import dev.natsu.backend.ir.CpsFunction
 import dev.natsu.backend.ir.CpsMethod
 import dev.natsu.backend.ir.CpsMethodSignature
 import dev.natsu.backend.ir.CpsObject
+import dev.natsu.backend.ir.CpsObjectLiteral
 import dev.natsu.backend.ir.CpsParam
 import dev.natsu.backend.ir.CpsProgram
 import dev.natsu.backend.ir.CpsTrait
@@ -36,6 +37,7 @@ import dev.natsu.backend.ir.EnumConstruction
 import dev.natsu.backend.ir.ExposeAtom
 import dev.natsu.backend.ir.ExposeCall
 import dev.natsu.backend.ir.ExposeLiteralAtom
+import dev.natsu.backend.ir.ExposeLiteralCall
 import dev.natsu.backend.ir.FieldAtom
 import dev.natsu.backend.ir.ForceAtom
 import dev.natsu.backend.ir.FunctionCall
@@ -51,6 +53,7 @@ import dev.natsu.backend.ir.LiteralPatternTerm
 import dev.natsu.backend.ir.MatchTerm
 import dev.natsu.backend.ir.MethodCall
 import dev.natsu.backend.ir.ObjectAtom
+import dev.natsu.backend.ir.ObjectLiteralAtom
 import dev.natsu.backend.ir.OrPatternTerm
 import dev.natsu.backend.ir.PatternTerm
 import dev.natsu.backend.ir.PerformTerm
@@ -467,7 +470,13 @@ class JvmCodegen(private val program: CpsProgram) {
         val start = context.tailrecStart ?: return false
         val name = context.tailrecName ?: return false
         val target = term.target
-        if (target !is StaticCall || local(target.name) != name) return false
+        val selfCall = when (target) {
+            is StaticCall   -> target.name == name || local(target.name) == name
+            is MethodCall   -> target.receiver is SelfAtom && target.name == name
+            is FunctionCall -> target.callee is VarAtom && (target.callee as VarAtom).name == name
+            else            -> false
+        }
+        if (!selfCall) return false
         val continuation = term.continuation as? ContLam ?: return false
         val body = continuation.body as? ReturnTerm ?: return false
         val atom = body.atom as? VarAtom ?: return false
@@ -516,6 +525,59 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.visitEnd()
     }
 
+    private fun objectLiteralClass(literal: CpsObjectLiteral) {
+        val internal = internal(literal.owner)
+        if (generated.containsKey(internal)) return
+        val superName = literal.parent?.let { internal(it) } ?: OBJECT
+        literal.parent?.let { localParents[literal.owner] = it }
+        val writer = writer()
+        writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, internal, null, superName, null)
+        literal.captures.indices.forEach { index ->
+            writer.visitField(ACC_PUBLIC, "c$index", OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        literal.fields.forEach { field ->
+            writer.visitField(ACC_PUBLIC, field.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        val descriptor = "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.parentArguments.size) + ")V"
+        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", descriptor, null, null)
+        constructor.visitCode()
+        constructor.visitVarInsn(ALOAD, 0)
+        literal.parentArguments.indices.forEach { index -> constructor.visitVarInsn(ALOAD, index + 2) }
+        if (literal.parent != null) {
+            constructor.visitMethodInsn(INVOKESPECIAL,
+                                        internal(literal.parent),
+                                        "<init>",
+                                        constructorDescriptor(literal.parentArguments.size),
+                                        false)
+        } else {
+            constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
+        }
+        literal.captures.indices.forEach { index ->
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, 1)
+            pushInt(constructor, index)
+            constructor.visitInsn(AALOAD)
+            constructor.visitFieldInsn(PUTFIELD, internal, "c$index", OBJECT_DESCRIPTOR)
+        }
+        val context = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
+        literal.fields.forEach { field ->
+            constructor.visitVarInsn(ALOAD, 0)
+            emitTerm(constructor, field.initializer, context, valueMode = true)
+            constructor.visitFieldInsn(PUTFIELD, internal, field.name, OBJECT_DESCRIPTOR)
+        }
+        constructor.visitInsn(RETURN)
+        constructor.visitMaxs(0, 0)
+        constructor.visitEnd()
+        literal.methods.forEach { method ->
+            methodAbis[methodKey(literal.owner, method.name)] = method.abi
+            val methodContext = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
+            instanceMethod(writer, method, methodContext)
+        }
+        literal.parent?.let { localParents[literal.owner] = it }
+        writer.visitEnd()
+        generated[internal] = writer.toByteArray()
+    }
+
     private fun exposeLiteralClass(literal: CpsExposeLiteral) {
         val internal = internal(literal.owner)
         if (generated.containsKey(internal)) return
@@ -524,7 +586,14 @@ class JvmCodegen(private val program: CpsProgram) {
         literal.captures.indices.forEach { index ->
             writer.visitField(ACC_PUBLIC, "c$index", OBJECT_DESCRIPTOR, null, null).visitEnd()
         }
-        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null)
+        literal.params.forEach { parameter ->
+            writer.visitField(ACC_PUBLIC, parameter.name, OBJECT_DESCRIPTOR, null, null).visitEnd()
+        }
+        val constructor = writer.visitMethod(ACC_PUBLIC,
+                                             "<init>",
+                                             "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.params.size) + ")V",
+                                             null,
+                                             null)
         constructor.visitCode()
         constructor.visitVarInsn(ALOAD, 0)
         constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
@@ -535,10 +604,16 @@ class JvmCodegen(private val program: CpsProgram) {
             constructor.visitInsn(AALOAD)
             constructor.visitFieldInsn(PUTFIELD, internal, "c$index", OBJECT_DESCRIPTOR)
         }
+        literal.params.indices.forEach { index ->
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, index + 2)
+            constructor.visitFieldInsn(PUTFIELD, internal, literal.params[index].name, OBJECT_DESCRIPTOR)
+        }
         constructor.visitInsn(RETURN)
         constructor.visitMaxs(0, 0)
         constructor.visitEnd()
         literal.members.forEach { member ->
+            methodAbis[methodKey(literal.owner, member.name)] = member.abi
             val context = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
             instanceMethod(writer, member, context)
         }
@@ -1511,6 +1586,9 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             restoreEnvironment(visitor, name, context, captured)
             bindArguments(visitor, closure.params, context, 1)
             bindSelfClosure(visitor, closure, context)
+            if (closure.tailrec && closure.selfName != null) {
+                startTailrec(visitor, context, closure.selfName, closure.params)
+            }
             emitTerm(visitor, closure.body, context, valueMode = false)
             visitor.visitMaxs(0, 0)
             visitor.visitEnd()
@@ -1695,8 +1773,11 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         else visitor.visitVarInsn(ALOAD, 0)
     }
 
+    private val localParents = mutableMapOf<String, String>()
+
     private fun superOwner(target: SuperCall): String
         = target.traitOwner ?: classes[target.enclosing]?.parent?.name
+            ?: localParents[target.enclosing]
             ?: throw JvmBackendException("Cannot resolve super for '${target.enclosing}' (TODO)")
 
     private fun emitDirectCpsInvocation(visitor: MethodVisitor,
@@ -1819,6 +1900,20 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 arguments.forEach { emitAtom(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESTATIC, internal, "create", methodDescriptor(arguments.size), false)
             }
+            is ExposeLiteralCall  -> {
+                val literal = target.literal
+                val internal = internal(literal.owner)
+                exposeLiteralClass(literal)
+                visitor.visitTypeInsn(NEW, internal)
+                visitor.visitInsn(DUP)
+                emitArray(visitor, literal.captures, context)
+                arguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESPECIAL,
+                                        internal,
+                                        "<init>",
+                                        "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.params.size) + ")V",
+                                        false)
+            }
             is EnumConstruction   -> {
                 arguments.forEach { emitAtom(visitor, it, context) }
                 val info = enumCase(target.enumName, target.tag)
@@ -1938,6 +2033,19 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is ExposeAtom       -> {
                 val internal = internal(atom.exposeName)
                 visitor.visitFieldInsn(GETSTATIC, internal, "INSTANCE", "L${internal};")
+            }
+            is ObjectLiteralAtom -> {
+                val internal = internal(atom.literal.owner)
+                objectLiteralClass(atom.literal)
+                visitor.visitTypeInsn(NEW, internal)
+                visitor.visitInsn(DUP)
+                emitArray(visitor, atom.literal.captures, context)
+                atom.literal.parentArguments.forEach { emitAtom(visitor, it, context) }
+                visitor.visitMethodInsn(INVOKESPECIAL,
+                                        internal,
+                                        "<init>",
+                                        "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(atom.literal.parentArguments.size) + ")V",
+                                        false)
             }
             is ExposeLiteralAtom -> {
                 val internal = internal(atom.literal.owner)

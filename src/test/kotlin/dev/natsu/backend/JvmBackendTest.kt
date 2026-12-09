@@ -449,6 +449,31 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `runs method and top-level function values`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            let inc: (Int) -> Int = (x) => x + 1
+
+            class C {
+              def add(a: Int, b: Int): Int = a + b
+            }
+
+            class User(let name: String)
+
+            def main(): Unit @io = {
+              let f = C().add
+              println("${'$'}{f(1, 2)}")
+              println("${'$'}{inc(1)}")
+              let make = User
+              println("${'$'}{make("natsu").name}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `runs by-name parameters`() {
         assertBackendsAgree(
             """
@@ -456,11 +481,21 @@ class JvmBackendTest {
 
             def twice(input: => Int): Int = input + input
 
+            class Bumper {
+              def twice(input: => Int): Int = input + input
+            }
+
+            class Holder(let value: => Int) {
+              def get(): Int = value
+            }
+
             def first(value: => Int, other: => Int): Int = value
 
             def main(): Unit @io = {
               println("${'$'}{twice(3)}")
               println("${'$'}{first(1, panic("boom"))}")
+              println("${'$'}{Bumper().twice(3)}")
+              println("${'$'}{Holder(4).get()}")
             }
             """.trimIndent(),
         )
@@ -567,6 +602,55 @@ class JvmBackendTest {
               println("${'$'}{shape.area()}")
               let named: Named = Square(3.0)
               println("${'$'}{named.name()}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs mutually recursive functions`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def even(n: Int): Bool @pure = if (n == 0) true else odd(n - 1)
+
+            def odd(n: Int): Bool @pure = if (n == 0) false else even(n - 1)
+
+            def main(): Unit @io = println("${'$'}{even(100000)}")
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs deep recursive methods`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            class Counter {
+              def count(n: Int): Int = if (n == 0) 0 else 1 + count(n - 1)
+            }
+
+            def main(): Unit @io = println("${'$'}{Counter().count(100000)}")
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs tailrec methods and local functions`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            class Counter {
+              tailrec def count(n: Int): Int = if (n == 0) 0 else count(n - 1)
+            }
+
+            def main(): Unit @io = {
+              tailrec def loop(n: Int): Int = if (n == 0) 0 else loop(n - 1)
+              println("${'$'}{Counter().count(1000000)}")
+              println("${'$'}{loop(1000000)}")
             }
             """.trimIndent(),
         )
@@ -694,7 +778,35 @@ class JvmBackendTest {
               println(wrapped.show(3))
               let factory = wrap
               println(factory(IntShow).show(4))
+              let suffix = "!"
+              expose LocalWrap[A](inner: Show[A]): Show[A] {
+                def show(value: A): String = inner.show(value) + suffix
+              }
+              println(LocalWrap(IntShow).show(5))
             }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs local objects`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            open class Base(let value: Int) {
+              open def label(): String @pure = "base:${'$'}{value}"
+            }
+
+            def make(n: Int): String @pure = {
+              object Local :: Base(n) {
+                let doubled: Int = n * 2
+                override def label(): String @pure = "local:${'$'}{doubled}:" + super.label()
+              }
+              Local.label()
+            }
+
+            def main(): Unit @io = println(make(4))
             """.trimIndent(),
         )
     }

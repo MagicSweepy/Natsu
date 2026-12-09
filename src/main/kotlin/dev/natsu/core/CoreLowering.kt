@@ -593,6 +593,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        signature.row,
                        lower(body, bodyEnv),
                        rest(statements, index, restEnv, function.span),
+                       function.modifiers.isTailrec,
                        function.span)
     }
 

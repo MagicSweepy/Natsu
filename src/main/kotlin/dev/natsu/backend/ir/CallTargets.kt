@@ -20,6 +20,8 @@ data class FunctionCall(val callee: Atom, val abi: Abi, override val type: Type)
 
 data class ExposeCall(val name: String, override val type: Type) : CallTarget
 
+data class ExposeLiteralCall(val literal: CpsExposeLiteral, override val type: Type) : CallTarget
+
 data class SuperCall(val enclosing: String,
                      val traitOwner: String?,
                      val name: String,

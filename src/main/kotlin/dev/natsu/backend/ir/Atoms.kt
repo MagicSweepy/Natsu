@@ -25,6 +25,8 @@ data class ExposeAtom(val exposeName: String, override val type: Type) : Atom
 
 data class ExposeLiteralAtom(val literal: CpsExposeLiteral, override val type: Type) : Atom
 
+data class ObjectLiteralAtom(val literal: CpsObjectLiteral, override val type: Type) : Atom
+
 data class SelfAtom(override val type: Type) : Atom
 
 data class TupleAtom(val elements: List<Atom>, override val type: Type) : Atom

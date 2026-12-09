@@ -99,6 +99,7 @@ data class CLetFun(val name: String,
                    val row: Row,
                    val body: CExpr,
                    val rest: CExpr,
+                   val tailrec: Boolean,
                    override val span: Span) : CExpr {
     override val type: Type get() = rest.type
 }
