@@ -75,8 +75,11 @@ fun main(args: Array<String>) {
                         exitProcess(1)
                     } catch (error: RuntimeException) {
                         if (error is NatsuRuntimeException && error.start >= 0) {
-                            val position = source.position(error.start)
-                            System.err.println("${source.path}:${position.line}:${position.column}: error: ${error.message}")
+                            val origin = error.module?.let { namespace ->
+                                result.modules.firstOrNull { it.namespace == namespace }?.source
+                            } ?: source
+                            val position = origin.position(error.start)
+                            System.err.println("${origin.path}:${position.line}:${position.column}: error: ${error.message}")
                         } else {
                             System.err.println("${source.path}: error: ${error.message}")
                         }

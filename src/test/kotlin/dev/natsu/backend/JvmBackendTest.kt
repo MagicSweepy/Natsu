@@ -670,6 +670,32 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `reports runtime spans in the owning module`() {
+        val loaded = TestPlatform.load(
+            mapOf(
+                "lib" to """
+                    namespace lib
+
+                    def boom(): Int @io = panic("boom")
+                """.trimIndent(),
+                "app" to """
+                    namespace app
+
+                    using lib.boom
+
+                    def main(): Unit @io = println("${'$'}{boom()}")
+                """.trimIndent(),
+            ),
+            "app",
+        )
+        val error = assertFailsWith<NatsuRuntimeException> {
+            JvmBackend(loaded.program).run(loaded.rootMain)
+        }
+        assertEquals("lib", error.module)
+        assertEquals("lib.nat", loaded.modules.firstOrNull { it.namespace == error.module }?.source?.path)
+    }
+
+    @Test
     fun `reports panic source spans`() {
         val program = TestPlatform.lower(
             """

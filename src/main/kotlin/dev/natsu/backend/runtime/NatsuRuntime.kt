@@ -29,17 +29,18 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun noMatch(): Any? = noMatch(0, 0)
+    fun noMatch(): Any? = noMatch(null, 0, 0)
 
     @JvmStatic
-    fun noMatch(start: Int, end: Int): Any? = throw NatsuRuntimeException("No matching branch", start, end)
+    fun noMatch(module: String?, start: Int, end: Int): Any? =
+        throw NatsuRuntimeException("No matching branch", module, start, end)
 
     @JvmStatic
-    fun panic(value: Any?): Any? = panic(value, 0, 0)
+    fun panic(value: Any?): Any? = panic(value, null, 0, 0)
 
     @JvmStatic
-    fun panic(value: Any?, start: Int, end: Int): Any? =
-        throw NatsuRuntimeException("panic: ${render(value)}", start, end)
+    fun panic(value: Any?, module: String?, start: Int, end: Int): Any? =
+        throw NatsuRuntimeException("panic: ${render(value)}", module, start, end)
 
     @JvmStatic
     fun render(value: Any?): String = when {
@@ -225,10 +226,11 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun noMatchStep(): Step = noMatchStep(0, 0)
+    fun noMatchStep(): Step = noMatchStep(null, 0, 0)
 
     @JvmStatic
-    fun noMatchStep(start: Int, end: Int): Step = throw NatsuRuntimeException("No matching branch", start, end)
+    fun noMatchStep(module: String?, start: Int, end: Int): Step =
+        throw NatsuRuntimeException("No matching branch", module, start, end)
 
     @JvmStatic
     fun runHandle(frame: HandlerFrame, action: ActionBody): Any? = run(handle(frame, action))
@@ -244,18 +246,23 @@ object NatsuRuntime {
 
     @JvmStatic
     fun perform(operation: String, arguments: Array<Any?>, resume: Cont): Step =
-        perform(operation, arguments, resume, 0, 0)
+        perform(operation, arguments, resume, null, 0, 0)
 
     @JvmStatic
-    fun perform(operation: String, arguments: Array<Any?>, resume: Cont, start: Int, end: Int): Step {
+    fun perform(operation: String,
+                arguments: Array<Any?>,
+                resume: Cont,
+                module: String?,
+                start: Int,
+                end: Int): Step {
         var frame = handlers
         while (frame != null && !frame.clauses.containsKey(operation)) {
             frame = frame.outer
         }
         if (frame == null) {
             if (operation == "\$throw")
-                throw NatsuThrow(arguments.firstOrNull(), start, end)
-            throw NatsuRuntimeException("Unhandled effect operation '$operation'", start, end)
+                throw NatsuThrow(arguments.firstOrNull(), module, start, end)
+            throw NatsuRuntimeException("Unhandled effect operation '$operation'", module, start, end)
         }
         val clause = frame.clauses.getValue(operation)
         val snapshot = snapshotStates()
@@ -296,29 +303,29 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun stateGet(key: String): Any? = stateGet(key, 0, 0)
+    fun stateGet(key: String): Any? = stateGet(key, null, 0, 0)
 
     @JvmStatic
-    fun stateGet(key: String, start: Int, end: Int): Any? {
+    fun stateGet(key: String, module: String?, start: Int, end: Int): Any? {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) return states[index].value
         }
-        throw NatsuRuntimeException("State '$key' is out of scope", start, end)
+        throw NatsuRuntimeException("State '$key' is out of scope", module, start, end)
     }
 
     @JvmStatic
     fun stateSet(key: String, value: Any?) {
-        stateSet(key, value, 0, 0)
+        stateSet(key, value, null, 0, 0)
     }
 
     @JvmStatic
-    fun stateSet(key: String, value: Any?, start: Int, end: Int) {
+    fun stateSet(key: String, value: Any?, module: String?, start: Int, end: Int) {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) {
                 states[index].value = value
                 return
             }
         }
-        throw NatsuRuntimeException("State '$key' is out of scope", start, end)
+        throw NatsuRuntimeException("State '$key' is out of scope", module, start, end)
     }
 }

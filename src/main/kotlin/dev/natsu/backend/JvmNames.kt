@@ -16,4 +16,13 @@ object JvmNames {
     }
 
     fun moduleBinaryName(namespace: String): String = module(namespace).replace('/', '.')
+
+    fun namespaceOf(owner: String?): String? {
+        if (owner == null) return null
+        if ('#' in owner) return owner.substringBeforeLast('#')
+        if (!owner.startsWith(PREFIX)) return null
+        val rest = owner.removePrefix(PREFIX)
+        val directory = rest.substringBeforeLast('/', "")
+        return directory.replace('/', '.')
+    }
 }

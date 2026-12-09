@@ -756,8 +756,8 @@ class JvmCodegen(private val program: CpsProgram) {
                     }
                     visitor.visitJumpInsn(GOTO, end)
                     visitor.visitLabel(fail)
-                    emitSpan(visitor, value.span)
-                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(II)Ljava/lang/Object;", false)
+                    emitSpan(visitor, value.span, context.namespace)
+                    visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(Ljava/lang/String;II)Ljava/lang/Object;", false)
                     visitor.visitInsn(POP)
                     visitor.visitLabel(end)
                 }
@@ -819,6 +819,7 @@ class JvmCodegen(private val program: CpsProgram) {
                                 var tailrecStart: Label? = null,
                                 var tailrecName: String? = null,
                                 var tailrecParams: List<String> = emptyList()) {
+        val namespace: String? = JvmNames.namespaceOf(className)
         fun bindParameters(params: List<CpsParam>) {
             params.forEachIndexed { index, parameter ->
                 slots[parameter.name] = if (instance) index + 1 else index
@@ -875,8 +876,8 @@ class JvmCodegen(private val program: CpsProgram) {
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
                 emitAtom(visitor, term.value, context)
-                emitSpan(visitor, term.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}II)V", false)
+                emitSpan(visitor, term.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitTerm(visitor, term.continuation, context, valueMode)
             }
             is ThrowTerm      -> emitThrow(visitor, term, context)
@@ -947,8 +948,8 @@ class JvmCodegen(private val program: CpsProgram) {
             if (valueMode) visitor.visitJumpInsn(GOTO, end)
             visitor.visitLabel(next)
         }
-        emitSpan(visitor, term.span)
-        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(II)Ljava/lang/Object;", false)
+        emitSpan(visitor, term.span, context.namespace)
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(Ljava/lang/String;II)Ljava/lang/Object;", false)
         if (!valueMode) visitor.visitInsn(ARETURN)
         if (valueMode) visitor.visitLabel(end)
     }
@@ -1087,8 +1088,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitLdcInsn(term.operation)
                 emitArray(visitor, term.arguments, context)
                 emitCpsContinuation(visitor, term.continuation, context)
-                emitSpan(visitor, term.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "perform", "(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}II)${STEP_DESCRIPTOR}", false)
+                emitSpan(visitor, term.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "perform", "(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}Ljava/lang/String;II)${STEP_DESCRIPTOR}", false)
                 visitor.visitInsn(ARETURN)
             }
             is ResumeTerm     -> {
@@ -1105,8 +1106,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitLdcInsn("\$throw")
                 emitArray(visitor, listOf(term.value), context)
                 visitor.visitVarInsn(ALOAD, context.contSlot)
-                emitSpan(visitor, term.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "perform", "(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}II)${STEP_DESCRIPTOR}", false)
+                emitSpan(visitor, term.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "perform", "(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}Ljava/lang/String;II)${STEP_DESCRIPTOR}", false)
                 visitor.visitInsn(ARETURN)
             }
             is HandleTerm     -> emitCpsHandle(visitor, term, context)
@@ -1114,8 +1115,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
                 emitAtom(visitor, term.value, context)
-                emitSpan(visitor, term.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}II)V", false)
+                emitSpan(visitor, term.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitCpsTerm(visitor, term.continuation, context)
             }
         }
@@ -1136,8 +1137,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             emitCpsTerm(visitor, branch.body, context)
             visitor.visitLabel(next)
         }
-        emitSpan(visitor, term.span)
-        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatchStep", "(II)${STEP_DESCRIPTOR}", false)
+        emitSpan(visitor, term.span, context.namespace)
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatchStep", "(Ljava/lang/String;II)${STEP_DESCRIPTOR}", false)
         visitor.visitInsn(ARETURN)
     }
 
@@ -1717,8 +1718,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is StateSetTerm  -> {
                 visitor.visitLdcInsn(term.name)
                 emitAtom(visitor, term.value, context)
-                emitSpan(visitor, term.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}II)V", false)
+                emitSpan(visitor, term.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitCpsValueTerm(visitor, term.continuation, context)
             }
             else             -> throw JvmBackendException("Effectful expression in value position is not implemented yet (TODO)")
@@ -1742,8 +1743,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             visitor.visitJumpInsn(GOTO, end)
             visitor.visitLabel(next)
         }
-        emitSpan(visitor, term.span)
-        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(II)Ljava/lang/Object;", false)
+        emitSpan(visitor, term.span, context.namespace)
+        visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(Ljava/lang/String;II)Ljava/lang/Object;", false)
         visitor.visitJumpInsn(GOTO, end)
         visitor.visitLabel(end)
     }
@@ -1752,8 +1753,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitTypeInsn(NEW, THROW)
         visitor.visitInsn(DUP)
         emitAtom(visitor, term.value, context)
-        emitSpan(visitor, term.span)
-        visitor.visitMethodInsn(INVOKESPECIAL, THROW, "<init>", "(${OBJECT_DESCRIPTOR}II)V", false)
+        emitSpan(visitor, term.span, context.namespace)
+        visitor.visitMethodInsn(INVOKESPECIAL, THROW, "<init>", "(${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
         visitor.visitInsn(ATHROW)
     }
 
@@ -1998,8 +1999,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             "readln"  -> visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "readln", "()Ljava/lang/String;", false)
             "panic"   -> {
                 arguments.forEach { emitAtom(visitor, it, context) }
-                emitSpan(visitor, span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "panic", "(Ljava/lang/Object;II)Ljava/lang/Object;", false)
+                emitSpan(visitor, span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "panic", "(Ljava/lang/Object;Ljava/lang/String;II)Ljava/lang/Object;", false)
             }
         }
     }
@@ -2058,8 +2059,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is SelfAtom         -> emitSelf(visitor, context)
             is StateGetAtom     -> {
                 visitor.visitLdcInsn(atom.name)
-                emitSpan(visitor, atom.span)
-                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateGet", "(Ljava/lang/String;II)Ljava/lang/Object;", false)
+                emitSpan(visitor, atom.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateGet", "(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/Object;", false)
             }
             is ClosureAtom      -> {
                 val closureContext = closureClass(atom.closure, context)
@@ -2222,7 +2223,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         }
     }
 
-    private fun emitSpan(visitor: MethodVisitor, span: Span?) {
+    private fun emitSpan(visitor: MethodVisitor, span: Span?, module: String?) {
+        if (module == null) visitor.visitInsn(ACONST_NULL) else visitor.visitLdcInsn(module)
         pushInt(visitor, span?.start ?: 0)
         pushInt(visitor, span?.end ?: 0)
     }
