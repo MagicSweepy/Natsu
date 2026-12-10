@@ -3,12 +3,19 @@ package dev.natsu.backend
 import dev.gateguardian.opkode.core.access.ClassAccess
 import dev.gateguardian.opkode.core.access.FieldAccess
 import dev.gateguardian.opkode.core.access.MethodAccess
+import dev.gateguardian.opkode.core.descriptor.FieldRef
 import dev.gateguardian.opkode.core.descriptor.InternalName
 import dev.gateguardian.opkode.core.descriptor.MethodDescriptor
+import dev.gateguardian.opkode.core.descriptor.MethodRef
 import dev.gateguardian.opkode.core.descriptor.TypeDescriptor
-import dev.gateguardian.opkode.core.dsl.buildClass
-import dev.gateguardian.opkode.core.dsl.buildInterface
-import dev.gateguardian.opkode.core.dsl.buildMethod
+import dev.gateguardian.opkode.core.dsl.ClassBuilder
+import dev.gateguardian.opkode.core.dsl.ClassWriteOptions
+import dev.gateguardian.opkode.core.dsl.emitClass
+import dev.gateguardian.opkode.core.dsl.emitInterface
+import dev.gateguardian.opkode.core.hierarchy.ClassHeader
+import dev.gateguardian.opkode.core.hierarchy.ClassHierarchyResolver
+import dev.gateguardian.opkode.core.hierarchy.cached
+import dev.gateguardian.opkode.core.hierarchy.plus
 import dev.gateguardian.opkode.core.emit.CodeEmitter
 import dev.gateguardian.opkode.core.emit.Condition
 import dev.natsu.backend.ir.Abi
@@ -97,7 +104,6 @@ import dev.natsu.type.TApp
 import dev.natsu.type.TConst
 import dev.natsu.type.Type
 import dev.natsu.type.TypeOps
-import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Label
 import org.objectweb.asm.Opcodes.ACC_ABSTRACT
 import org.objectweb.asm.Opcodes.ACC_PRIVATE
@@ -132,14 +138,10 @@ class JvmCodegen(private val program: CpsProgram) {
 
     private companion object {
         const val OBJECT = "java/lang/Object"
-        const val OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
         const val RUNTIME = "dev/natsu/backend/runtime/NatsuRuntime"
         const val STEP = "dev/natsu/backend/runtime/Step"
-        const val STEP_DESCRIPTOR = "Ldev/natsu/backend/runtime/Step;"
         const val CONT = "dev/natsu/backend/runtime/Cont"
-        const val CONT_DESCRIPTOR = "Ldev/natsu/backend/runtime/Cont;"
         const val FRAME = "dev/natsu/backend/runtime/HandlerFrame"
-        const val FRAME_DESCRIPTOR = "Ldev/natsu/backend/runtime/HandlerFrame;"
         const val ACTION = "dev/natsu/backend/runtime/ActionBody"
         const val CLAUSE = "dev/natsu/backend/runtime/HandlerClause"
         const val THROW = "dev/natsu/backend/runtime/NatsuThrow"
@@ -353,7 +355,7 @@ class JvmCodegen(private val program: CpsProgram) {
         name: String,
         signature: CpsMethodSignature?,
         arity: Int,
-    ): String {
+    ): MethodDescriptor {
         if (signature == null) return methodDescriptor(arity)
         return if (isErased(owner, name)) {
             methodDescriptor(signature.params.size)
@@ -362,7 +364,7 @@ class JvmCodegen(private val program: CpsProgram) {
         }
     }
 
-    private fun methodDescriptorFor(owner: String, method: CpsMethod): String {
+    private fun methodDescriptorFor(owner: String, method: CpsMethod): MethodDescriptor {
         if (method.abi == Abi.CPS) return cpsMethodDescriptor(method.params.size)
         val key = methodKey(owner, method.name)
         return if (key in erasedMethods) {
@@ -422,16 +424,43 @@ class JvmCodegen(private val program: CpsProgram) {
 
     private fun namespace(qualified: String): String = JvmNames.split(qualified).first
 
-    private fun writer(): ClassWriter = object : ClassWriter(COMPUTE_FRAMES or COMPUTE_MAXS) {
-        override fun getCommonSuperClass(type1: String, type2: String): String = OBJECT
+    private val classHeaders = LinkedHashMap<InternalName, ClassHeader>()
+
+    private val classHierarchy: ClassHierarchyResolver =
+        ClassHierarchyResolver { name -> classHeaders[name] } + ClassHierarchyResolver.ofClassLoader().cached()
+
+    private val writeOptions = ClassWriteOptions {
+        computeFrames()
+        resolver = classHierarchy
+    }
+
+    private fun classFile(
+        name: InternalName,
+        access: ClassAccess,
+        superName: InternalName? = InternalName.Object,
+        interfaces: List<InternalName> = emptyList(),
+        block: ClassBuilder.() -> Unit,
+    ): ByteArray {
+        classHeaders[name] = ClassHeader(name, access, superName, interfaces)
+        return emitClass(name, access, superName = superName, interfaces = interfaces, options = writeOptions, block = block)
+    }
+
+    private fun interfaceFile(
+        name: InternalName,
+        access: ClassAccess,
+        interfaces: List<InternalName> = emptyList(),
+        block: ClassBuilder.() -> Unit,
+    ): ByteArray {
+        val effective = access + ClassAccess.Interface + ClassAccess.Abstract - ClassAccess.Super
+        classHeaders[name] = ClassHeader(name, effective, InternalName.Object, interfaces)
+        return emitInterface(name, access, interfaces = interfaces, options = writeOptions, block = block)
     }
 
     private fun classBytes(declaration: CpsClass): ByteArray {
         val internal = internal(declaration.name)
         val superName = declaration.parent?.let { internal(it.name) } ?: OBJECT
-        val writer = writer()
         val flags = ACC_PUBLIC or ACC_SUPER or (if (declaration.abstractMethods.isNotEmpty()) ACC_ABSTRACT else 0)
-        writer.buildClass(
+        return classFile(
             InternalName(internal),
             ClassAccess(flags),
             superName = InternalName(superName),
@@ -443,32 +472,24 @@ class JvmCodegen(private val program: CpsProgram) {
             declaration.constructorFields.forEach { field ->
                 this.field(field.name, TypeDescriptor.Object, FieldAccess.Public)
             }
-            emitConstructor(writer, declaration)
+            emitConstructor(this, declaration)
             declaration.methods.forEach { method ->
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
-                instanceMethod(writer, method, context)
+                instanceMethod(this, method, context)
             }
-            declaration.abstractMethods.forEach { signature -> abstractMethod(writer, declaration.name, signature) }
-            if (declaration.methods.none { it.name == "toString" }) classToString(writer, declaration.name)
+            declaration.abstractMethods.forEach { signature -> abstractMethod(this, declaration.name, signature) }
+            if (declaration.methods.none { it.name == "toString" }) classToString(this, declaration.name)
         }
-        return writer.toByteArray()
     }
 
-    private fun classToString(writer: ClassWriter, name: String) {
-        val internal = internal(name)
-        val visitor = writer.visitMethod(ACC_PUBLIC, "toString", "()Ljava/lang/String;", null, null)
-        visitor.buildMethod(
-            InternalName(internal),
-            MethodAccess.Public,
-            "toString",
-            MethodDescriptor.of(TypeDescriptor.String),
-        ) {
+    private fun classToString(clazz: ClassBuilder, name: String) {
+        clazz.method("toString", MethodDescriptor.of(TypeDescriptor.String), MethodAccess.Public) {
             push("<" + JvmNames.split(name).second + ">")
             returnValue(TypeDescriptor.String)
         }
     }
 
-    private fun abstractMethod(writer: ClassWriter, owner: String, signature: CpsMethodSignature) {
+    private fun abstractMethod(clazz: ClassBuilder, owner: String, signature: CpsMethodSignature) {
         val descriptor = if (signature.abi == Abi.CPS) {
             cpsMethodDescriptor(signature.params.size)
         } else if (methodKey(owner, signature.name) in erasedMethods) {
@@ -476,12 +497,12 @@ class JvmCodegen(private val program: CpsProgram) {
         } else {
             directDescriptor(signature.params, signature.resultType)
         }
-        writer.visitMethod(ACC_PUBLIC or ACC_ABSTRACT, signature.name, descriptor, null, null).visitEnd()
+        clazz.abstractMethod(signature.name, descriptor)
     }
 
-    private fun emitConstructor(writer: ClassWriter, declaration: CpsClass) {
+    private fun emitConstructor(clazz: ClassBuilder, declaration: CpsClass) {
         val parameters = declaration.params.size
-        writer.visitMethod(ACC_PUBLIC, "<init>", constructorDescriptor(parameters), null, null).buildMethod(InternalName(internal(declaration.name)), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor(constructorDescriptor(parameters))) {
+        clazz.method("<init>", constructorDescriptor(parameters), MethodAccess(ACC_PUBLIC)) {
             val visitor = this
             visitor.load(0, TypeDescriptor.Object)
             val parent = declaration.parent
@@ -489,9 +510,9 @@ class JvmCodegen(private val program: CpsProgram) {
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = parameters + 1)
                 context.bindParameters(declaration.params)
                 parent.arguments.forEach { emitTerm(visitor, it, context, valueMode = true) }
-                visitor.invokeSpecial(InternalName(internal(parent.name)), "<init>", MethodDescriptor(constructorDescriptor(parent.arguments.size)))
+                visitor.invokeSpecial(InternalName(internal(parent.name)), "<init>", constructorDescriptor(parent.arguments.size))
             } else {
-                visitor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                visitor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
             }
             val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = parameters + 1)
             context.bindParameters(declaration.params)
@@ -499,35 +520,32 @@ class JvmCodegen(private val program: CpsProgram) {
                 if (declaration.constructorFields.any { it.name == parameter.name }) {
                     visitor.load(0, TypeDescriptor.Object)
                     visitor.load(index + 1, TypeDescriptor.Object)
-                    visitor.putField(InternalName(internal(declaration.name)), parameter.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                    visitor.putField(InternalName(internal(declaration.name)), parameter.name, Types.Object)
                 }
             }
             declaration.fields.forEach { field ->
                 visitor.load(0, TypeDescriptor.Object)
                 emitTerm(visitor, field.initializer, context, valueMode = true)
-                visitor.putField(InternalName(internal(declaration.name)), field.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                visitor.putField(InternalName(internal(declaration.name)), field.name, Types.Object)
             }
             visitor.returnVoid()
         }
     }
 
     private fun traitBytes(declaration: CpsTrait): ByteArray {
-        val writer = writer()
-        writer.buildInterface(InternalName(internal(declaration.name)), ClassAccess(ACC_PUBLIC)) {
+        return interfaceFile(InternalName(internal(declaration.name)), ClassAccess(ACC_PUBLIC)) {
             declaration.methods.forEach { method ->
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = method.params.size + 1)
                 context.bindParameters(method.params)
-                instanceMethod(writer, method, context)
+                instanceMethod(this, method, context)
             }
-            declaration.abstractMethods.forEach { signature -> abstractMethod(writer, declaration.name, signature) }
+            declaration.abstractMethods.forEach { signature -> abstractMethod(this, declaration.name, signature) }
         }
-        return writer.toByteArray()
     }
 
     private fun enumBytes(declaration: CpsEnum): ByteArray {
         val internal = internal(declaration.name)
-        val writer = writer()
-        writer.buildClass(
+        return classFile(
             InternalName(internal),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = declaration.traits.map { InternalName(internal(it)) },
@@ -535,21 +553,21 @@ class JvmCodegen(private val program: CpsProgram) {
             field("tag", TypeDescriptor.Int, FieldAccess.Public)
             field("fields", TypeDescriptor.Object.arrayOf(), FieldAccess.Public)
 
-            writer.visitMethod(ACC_PRIVATE, "<init>", "(I[Ljava/lang/Object;)V", null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PRIVATE), "<init>", MethodDescriptor("(I[Ljava/lang/Object;)V")) {
+            this.method("<init>", MethodDescriptor.void(Types.Int, Types.Objects), MethodAccess(ACC_PRIVATE)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(1, TypeDescriptor.Boolean)
-                constructor.putField(InternalName(internal), "tag", TypeDescriptor("I"))
+                constructor.putField(InternalName(internal), "tag", Types.Int)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(2, TypeDescriptor.Object)
-                constructor.putField(InternalName(internal), "fields", TypeDescriptor("[Ljava/lang/Object;"))
+                constructor.putField(InternalName(internal), "fields", Types.Objects)
                 constructor.returnVoid()
             }
 
             declaration.cases.forEach { case ->
-                writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(case.name), methodDescriptor(case.fields.size), null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC or ACC_STATIC), local(case.name), MethodDescriptor(methodDescriptor(case.fields.size))) {
+                this.method(local(case.name), methodDescriptor(case.fields.size), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
                     val visitor = this
                     visitor.newObject(InternalName(internal))
                     visitor.dup()
@@ -562,31 +580,24 @@ class JvmCodegen(private val program: CpsProgram) {
                         visitor.load(index, TypeDescriptor.Object)
                         visitor.arrayStore(TypeDescriptor.Object)
                     }
-                    visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("(I[Ljava/lang/Object;)V"))
+                    visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.void(Types.Int, Types.Objects))
                     visitor.returnValue(TypeDescriptor.Object)
                 }
             }
             declaration.methods.forEach { method ->
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = method.params.size + 1)
                 context.bindParameters(method.params)
-                instanceMethod(writer, method, context)
+                instanceMethod(this, method, context)
             }
-            enumToString(writer, internal, declaration)
-            enumEquals(writer, internal, declaration)
+            enumToString(this, internal, declaration)
+            enumEquals(this, internal, declaration)
         }
-        return writer.toByteArray()
     }
 
-    private fun enumEquals(writer: ClassWriter, internal: String, declaration: CpsEnum) {
+    private fun enumEquals(clazz: ClassBuilder, internal: String, declaration: CpsEnum) {
         if (declaration.methods.any { it.name == "equals" }) return
         val owner = InternalName(internal)
-        val visitor = writer.visitMethod(ACC_PUBLIC, "equals", "(Ljava/lang/Object;)Z", null, null)
-        visitor.buildMethod(
-            owner,
-            MethodAccess.Public,
-            "equals",
-            MethodDescriptor.of(TypeDescriptor.Boolean, TypeDescriptor.Object),
-        ) {
+        clazz.method("equals", MethodDescriptor.of(TypeDescriptor.Boolean, TypeDescriptor.Object), MethodAccess.Public) {
             val same = newLabel()
             val fail = newLabel()
             loadThis()
@@ -623,14 +634,13 @@ class JvmCodegen(private val program: CpsProgram) {
         }
     }
 
-    private fun enumToString(writer: ClassWriter, internal: String, declaration: CpsEnum) {
+    private fun enumToString(clazz: ClassBuilder, internal: String, declaration: CpsEnum) {
         if (declaration.methods.any { it.name == "toString" }) return
         val owner = InternalName(internal)
         val builder = InternalName("java/lang/StringBuilder")
         val builderType = builder.toTypeDescriptor()
         val appendString = MethodDescriptor.of(builderType, TypeDescriptor.String)
-        val visitor = writer.visitMethod(ACC_PUBLIC, "toString", "()Ljava/lang/String;", null, null)
-        visitor.buildMethod(owner, MethodAccess.Public, "toString", MethodDescriptor.of(TypeDescriptor.String)) {
+        clazz.method("toString", MethodDescriptor.of(TypeDescriptor.String), MethodAccess.Public) {
             declaration.cases.forEach { case ->
                 val next = newLabel()
                 loadThis()
@@ -725,12 +735,12 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.goto(start)
     }
 
-    private fun instanceMethod(writer: ClassWriter, method: CpsMethod, context: Context) {
+    private fun instanceMethod(clazz: ClassBuilder, method: CpsMethod, context: Context) {
         if (method.abi == Abi.CPS) {
-            cpsInstanceMethod(writer, method, context.className ?: throw JvmBackendException("Missing owner for '${method.name}'"))
+            cpsInstanceMethod(clazz, method, context.className ?: throw JvmBackendException("Missing owner for '${method.name}'"))
             return
         }
-        writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptorFor(context.className ?: method.name, method), null, null).buildMethod(InternalName(internal(context.className ?: method.name)), MethodAccess(ACC_PUBLIC), method.name, MethodDescriptor(methodDescriptorFor(context.className ?: method.name, method))) {
+        clazz.method(method.name, methodDescriptorFor(context.className ?: method.name, method), MethodAccess(ACC_PUBLIC)) {
             val visitor = this
             val erased = method.abi == Abi.DIRECT && methodKey(context.className ?: method.name, method.name) in erasedMethods
             if (erased) {
@@ -745,8 +755,8 @@ class JvmCodegen(private val program: CpsProgram) {
         }
     }
 
-    private fun cpsInstanceMethod(writer: ClassWriter, method: CpsMethod, owner: String) {
-        writer.visitMethod(ACC_PUBLIC, method.name, cpsMethodDescriptor(method.params.size), null, null).buildMethod(InternalName(owner), MethodAccess(ACC_PUBLIC), method.name, MethodDescriptor(cpsMethodDescriptor(method.params.size))) {
+    private fun cpsInstanceMethod(clazz: ClassBuilder, method: CpsMethod, owner: String) {
+        clazz.method(method.name, cpsMethodDescriptor(method.params.size), MethodAccess(ACC_PUBLIC)) {
             val visitor = this
             val context = cpsContext(owner, method.params, instance = true)
             if (context.selfSlot >= 0) {
@@ -763,8 +773,7 @@ class JvmCodegen(private val program: CpsProgram) {
         if (generated.containsKey(internal)) return
         val superName = literal.parent?.let { internal(it) } ?: OBJECT
         literal.parent?.let { localParents[literal.owner] = it }
-        val writer = writer()
-        writer.buildClass(
+        generated[internal] = classFile(
             InternalName(internal),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             superName = InternalName(superName),
@@ -775,46 +784,44 @@ class JvmCodegen(private val program: CpsProgram) {
             literal.fields.forEach { field ->
                 this.field(field.name, TypeDescriptor.Object, FieldAccess.Public)
             }
-            val descriptor = "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.parentArguments.size) + ")V"
-            writer.visitMethod(ACC_PUBLIC, "<init>", descriptor, null, null).buildMethod(InternalName(internal(literal.owner)), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor(descriptor)) {
+            val descriptor = MethodDescriptor.void(listOf(Types.Objects) + List(literal.parentArguments.size) { Types.Object })
+            this.method("<init>", descriptor, MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
                 literal.parentArguments.indices.forEach { index -> constructor.load(index + 2, TypeDescriptor.Object) }
                 if (literal.parent != null) {
-                    constructor.invokeSpecial(InternalName(internal(literal.parent)), "<init>", MethodDescriptor(constructorDescriptor(literal.parentArguments.size)))
+                    constructor.invokeSpecial(InternalName(internal(literal.parent)), "<init>", constructorDescriptor(literal.parentArguments.size))
                 } else {
-                    constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                    constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 }
                 literal.captures.indices.forEach { index ->
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(1, TypeDescriptor.Object)
                     pushInt(constructor, index)
                     constructor.arrayLoad(TypeDescriptor.Object)
-                    constructor.putField(InternalName(internal), "c$index", TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), "c$index", Types.Object)
                 }
                 val context = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
                 literal.fields.forEach { field ->
                     constructor.load(0, TypeDescriptor.Object)
                     emitTerm(constructor, field.initializer, context, valueMode = true)
-                    constructor.putField(InternalName(internal), field.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), field.name, Types.Object)
                 }
                 constructor.returnVoid()
             }
             literal.methods.forEach { method ->
                 methodAbis[methodKey(literal.owner, method.name)] = method.abi
                 val methodContext = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
-                instanceMethod(writer, method, methodContext)
+                instanceMethod(this, method, methodContext)
             }
             literal.parent?.let { localParents[literal.owner] = it }
         }
-        generated[internal] = writer.toByteArray()
-    }
+            }
 
     private fun exposeLiteralClass(literal: CpsExposeLiteral) {
         val internal = internal(literal.owner)
         if (generated.containsKey(internal)) return
-        val writer = writer()
-        writer.buildClass(
+        generated[internal] = classFile(
             InternalName(internal),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = listOf(InternalName(internal(literal.target))),
@@ -825,37 +832,35 @@ class JvmCodegen(private val program: CpsProgram) {
             literal.params.forEach { parameter ->
                 field(parameter.name, TypeDescriptor.Object, FieldAccess.Public)
             }
-            writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.params.size) + ")V", null, null).buildMethod(InternalName(internal(literal.owner)), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor("([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.params.size) + ")V")) {
+            this.method("<init>", MethodDescriptor.void(listOf(Types.Objects) + List(literal.params.size) { Types.Object }), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 literal.captures.indices.forEach { index ->
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(1, TypeDescriptor.Object)
                     pushInt(constructor, index)
                     constructor.arrayLoad(TypeDescriptor.Object)
-                    constructor.putField(InternalName(internal), "c$index", TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), "c$index", Types.Object)
                 }
                 literal.params.indices.forEach { index ->
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(index + 2, TypeDescriptor.Object)
-                    constructor.putField(InternalName(internal), literal.params[index].name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), literal.params[index].name, Types.Object)
                 }
                 constructor.returnVoid()
             }
             literal.members.forEach { member ->
                 methodAbis[methodKey(literal.owner, member.name)] = member.abi
                 val context = Context(literal.owner, instance = true, slots = mutableMapOf(), nextSlot = 1)
-                instanceMethod(writer, member, context)
+                instanceMethod(this, member, context)
             }
         }
-        generated[internal] = writer.toByteArray()
-    }
+            }
 
     private fun exposeBytes(declaration: CpsExpose): ByteArray {
         val internal = internal(declaration.name)
-        val writer = writer()
-        writer.buildClass(
+        return classFile(
             InternalName(internal),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = listOf(InternalName(internal(declaration.target))),
@@ -863,44 +868,43 @@ class JvmCodegen(private val program: CpsProgram) {
             declaration.params.forEach { parameter ->
                 field(parameter.name, TypeDescriptor.Object, FieldAccess.Public)
             }
-            writer.visitMethod(ACC_PUBLIC, "<init>", constructorDescriptor(declaration.params.size), null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor(constructorDescriptor(declaration.params.size))) {
+            this.method("<init>", constructorDescriptor(declaration.params.size), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 declaration.params.forEachIndexed { index, parameter ->
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(index + 1, TypeDescriptor.Object)
-                    constructor.putField(InternalName(internal), parameter.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), parameter.name, Types.Object)
                 }
                 constructor.returnVoid()
             }
             declaration.members.forEach { member ->
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
-                instanceMethod(writer, member, context)
+                instanceMethod(this, member, context)
             }
             val factory = declaration.params.isNotEmpty() || declaration.hasParameterList
             if (factory) {
-                writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "create", methodDescriptor(declaration.params.size), null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC or ACC_STATIC), "create", MethodDescriptor(methodDescriptor(declaration.params.size))) {
+                this.method("create", methodDescriptor(declaration.params.size), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
                     val create = this
                     create.newObject(InternalName(internal))
                     create.dup()
                     declaration.params.indices.forEach { index -> create.load(index, TypeDescriptor.Object) }
-                    create.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor(constructorDescriptor(declaration.params.size)))
+                    create.invokeSpecial(InternalName(internal), "<init>", constructorDescriptor(declaration.params.size))
                     create.returnValue(TypeDescriptor.Object)
                 }
             } else {
-                field("INSTANCE", TypeDescriptor("L$internal;"), FieldAccess.Public + FieldAccess.Static + FieldAccess.Final)
-                writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null).buildMethod(InternalName(internal), MethodAccess(ACC_STATIC), "<clinit>", MethodDescriptor("()V")) {
+                field("INSTANCE", InternalName(internal).toTypeDescriptor(), FieldAccess.Public + FieldAccess.Static + FieldAccess.Final)
+                this.method("<clinit>", MethodDescriptor.VoidNoArgs, MethodAccess(ACC_STATIC)) {
                     val clinit = this
                     clinit.newObject(InternalName(internal))
                     clinit.dup()
-                    clinit.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("()V"))
-                    clinit.putStatic(InternalName(internal), "INSTANCE", TypeDescriptor("L$internal;"))
+                    clinit.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.VoidNoArgs)
+                    clinit.putStatic(InternalName(internal), "INSTANCE", InternalName(internal).toTypeDescriptor())
                     clinit.returnVoid()
                 }
             }
         }
-        return writer.toByteArray()
     }
 
     private fun objectOwner(name: String): String = "$name\$Object"
@@ -910,8 +914,7 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun objectBytes(declaration: CpsObject): ByteArray {
         val internal = objectInternal(declaration.name)
         val superName = declaration.parent?.let { internal(it.name) } ?: OBJECT
-        val writer = writer()
-        writer.buildClass(
+        return classFile(
             InternalName(internal),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             superName = InternalName(superName),
@@ -919,13 +922,13 @@ class JvmCodegen(private val program: CpsProgram) {
         ) {
             field(
                 "INSTANCE",
-                TypeDescriptor("L$internal;"),
+                InternalName(internal).toTypeDescriptor(),
                 FieldAccess.Public + FieldAccess.Static + FieldAccess.Final,
             )
             declaration.fields.forEach { field ->
                 this.field(field.name, TypeDescriptor.Object, FieldAccess.Public)
             }
-            writer.visitMethod(ACC_PRIVATE, "<init>", "()V", null, null).buildMethod(InternalName(objectInternal(declaration.name)), MethodAccess(ACC_PRIVATE), "<init>", MethodDescriptor("()V")) {
+            this.method("<init>", MethodDescriptor.VoidNoArgs, MethodAccess(ACC_PRIVATE)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
                 val context = Context(objectOwner(declaration.name), instance = true, slots = mutableMapOf(), nextSlot = 1)
@@ -934,37 +937,35 @@ class JvmCodegen(private val program: CpsProgram) {
                     parent.arguments.forEach { argument ->
                         emitTerm(constructor, argument, Context(objectOwner(declaration.name), instance = true, slots = mutableMapOf(), nextSlot = 1), valueMode = true)
                     }
-                    constructor.invokeSpecial(InternalName(internal(parent.name)), "<init>", MethodDescriptor(constructorDescriptor(parent.arguments.size)))
+                    constructor.invokeSpecial(InternalName(internal(parent.name)), "<init>", constructorDescriptor(parent.arguments.size))
                 } else {
-                    constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                    constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 }
                 declaration.fields.forEach { field ->
                     constructor.load(0, TypeDescriptor.Object)
                     emitTerm(constructor, field.initializer, context, valueMode = true)
-                    constructor.putField(InternalName(internal), field.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                    constructor.putField(InternalName(internal), field.name, Types.Object)
                 }
                 constructor.returnVoid()
             }
             declaration.methods.forEach { method ->
                 val methodContext = Context(objectOwner(declaration.name), instance = true, slots = mutableMapOf(), nextSlot = 1)
-                instanceMethod(writer, method, methodContext)
+                instanceMethod(this, method, methodContext)
             }
-            writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null).buildMethod(InternalName(objectInternal(declaration.name)), MethodAccess(ACC_STATIC), "<clinit>", MethodDescriptor("()V")) {
+            this.method("<clinit>", MethodDescriptor.VoidNoArgs, MethodAccess(ACC_STATIC)) {
                 val clinit = this
                 clinit.newObject(InternalName(internal))
                 clinit.dup()
-                clinit.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("()V"))
-                clinit.putStatic(InternalName(internal), "INSTANCE", TypeDescriptor("L$internal;"))
+                clinit.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.VoidNoArgs)
+                clinit.putStatic(InternalName(internal), "INSTANCE", InternalName(internal).toTypeDescriptor())
                 clinit.returnVoid()
             }
         }
-        return writer.toByteArray()
     }
 
     private fun moduleBytes(declaration: ModuleDecl): ByteArray {
         val internal = JvmNames.module(declaration.namespace)
-        val writer = writer()
-        writer.buildClass(InternalName(internal), ClassAccess(ACC_PUBLIC or ACC_SUPER)) {
+        return classFile(InternalName(internal), ClassAccess(ACC_PUBLIC or ACC_SUPER)) {
             declaration.values.forEach { value ->
                 if (value.pattern == null) {
                     field(local(value.name), TypeDescriptor.Object, FieldAccess.Public + FieldAccess.Static)
@@ -975,13 +976,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
             }
             if (declaration.values.isNotEmpty()) {
-                writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null).buildMethod(InternalName(internal), MethodAccess(ACC_STATIC), "<clinit>", MethodDescriptor("()V")) {
+                this.method("<clinit>", MethodDescriptor.VoidNoArgs, MethodAccess(ACC_STATIC)) {
                     val visitor = this
                     val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
                     declaration.values.forEach { value ->
                         if (value.pattern == null) {
                             emitTerm(visitor, value.initializer, context, valueMode = true)
-                            visitor.putStatic(InternalName(internal), local(value.name), TypeDescriptor(OBJECT_DESCRIPTOR))
+                            visitor.putStatic(InternalName(internal), local(value.name), Types.Object)
                         } else {
                             emitTerm(visitor, value.initializer, context, valueMode = true)
                             val temporary = context.temporary()
@@ -991,12 +992,12 @@ class JvmCodegen(private val program: CpsProgram) {
                             emitPattern(visitor, value.pattern, context, temporary, fail)
                             value.bindings.forEach { binding ->
                                 visitor.load(context.slot(binding), TypeDescriptor.Object)
-                                visitor.putStatic(InternalName(internal), local(binding), TypeDescriptor(OBJECT_DESCRIPTOR))
+                                visitor.putStatic(InternalName(internal), local(binding), Types.Object)
                             }
                             visitor.goto(end)
                             visitor.markLabel(fail)
                             emitSpan(visitor, value.span, context.namespace)
-                            visitor.invokeStatic(InternalName(RUNTIME), "noMatch", MethodDescriptor("(Ljava/lang/String;II)Ljava/lang/Object;"))
+                            visitor.invokeStatic(Refs.noMatch)
                             visitor.pop()
                             visitor.markLabel(end)
                         }
@@ -1006,14 +1007,14 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             declaration.functions.forEach { function ->
                 if (function.abi == Abi.CPS) {
-                    writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), cpsMethodDescriptor(function.params.size), null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC or ACC_STATIC), local(function.name), MethodDescriptor(cpsMethodDescriptor(function.params.size))) {
+                    this.method(local(function.name), cpsMethodDescriptor(function.params.size), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
                         val visitor = this
                         val context = cpsContext(internal, function.params, instance = false)
                         if (function.tailrec) startTailrec(visitor, context, local(function.name), function.params)
                         emitCpsTerm(visitor, function.body, context)
                     }
                 } else {
-                    writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), directDescriptor(function.params, function.resultType), null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC or ACC_STATIC), local(function.name), MethodDescriptor(directDescriptor(function.params, function.resultType))) {
+                    this.method(local(function.name), directDescriptor(function.params, function.resultType), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
                         val visitor = this
                         val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
                         context.resultKind = primitiveKind(function.resultType)
@@ -1026,23 +1027,22 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             val main = declaration.functions.firstOrNull { local(it.name) == "main" && it.params.isEmpty() }
             if (main != null) {
-                writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "main", "([Ljava/lang/String;)V", null, null).buildMethod(InternalName(internal), MethodAccess(ACC_PUBLIC or ACC_STATIC), "main", MethodDescriptor("([Ljava/lang/String;)V")) {
+                this.method("main", MethodDescriptor.void(Types.Strings), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
                     val visitor = this
                     if (main.abi == Abi.CPS) {
                         visitor.newObject(InternalName(DONE_CONT))
                         visitor.dup()
-                        visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
-                        visitor.invokeStatic(InternalName(internal), "main", MethodDescriptor(cpsMethodDescriptor(0)))
-                        visitor.invokeStatic(InternalName(RUNTIME), "run", MethodDescriptor("($STEP_DESCRIPTOR)Ljava/lang/Object;"))
+                        visitor.invokeSpecial(Refs.doneContInit)
+                        visitor.invokeStatic(InternalName(internal), "main", cpsMethodDescriptor(0))
+                        visitor.invokeStatic(Refs.run)
                     } else {
-                        visitor.invokeStatic(InternalName(internal), "main", MethodDescriptor(methodDescriptor(0)))
+                        visitor.invokeStatic(InternalName(internal), "main", methodDescriptor(0))
                     }
                     visitor.pop()
                     visitor.returnVoid()
                 }
             }
         }
-        return writer.toByteArray()
     }
 
     private inner class Context(
@@ -1146,7 +1146,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.push(term.name)
                 emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "stateSet", MethodDescriptor("(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V"))
+                visitor.invokeStatic(Refs.stateSet)
                 emitTerm(visitor, term.continuation, context, valueMode)
             }
             is ThrowTerm -> emitThrow(visitor, term, context)
@@ -1174,12 +1174,12 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.store(initial, TypeDescriptor.Object)
         visitor.push(term.name)
         visitor.load(initial, TypeDescriptor.Object)
-        visitor.invokeStatic(InternalName(RUNTIME), "statePush", MethodDescriptor("(Ljava/lang/String;$OBJECT_DESCRIPTOR)V"))
+        visitor.invokeStatic(Refs.statePush)
         emitTerm(visitor, term.body, context, valueMode = true)
         val result = context.temporary()
         visitor.store(result, TypeDescriptor.Object)
         visitor.push(term.name)
-        visitor.invokeStatic(InternalName(RUNTIME), "statePop", MethodDescriptor("(Ljava/lang/String;)V"))
+        visitor.invokeStatic(Refs.statePop)
         visitor.load(result, TypeDescriptor.Object)
         if (!valueMode) emitReturnValue(visitor, context)
     }
@@ -1228,7 +1228,7 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.markLabel(next)
         }
         emitSpan(visitor, term.span, context.namespace)
-        visitor.invokeStatic(InternalName(RUNTIME), "noMatch", MethodDescriptor("(Ljava/lang/String;II)Ljava/lang/Object;"))
+        visitor.invokeStatic(Refs.noMatch)
         if (!valueMode) emitReturnValue(visitor, context)
         if (valueMode) visitor.markLabel(end)
     }
@@ -1249,7 +1249,7 @@ class JvmCodegen(private val program: CpsProgram) {
             is LiteralPatternTerm -> {
                 visitor.load(slot, TypeDescriptor.Object)
                 emitBoxed(visitor, pattern.atom, context)
-                visitor.invokeStatic(InternalName(RUNTIME), "equal", MethodDescriptor("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.equal)
                 emitBooleanTest(visitor)
                 visitor.jumpIf(Condition.EqZero, fail)
             }
@@ -1294,13 +1294,13 @@ class JvmCodegen(private val program: CpsProgram) {
         val internal = internal(pattern.enumName)
         visitor.load(slot, TypeDescriptor.Object)
         visitor.checkCastInternal(internal)
-        visitor.getField(InternalName(internal), "tag", TypeDescriptor("I"))
+        visitor.getField(InternalName(internal), "tag", Types.Int)
         pushInt(visitor, pattern.tag)
         visitor.jumpIf(Condition.IntNe, fail)
         val fields = context.temporary()
         visitor.load(slot, TypeDescriptor.Object)
         visitor.checkCastInternal(internal)
-        visitor.getField(InternalName(internal), "fields", TypeDescriptor("[Ljava/lang/Object;"))
+        visitor.getField(InternalName(internal), "fields", Types.Objects)
         visitor.store(fields, TypeDescriptor.Object)
         pattern.arguments.forEachIndexed { index, argument ->
             val child = context.temporary()
@@ -1343,15 +1343,15 @@ class JvmCodegen(private val program: CpsProgram) {
         return context
     }
 
-    private fun cpsMethodDescriptor(parameters: Int): String =
-        "(" + OBJECT_DESCRIPTOR.repeat(parameters) + CONT_DESCRIPTOR + ")" + STEP_DESCRIPTOR
+    private fun cpsMethodDescriptor(parameters: Int): MethodDescriptor =
+        MethodDescriptor.of(Types.Step, List(parameters) { Types.Object } + Types.Cont)
 
     private fun emitCpsTerm(visitor: CodeEmitter, term: Term, context: Context) {
         when (term) {
             is ReturnTerm -> {
                 visitor.load(context.contSlot, TypeDescriptor.Object)
                 emitBoxed(visitor, term.atom, context)
-                visitor.invokeStatic(InternalName(RUNTIME), "call", MethodDescriptor("(${CONT_DESCRIPTOR}$OBJECT_DESCRIPTOR)$STEP_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.call)
                 visitor.returnValue(TypeDescriptor.Object)
             }
             is LetTerm -> {
@@ -1378,7 +1378,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArray(visitor, term.arguments, context)
                 emitCpsContinuation(visitor, term.continuation, context)
                 emitSpan(visitor, term.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "perform", MethodDescriptor("(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}Ljava/lang/String;II)$STEP_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.perform)
                 visitor.returnValue(TypeDescriptor.Object)
             }
             is ResumeTerm -> {
@@ -1388,7 +1388,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.checkCastInternal(CONT)
                 emitCpsContinuation(visitor, term.continuation, context)
                 emitBoxed(visitor, term.argument, context)
-                visitor.invokeStatic(InternalName(RUNTIME), "resume", MethodDescriptor("(${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}${CONT_DESCRIPTOR}$OBJECT_DESCRIPTOR)$STEP_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.resume)
                 visitor.returnValue(TypeDescriptor.Object)
             }
             is ThrowTerm -> {
@@ -1396,7 +1396,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArray(visitor, listOf(term.value), context)
                 visitor.load(context.contSlot, TypeDescriptor.Object)
                 emitSpan(visitor, term.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "perform", MethodDescriptor("(Ljava/lang/String;[Ljava/lang/Object;${CONT_DESCRIPTOR}Ljava/lang/String;II)$STEP_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.perform)
                 visitor.returnValue(TypeDescriptor.Object)
             }
             is HandleTerm -> emitCpsHandle(visitor, term, context)
@@ -1405,7 +1405,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.push(term.name)
                 emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "stateSet", MethodDescriptor("(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V"))
+                visitor.invokeStatic(Refs.stateSet)
                 emitCpsTerm(visitor, term.continuation, context)
             }
         }
@@ -1427,7 +1427,7 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.markLabel(next)
         }
         emitSpan(visitor, term.span, context.namespace)
-        visitor.invokeStatic(InternalName(RUNTIME), "noMatchStep", MethodDescriptor("(Ljava/lang/String;II)$STEP_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.noMatchStep)
         visitor.returnValue(TypeDescriptor.Object)
     }
 
@@ -1441,7 +1441,7 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.checkCastInternal(NATSU_CPS_FUNCTION)
             emitArray(visitor, term.arguments, context)
             emitCpsContinuation(visitor, term.continuation, context)
-            visitor.invokeInterface(InternalName(NATSU_CPS_FUNCTION), "invoke", MethodDescriptor("([Ljava/lang/Object;$CONT_DESCRIPTOR)$STEP_DESCRIPTOR"))
+            visitor.invokeInterface(Refs.cpsFunctionInvoke)
             visitor.returnValue(TypeDescriptor.Object)
         } else {
             emitCpsInvocation(visitor, term.target, term.arguments, term.continuation, context)
@@ -1479,7 +1479,7 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.newObject(InternalName(name))
         visitor.dup()
         if (count <= 2) {
-            val smallConstructor = "(" + OBJECT_DESCRIPTOR.repeat(count) + CONT_DESCRIPTOR + ")V"
+            val smallConstructor = MethodDescriptor.void(List(count) { Types.Object } + Types.Cont)
             if (target is MethodCall && receiver != null) {
                 emitBoxed(visitor, receiver, context)
             } else if (target is SuperCall) {
@@ -1487,7 +1487,7 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             arguments.forEach { emitBoxed(visitor, it, context) }
             visitor.load(cont, TypeDescriptor.Object)
-            visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor(smallConstructor))
+            visitor.invokeSpecial(InternalName(name), "<init>", smallConstructor)
         } else {
             val array = context.temporary()
             pushInt(visitor, count)
@@ -1516,9 +1516,9 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             visitor.load(array, TypeDescriptor.Object)
             visitor.load(cont, TypeDescriptor.Object)
-            visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor("([Ljava/lang/Object;$CONT_DESCRIPTOR)V"))
+            visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor.void(Types.Objects, Types.Cont))
         }
-        visitor.invokeStatic(InternalName(RUNTIME), "moreThunk", MethodDescriptor("(Ldev/natsu/backend/runtime/Thunk;)$STEP_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.moreThunk)
         visitor.returnValue(TypeDescriptor.Object)
     }
 
@@ -1526,8 +1526,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val owner = enclosing.className ?: throw JvmBackendException("Missing thunk owner (TODO)")
         val name = "$owner\$thunk${generatedCounter++}"
         val small = count <= 2
-        val writer = writer()
-        writer.buildClass(
+        generated[name] = classFile(
             InternalName(name),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = listOf(InternalName("dev/natsu/backend/runtime/Thunk")),
@@ -1537,50 +1536,50 @@ class JvmCodegen(private val program: CpsProgram) {
             } else {
                 field("args", TypeDescriptor.Object.arrayOf(), FieldAccess.Private)
             }
-            field("cont", TypeDescriptor(CONT_DESCRIPTOR), FieldAccess.Private)
+            field("cont", Types.Cont, FieldAccess.Private)
             val descriptor = if (small) {
-                "(" + OBJECT_DESCRIPTOR.repeat(count) + CONT_DESCRIPTOR + ")V"
+                MethodDescriptor.void(List(count) { Types.Object } + Types.Cont)
             } else {
-                "([Ljava/lang/Object;$CONT_DESCRIPTOR)V"
+                MethodDescriptor.void(Types.Objects, Types.Cont)
             }
-            writer.visitMethod(ACC_PUBLIC, "<init>", descriptor, null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor(descriptor)) {
+            this.method("<init>", descriptor, MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 if (small) {
                     repeat(count) { index ->
                         constructor.load(0, TypeDescriptor.Object)
                         constructor.load(index + 1, TypeDescriptor.Object)
-                        constructor.putField(InternalName(name), "a$index", TypeDescriptor(OBJECT_DESCRIPTOR))
+                        constructor.putField(InternalName(name), "a$index", Types.Object)
                     }
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(count + 1, TypeDescriptor.Object)
                 } else {
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(1, TypeDescriptor.Object)
-                    constructor.putField(InternalName(name), "args", TypeDescriptor("[Ljava/lang/Object;"))
+                    constructor.putField(InternalName(name), "args", Types.Objects)
                     constructor.load(0, TypeDescriptor.Object)
                     constructor.load(2, TypeDescriptor.Object)
                 }
-                constructor.putField(InternalName(name), "cont", TypeDescriptor(CONT_DESCRIPTOR))
+                constructor.putField(InternalName(name), "cont", Types.Cont)
                 constructor.returnVoid()
             }
-            writer.visitMethod(ACC_PUBLIC, "run", "()$STEP_DESCRIPTOR", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "run", MethodDescriptor("()$STEP_DESCRIPTOR")) {
+            this.method("run", MethodDescriptor.of(Types.Step), MethodAccess(ACC_PUBLIC)) {
                 val visitor = this
                 val array = if (small) -1 else 1
                 val cont = if (small) 1 else 2
                 if (!small) {
                     visitor.load(0, TypeDescriptor.Object)
-                    visitor.getField(InternalName(name), "args", TypeDescriptor("[Ljava/lang/Object;"))
+                    visitor.getField(InternalName(name), "args", Types.Objects)
                     visitor.store(array, TypeDescriptor.Object)
                 }
                 visitor.load(0, TypeDescriptor.Object)
-                visitor.getField(InternalName(name), "cont", TypeDescriptor(CONT_DESCRIPTOR))
+                visitor.getField(InternalName(name), "cont", Types.Cont)
                 visitor.store(cont, TypeDescriptor.Object)
                 fun push(index: Int) {
                     if (small) {
                         visitor.load(0, TypeDescriptor.Object)
-                        visitor.getField(InternalName(name), "a$index", TypeDescriptor(OBJECT_DESCRIPTOR))
+                        visitor.getField(InternalName(name), "a$index", Types.Object)
                     } else {
                         pushObject(visitor, array, index)
                     }
@@ -1603,26 +1602,25 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
                 visitor.load(cont, TypeDescriptor.Object)
                 when (target) {
-                    is StaticCall -> visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), MethodDescriptor(cpsMethodDescriptor(count)))
+                    is StaticCall -> visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), cpsMethodDescriptor(count))
                     is MethodCall -> {
                         val methodOwner = target.traitOwner ?: target.owner
                         if (target.traitOwner != null) {
-                            visitor.invokeInterface(InternalName(internal(methodOwner)), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)))
+                            visitor.invokeInterface(InternalName(internal(methodOwner)), target.name, cpsMethodDescriptor(count - 1))
                         } else {
-                            visitor.invokeVirtual(InternalName(internal(methodOwner)), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)))
+                            visitor.invokeVirtual(InternalName(internal(methodOwner)), target.name, cpsMethodDescriptor(count - 1))
                         }
                     }
                     is SuperCall -> {
                         val superName = superOwner(target)
-                        visitor.invokeSpecial(InternalName(internal(superName)), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)), isInterface = target.traitOwner != null)
+                        visitor.invokeSpecial(InternalName(internal(superName)), target.name, cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
                     }
                     else -> throw JvmBackendException("Target has no CPS ABI (TODO)")
                 }
                 visitor.returnValue(TypeDescriptor.Object)
             }
         }
-        generated[name] = writer.toByteArray()
-        return Context(name, false, mutableMapOf(), if (small) count + 2 else 3)
+                return Context(name, false, mutableMapOf(), if (small) count + 2 else 3)
     }
 
     private fun pushObject(visitor: CodeEmitter, array: Int, index: Int) {
@@ -1642,7 +1640,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.store(value, TypeDescriptor.Object)
                 visitor.load(context.contSlot, TypeDescriptor.Object)
                 visitor.load(value, TypeDescriptor.Object)
-                visitor.invokeStatic(InternalName(RUNTIME), "call", MethodDescriptor("(${CONT_DESCRIPTOR}$OBJECT_DESCRIPTOR)$STEP_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.call)
                 visitor.returnValue(TypeDescriptor.Object)
             }
         }
@@ -1656,10 +1654,10 @@ class JvmCodegen(private val program: CpsProgram) {
                 val name = contContext.className ?: throw JvmBackendException("Missing continuation owner (TODO)")
                 visitor.newObject(InternalName(name))
                 visitor.dup()
-                visitor.invokeStatic(InternalName(RUNTIME), "currentHandlers", MethodDescriptor("()$FRAME_DESCRIPTOR"))
+                visitor.invokeStatic(Refs.currentHandlers)
                 visitor.load(context.contSlot, TypeDescriptor.Object)
                 emitCaptureEnv(visitor, context, contContext)
-                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor("(${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR[Ljava/lang/Object;)V"))
+                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor.void(Types.Frame, Types.Cont, Types.Objects))
             }
         }
     }
@@ -1685,29 +1683,28 @@ class JvmCodegen(private val program: CpsProgram) {
         val context = nestedContext(name, enclosing, 2)
         val captured = LinkedHashMap(context.slots)
         context.contSlot = context.temporary()
-        val writer = writer()
-        writer.buildClass(
+        generated[name] = classFile(
             InternalName(name),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             superName = InternalName(CONT),
         ) {
             field("env", TypeDescriptor.Object.arrayOf(), FieldAccess.Private)
-            writer.visitMethod(ACC_PUBLIC, "<init>", "(${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR[Ljava/lang/Object;)V", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor("(${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR[Ljava/lang/Object;)V")) {
+            this.method("<init>", MethodDescriptor.void(Types.Frame, Types.Cont, Types.Objects), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(1, TypeDescriptor.Object)
                 constructor.load(2, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(CONT), "<init>", MethodDescriptor("(${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR)V"))
+                constructor.invokeSpecial(Refs.contInit)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(3, TypeDescriptor.Object)
-                constructor.putField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                constructor.putField(InternalName(name), "env", Types.Objects)
                 constructor.returnVoid()
             }
-            writer.visitMethod(ACC_PUBLIC, "run", "($OBJECT_DESCRIPTOR)$STEP_DESCRIPTOR", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "run", MethodDescriptor("($OBJECT_DESCRIPTOR)$STEP_DESCRIPTOR")) {
+            this.method("run", MethodDescriptor.of(Types.Step, Types.Object), MethodAccess(ACC_PUBLIC)) {
                 val visitor = this
                 val env = context.temporary()
                 visitor.load(0, TypeDescriptor.Object)
-                visitor.getField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                visitor.getField(InternalName(name), "env", Types.Objects)
                 visitor.store(env, TypeDescriptor.Object)
                 captured.forEach { (_, slot) ->
                     visitor.load(env, TypeDescriptor.Object)
@@ -1718,13 +1715,12 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.load(1, TypeDescriptor.Object)
                 visitor.store(context.allocate(param), TypeDescriptor.Object)
                 visitor.load(0, TypeDescriptor.Object)
-                visitor.getField(InternalName(CONT), "next", TypeDescriptor(CONT_DESCRIPTOR))
+                visitor.getField(Refs.contNext)
                 visitor.store(context.contSlot, TypeDescriptor.Object)
                 emitCpsTerm(visitor, body, context)
             }
         }
-        generated[name] = writer.toByteArray()
-        return context
+                return context
     }
 
     private fun actionClass(term: Term, enclosing: Context): Context {
@@ -1732,27 +1728,26 @@ class JvmCodegen(private val program: CpsProgram) {
         val name = "$owner\$action${generatedCounter++}"
         val context = nestedContext(name, enclosing, 2)
         val captured = LinkedHashMap(context.slots)
-        val writer = writer()
-        writer.buildClass(
+        generated[name] = classFile(
             InternalName(name),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = listOf(InternalName(ACTION)),
         ) {
             field("env", TypeDescriptor.Object.arrayOf(), FieldAccess.Private)
-            writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor("([Ljava/lang/Object;)V")) {
+            this.method("<init>", MethodDescriptor.void(Types.Objects), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(1, TypeDescriptor.Object)
-                constructor.putField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                constructor.putField(InternalName(name), "env", Types.Objects)
                 constructor.returnVoid()
             }
-            writer.visitMethod(ACC_PUBLIC, "run", "($CONT_DESCRIPTOR)$STEP_DESCRIPTOR", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "run", MethodDescriptor("($CONT_DESCRIPTOR)$STEP_DESCRIPTOR")) {
+            this.method("run", MethodDescriptor.of(Types.Step, Types.Cont), MethodAccess(ACC_PUBLIC)) {
                 val visitor = this
                 val env = context.temporary()
                 visitor.load(0, TypeDescriptor.Object)
-                visitor.getField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                visitor.getField(InternalName(name), "env", Types.Objects)
                 visitor.store(env, TypeDescriptor.Object)
                 captured.forEach { (_, slot) ->
                     visitor.load(env, TypeDescriptor.Object)
@@ -1766,8 +1761,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitCpsTerm(visitor, term, context)
             }
         }
-        generated[name] = writer.toByteArray()
-        return context
+                return context
     }
 
     private fun clauseClass(clause: ClauseTerm, enclosing: Context): Context {
@@ -1775,27 +1769,26 @@ class JvmCodegen(private val program: CpsProgram) {
         val name = "$owner\$clause${generatedCounter++}"
         val context = nestedContext(name, enclosing, 4)
         val captured = LinkedHashMap(context.slots)
-        val writer = writer()
-        writer.buildClass(
+        generated[name] = classFile(
             InternalName(name),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = listOf(InternalName(CLAUSE)),
         ) {
             field("env", TypeDescriptor.Object.arrayOf(), FieldAccess.Private)
-            writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor("([Ljava/lang/Object;)V")) {
+            this.method("<init>", MethodDescriptor.void(Types.Objects), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(1, TypeDescriptor.Object)
-                constructor.putField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                constructor.putField(InternalName(name), "env", Types.Objects)
                 constructor.returnVoid()
             }
-            writer.visitMethod(ACC_PUBLIC, "invoke", "([Ljava/lang/Object;${CONT_DESCRIPTOR}$FRAME_DESCRIPTOR)$STEP_DESCRIPTOR", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "invoke", MethodDescriptor("([Ljava/lang/Object;${CONT_DESCRIPTOR}$FRAME_DESCRIPTOR)$STEP_DESCRIPTOR")) {
+            this.method("invoke", MethodDescriptor.of(Types.Step, Types.Objects, Types.Cont, Types.Frame), MethodAccess(ACC_PUBLIC)) {
                 val visitor = this
                 val env = context.temporary()
                 visitor.load(0, TypeDescriptor.Object)
-                visitor.getField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                visitor.getField(InternalName(name), "env", Types.Objects)
                 visitor.store(env, TypeDescriptor.Object)
                 captured.forEach { (_, slot) ->
                     visitor.load(env, TypeDescriptor.Object)
@@ -1812,7 +1805,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName("dev/natsu/backend/runtime/HandlerExit"))
                 visitor.dup()
                 visitor.load(context.frameSlot, TypeDescriptor.Object)
-                visitor.invokeSpecial(InternalName("dev/natsu/backend/runtime/HandlerExit"), "<init>", MethodDescriptor("($FRAME_DESCRIPTOR)V"))
+                visitor.invokeSpecial(Refs.handlerExitInit)
                 visitor.store(context.contSlot, TypeDescriptor.Object)
                 context.resumeSlot = context.temporary()
                 context.slots["\$resume"] = context.resumeSlot
@@ -1829,8 +1822,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitCpsTerm(visitor, clause.body, context)
             }
         }
-        generated[name] = writer.toByteArray()
-        return context
+                return context
     }
 
     private fun emitCaptureEnv(visitor: CodeEmitter, current: Context, target: Context) {
@@ -1858,7 +1850,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val map = context.temporary()
         visitor.newObject(InternalName("java/util/LinkedHashMap"))
         visitor.dup()
-        visitor.invokeSpecial(InternalName("java/util/LinkedHashMap"), "<init>", MethodDescriptor("()V"))
+        visitor.invokeSpecial(InternalName("java/util/LinkedHashMap"), "<init>", MethodDescriptor.VoidNoArgs)
         visitor.store(map, TypeDescriptor.Object)
         clauses.forEach { clause ->
             val clauseContext = clauseClass(clause, context)
@@ -1868,8 +1860,8 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.newObject(InternalName(name))
             visitor.dup()
             emitCaptureEnv(visitor, context, clauseContext)
-            visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
-            visitor.invokeVirtual(InternalName("java/util/LinkedHashMap"), "put", MethodDescriptor("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"))
+            visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor.void(Types.Objects))
+            visitor.invokeVirtual(InternalName("java/util/LinkedHashMap"), "put", MethodDescriptor.of(Types.Object, Types.Object, Types.Object))
             visitor.pop()
         }
         return map
@@ -1883,20 +1875,20 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.newObject(InternalName(FRAME))
         visitor.dup()
         visitor.load(map, TypeDescriptor.Object)
-        visitor.invokeStatic(InternalName(RUNTIME), "currentHandlers", MethodDescriptor("()$FRAME_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.currentHandlers)
         visitor.newObject(InternalName(bodyName))
         visitor.dup()
-        visitor.invokeStatic(InternalName(RUNTIME), "currentHandlers", MethodDescriptor("()$FRAME_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.currentHandlers)
         visitor.load(context.contSlot, TypeDescriptor.Object)
         emitCaptureEnv(visitor, context, bodyContext)
-        visitor.invokeSpecial(InternalName(bodyName), "<init>", MethodDescriptor("(${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR[Ljava/lang/Object;)V"))
+        visitor.invokeSpecial(InternalName(bodyName), "<init>", MethodDescriptor.void(Types.Frame, Types.Cont, Types.Objects))
         pushInt(visitor, if (term.singleShot) 1 else 0)
-        visitor.invokeSpecial(InternalName(FRAME), "<init>", MethodDescriptor("(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}Z)V"))
+        visitor.invokeSpecial(Refs.frameInit)
         visitor.newObject(InternalName(actionName))
         visitor.dup()
         emitCaptureEnv(visitor, context, actionContext)
-        visitor.invokeSpecial(InternalName(actionName), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
-        visitor.invokeStatic(InternalName(RUNTIME), "handle", MethodDescriptor("(${FRAME_DESCRIPTOR}Ldev/natsu/backend/runtime/ActionBody;)$STEP_DESCRIPTOR"))
+        visitor.invokeSpecial(InternalName(actionName), "<init>", MethodDescriptor.void(Types.Objects))
+        visitor.invokeStatic(Refs.handle)
         visitor.returnValue(TypeDescriptor.Object)
     }
 
@@ -1906,28 +1898,27 @@ class JvmCodegen(private val program: CpsProgram) {
         val direct = closure.abi == Abi.DIRECT
         val context = nestedContext(name, enclosing, if (direct) 2 else 3)
         val captured = LinkedHashMap(context.slots)
-        val writer = writer()
         val writerInterfaces = listOf(InternalName(if (direct) NATSU_FUNCTION else NATSU_CPS_FUNCTION))
-        writer.buildClass(
+        generated[name] = classFile(
             InternalName(name),
             ClassAccess(ACC_PUBLIC or ACC_SUPER),
             interfaces = writerInterfaces,
         ) {
             field("env", TypeDescriptor.Object.arrayOf(), FieldAccess.Private)
             if (closure.selfName != null) {
-                field("self", TypeDescriptor(closureInterfaceDescriptor(closure.abi)), FieldAccess.Public)
+                field("self", closureInterfaceDescriptor(closure.abi), FieldAccess.Public)
             }
-            writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;)V", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "<init>", MethodDescriptor("([Ljava/lang/Object;)V")) {
+            this.method("<init>", MethodDescriptor.void(Types.Objects), MethodAccess(ACC_PUBLIC)) {
                 val constructor = this
                 constructor.load(0, TypeDescriptor.Object)
-                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor("()V"))
+                constructor.invokeSpecial(InternalName(OBJECT), "<init>", MethodDescriptor.VoidNoArgs)
                 constructor.load(0, TypeDescriptor.Object)
                 constructor.load(1, TypeDescriptor.Object)
-                constructor.putField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+                constructor.putField(InternalName(name), "env", Types.Objects)
                 constructor.returnVoid()
             }
             if (direct) {
-                writer.visitMethod(ACC_PUBLIC, "invoke", "([Ljava/lang/Object;)Ljava/lang/Object;", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "invoke", MethodDescriptor("([Ljava/lang/Object;)Ljava/lang/Object;")) {
+                this.method("invoke", MethodDescriptor.of(Types.Object, Types.Objects), MethodAccess(ACC_PUBLIC)) {
                     val visitor = this
                     restoreEnvironment(visitor, name, context, captured)
                     bindArguments(visitor, closure.params, context, 1)
@@ -1940,7 +1931,7 @@ class JvmCodegen(private val program: CpsProgram) {
                     emitTerm(visitor, closure.body, context, valueMode = false)
                 }
             } else {
-                writer.visitMethod(ACC_PUBLIC, "invoke", "([Ljava/lang/Object;$CONT_DESCRIPTOR)$STEP_DESCRIPTOR", null, null).buildMethod(InternalName(name), MethodAccess(ACC_PUBLIC), "invoke", MethodDescriptor("([Ljava/lang/Object;$CONT_DESCRIPTOR)$STEP_DESCRIPTOR")) {
+                this.method("invoke", MethodDescriptor.of(Types.Step, Types.Objects, Types.Cont), MethodAccess(ACC_PUBLIC)) {
                     val visitor = this
                     restoreEnvironment(visitor, name, context, captured)
                     bindArguments(visitor, closure.params, context, 1)
@@ -1954,14 +1945,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
             }
         }
-        generated[name] = writer.toByteArray()
-        return context
+                return context
     }
 
     private fun restoreEnvironment(visitor: CodeEmitter, name: String, context: Context, captured: Map<String, Int>) {
         val env = context.temporary()
         visitor.load(0, TypeDescriptor.Object)
-        visitor.getField(InternalName(name), "env", TypeDescriptor("[Ljava/lang/Object;"))
+        visitor.getField(InternalName(name), "env", Types.Objects)
         visitor.store(env, TypeDescriptor.Object)
         captured.forEach { (_, slot) ->
             visitor.load(env, TypeDescriptor.Object)
@@ -1984,12 +1974,12 @@ class JvmCodegen(private val program: CpsProgram) {
         val name = closure.selfName ?: return
         val owner = context.className ?: return
         visitor.load(0, TypeDescriptor.Object)
-        visitor.getField(InternalName(owner), "self", TypeDescriptor(closureInterfaceDescriptor(closure.abi)))
+        visitor.getField(InternalName(owner), "self", closureInterfaceDescriptor(closure.abi))
         visitor.store(context.allocate(name), TypeDescriptor.Object)
     }
 
-    private fun closureInterfaceDescriptor(abi: Abi): String =
-        if (abi == Abi.DIRECT) "Ldev/natsu/backend/runtime/NatsuFunction;" else "Ldev/natsu/backend/runtime/NatsuCpsFunction;"
+    private fun closureInterfaceDescriptor(abi: Abi): TypeDescriptor =
+        if (abi == Abi.DIRECT) Types.NatsuFunction else Types.NatsuCpsFunction
 
     private fun emitHandleDirect(visitor: CodeEmitter, term: HandleTerm, context: Context) {
         val map = buildClauses(visitor, term.clauses, context)
@@ -1997,12 +1987,12 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.newObject(InternalName(FRAME))
         visitor.dup()
         visitor.load(map, TypeDescriptor.Object)
-        visitor.invokeStatic(InternalName(RUNTIME), "currentHandlers", MethodDescriptor("()$FRAME_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.currentHandlers)
         visitor.newObject(InternalName(DONE_CONT))
         visitor.dup()
-        visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
+        visitor.invokeSpecial(Refs.doneContInit)
         pushInt(visitor, if (term.singleShot) 1 else 0)
-        visitor.invokeSpecial(InternalName(FRAME), "<init>", MethodDescriptor("(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}Z)V"))
+        visitor.invokeSpecial(Refs.frameInit)
         visitor.store(frame, TypeDescriptor.Object)
         val actionContext = actionClass(term.action, context)
         val actionName = actionContext.className ?: throw JvmBackendException("Missing action owner (TODO)")
@@ -2010,8 +2000,8 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.newObject(InternalName(actionName))
         visitor.dup()
         emitCaptureEnv(visitor, context, actionContext)
-        visitor.invokeSpecial(InternalName(actionName), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
-        visitor.invokeStatic(InternalName(RUNTIME), "runHandle", MethodDescriptor("(${FRAME_DESCRIPTOR}Ldev/natsu/backend/runtime/ActionBody;)Ljava/lang/Object;"))
+        visitor.invokeSpecial(InternalName(actionName), "<init>", MethodDescriptor.void(Types.Objects))
+        visitor.invokeStatic(Refs.runHandle)
     }
 
     private fun emitCpsStateLet(visitor: CodeEmitter, term: StateLetTerm, context: Context) {
@@ -2020,13 +2010,13 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.store(initial, TypeDescriptor.Object)
         visitor.push(term.name)
         visitor.load(initial, TypeDescriptor.Object)
-        visitor.invokeStatic(InternalName(RUNTIME), "statePush", MethodDescriptor("(Ljava/lang/String;$OBJECT_DESCRIPTOR)V"))
+        visitor.invokeStatic(Refs.statePush)
         visitor.newObject(InternalName("dev/natsu/backend/runtime/StateExitCont"))
         visitor.dup()
         visitor.push(term.name)
-        visitor.invokeStatic(InternalName(RUNTIME), "currentHandlers", MethodDescriptor("()$FRAME_DESCRIPTOR"))
+        visitor.invokeStatic(Refs.currentHandlers)
         visitor.load(context.contSlot, TypeDescriptor.Object)
-        visitor.invokeSpecial(InternalName("dev/natsu/backend/runtime/StateExitCont"), "<init>", MethodDescriptor("(Ljava/lang/String;${FRAME_DESCRIPTOR}$CONT_DESCRIPTOR)V"))
+        visitor.invokeSpecial(InternalName("dev/natsu/backend/runtime/StateExitCont"), "<init>", MethodDescriptor.void(Types.String, Types.Frame, Types.Cont))
         visitor.store(context.contSlot, TypeDescriptor.Object)
         emitCpsTerm(visitor, term.body, context)
     }
@@ -2066,7 +2056,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.push(term.name)
                 emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "stateSet", MethodDescriptor("(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V"))
+                visitor.invokeStatic(Refs.stateSet)
                 emitCpsValueTerm(visitor, term.continuation, context)
             }
             else -> throw JvmBackendException("Effectful expression in value position is not implemented yet (TODO)")
@@ -2091,7 +2081,7 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.markLabel(next)
         }
         emitSpan(visitor, term.span, context.namespace)
-        visitor.invokeStatic(InternalName(RUNTIME), "noMatch", MethodDescriptor("(Ljava/lang/String;II)Ljava/lang/Object;"))
+        visitor.invokeStatic(Refs.noMatch)
         visitor.goto(end)
         visitor.markLabel(end)
     }
@@ -2101,7 +2091,7 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.dup()
         emitBoxed(visitor, term.value, context)
         emitSpan(visitor, term.span, context.namespace)
-        visitor.invokeSpecial(InternalName(THROW), "<init>", MethodDescriptor("(${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V"))
+        visitor.invokeSpecial(Refs.throwInit)
         visitor.throwException()
     }
 
@@ -2117,7 +2107,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun CodeEmitter.checkCastInternal(name: String) {
-        checkCast(if (name.startsWith("[")) TypeDescriptor(name) else TypeDescriptor("L$name;"))
+        checkCast(if (name.startsWith("[")) TypeDescriptor(name) else InternalName(name).toTypeDescriptor())
     }
 
     private fun primitiveType(kind: PrimitiveKind): TypeDescriptor = when (kind) {
@@ -2181,8 +2171,8 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
                 visitor.newObject(InternalName(DONE_CONT))
                 visitor.dup()
-                visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
-                visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), MethodDescriptor(cpsMethodDescriptor(count)))
+                visitor.invokeSpecial(Refs.doneContInit)
+                visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), cpsMethodDescriptor(count))
             }
             is MethodCall -> {
                 pushObject(visitor, array, 0)
@@ -2192,11 +2182,11 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
                 visitor.newObject(InternalName(DONE_CONT))
                 visitor.dup()
-                visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
+                visitor.invokeSpecial(Refs.doneContInit)
                 if (target.traitOwner != null) {
-                    visitor.invokeInterface(InternalName(internal(target.traitOwner)), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)))
+                    visitor.invokeInterface(InternalName(internal(target.traitOwner)), target.name, cpsMethodDescriptor(count - 1))
                 } else {
-                    visitor.invokeVirtual(InternalName(internal(target.owner)), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)))
+                    visitor.invokeVirtual(InternalName(internal(target.owner)), target.name, cpsMethodDescriptor(count - 1))
                 }
             }
             is SuperCall -> {
@@ -2207,8 +2197,8 @@ class JvmCodegen(private val program: CpsProgram) {
                 }
                 visitor.newObject(InternalName(DONE_CONT))
                 visitor.dup()
-                visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
-                visitor.invokeSpecial(InternalName(internal(superOwner(target))), target.name, MethodDescriptor(cpsMethodDescriptor(count - 1)), isInterface = target.traitOwner != null)
+                visitor.invokeSpecial(Refs.doneContInit)
+                visitor.invokeSpecial(InternalName(internal(superOwner(target))), target.name, cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
             }
             is FunctionCall -> {
                 emitBoxed(visitor, target.callee, context)
@@ -2216,12 +2206,12 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.load(array, TypeDescriptor.Object)
                 visitor.newObject(InternalName(DONE_CONT))
                 visitor.dup()
-                visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
-                visitor.invokeInterface(InternalName(NATSU_CPS_FUNCTION), "invoke", MethodDescriptor("([Ljava/lang/Object;$CONT_DESCRIPTOR)$STEP_DESCRIPTOR"))
+                visitor.invokeSpecial(Refs.doneContInit)
+                visitor.invokeInterface(Refs.cpsFunctionInvoke)
             }
             else -> throw JvmBackendException("Target has no direct CPS bridge (TODO)")
         }
-        visitor.invokeStatic(InternalName(RUNTIME), "run", MethodDescriptor("($STEP_DESCRIPTOR)Ljava/lang/Object;"))
+        visitor.invokeStatic(Refs.run)
     }
 
     private fun emitDirectInvocation(
@@ -2241,7 +2231,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArguments(visitor, arguments, signature?.params, erased = false, context)
                 val descriptor = signature?.let { directDescriptor(it.params, it.resultType) }
                     ?: methodDescriptor(arguments.size)
-                visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), MethodDescriptor(descriptor))
+                visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), descriptor)
                 boxReturn(visitor, signature?.resultType)
             }
             is BuiltinCall -> emitBuiltin(visitor, target, arguments, context, span)
@@ -2250,12 +2240,12 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName(internal))
                 visitor.dup()
                 arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor(constructorDescriptor(arguments.size)))
+                visitor.invokeSpecial(InternalName(internal), "<init>", constructorDescriptor(arguments.size))
             }
             is ExposeCall -> {
                 val internal = internal(target.name)
                 arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeStatic(InternalName(internal), "create", MethodDescriptor(methodDescriptor(arguments.size)))
+                visitor.invokeStatic(InternalName(internal), "create", methodDescriptor(arguments.size))
             }
             is ExposeLiteralCall -> {
                 val literal = target.literal
@@ -2265,12 +2255,12 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.dup()
                 emitArray(visitor, literal.captures, context)
                 arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(literal.params.size) + ")V"))
+                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.void(listOf(Types.Objects) + List(literal.params.size) { Types.Object }))
             }
             is EnumConstruction -> {
                 arguments.forEach { emitBoxed(visitor, it, context) }
                 val info = enumCase(target.enumName, target.tag)
-                visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), MethodDescriptor(methodDescriptor(arguments.size)))
+                visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), methodDescriptor(arguments.size))
             }
             is MethodCall -> {
                 val owner = target.traitOwner ?: target.owner
@@ -2281,9 +2271,9 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArguments(visitor, arguments, signature?.params, erased, context)
                 val descriptor = callDescriptor(owner, target.name, signature, arguments.size)
                 if (target.traitOwner != null) {
-                    visitor.invokeInterface(InternalName(internal(owner)), target.name, MethodDescriptor(descriptor))
+                    visitor.invokeInterface(InternalName(internal(owner)), target.name, descriptor)
                 } else {
-                    visitor.invokeVirtual(InternalName(internal(owner)), target.name, MethodDescriptor(descriptor))
+                    visitor.invokeVirtual(InternalName(internal(owner)), target.name, descriptor)
                 }
                 if (!erased) boxReturn(visitor, signature?.resultType)
             }
@@ -2295,7 +2285,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitSelf(visitor, context)
                 emitArguments(visitor, arguments, signature?.params, erased, context)
                 val descriptor = callDescriptor(signatureOwner, target.name, signature, arguments.size)
-                visitor.invokeSpecial(InternalName(internal(owner)), target.name, MethodDescriptor(descriptor), isInterface = target.traitOwner != null)
+                visitor.invokeSpecial(InternalName(internal(owner)), target.name, descriptor, isInterface = target.traitOwner != null)
                 if (!erased) boxReturn(visitor, signature?.resultType)
             }
             is FunctionCall -> {
@@ -2303,15 +2293,15 @@ class JvmCodegen(private val program: CpsProgram) {
                 if (target.abi == Abi.DIRECT) {
                     visitor.checkCastInternal(NATSU_FUNCTION)
                     emitArray(visitor, arguments, context)
-                    visitor.invokeInterface(InternalName(NATSU_FUNCTION), "invoke", MethodDescriptor("([Ljava/lang/Object;)Ljava/lang/Object;"))
+                    visitor.invokeInterface(Refs.functionInvoke)
                 } else {
                     visitor.checkCastInternal(NATSU_CPS_FUNCTION)
                     emitArray(visitor, arguments, context)
                     visitor.newObject(InternalName(DONE_CONT))
                     visitor.dup()
-                    visitor.invokeSpecial(InternalName(DONE_CONT), "<init>", MethodDescriptor("()V"))
-                    visitor.invokeInterface(InternalName(NATSU_CPS_FUNCTION), "invoke", MethodDescriptor("([Ljava/lang/Object;$CONT_DESCRIPTOR)$STEP_DESCRIPTOR"))
-                    visitor.invokeStatic(InternalName(RUNTIME), "run", MethodDescriptor("($STEP_DESCRIPTOR)Ljava/lang/Object;"))
+                    visitor.invokeSpecial(Refs.doneContInit)
+                    visitor.invokeInterface(Refs.cpsFunctionInvoke)
+                    visitor.invokeStatic(Refs.run)
                 }
             }
         }
@@ -2368,19 +2358,19 @@ class JvmCodegen(private val program: CpsProgram) {
         when (target.name) {
             "println" -> {
                 arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeStatic(InternalName(RUNTIME), "println", MethodDescriptor("(Ljava/lang/Object;)V"))
+                visitor.invokeStatic(Refs.println)
                 visitor.pushNull()
             }
             "print" -> {
                 arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeStatic(InternalName(RUNTIME), "print", MethodDescriptor("(Ljava/lang/Object;)V"))
+                visitor.invokeStatic(Refs.print)
                 visitor.pushNull()
             }
-            "readln" -> visitor.invokeStatic(InternalName(RUNTIME), "readln", MethodDescriptor("()Ljava/lang/String;"))
+            "readln" -> visitor.invokeStatic(Refs.readln)
             "panic" -> {
                 arguments.forEach { emitBoxed(visitor, it, context) }
                 emitSpan(visitor, span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "panic", MethodDescriptor("(Ljava/lang/Object;Ljava/lang/String;II)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.panic)
             }
         }
     }
@@ -2393,7 +2383,7 @@ class JvmCodegen(private val program: CpsProgram) {
             is BoolAtom -> visitor.push(if (atom.value) 1 else 0)
             is CharAtom -> {
                 pushInt(visitor, atom.value.code)
-                visitor.invokeStatic(InternalName("java/lang/Character"), "valueOf", MethodDescriptor("(C)Ljava/lang/Character;"))
+                visitor.invokeStatic(InternalName("java/lang/Character"), "valueOf", MethodDescriptor.of(Types.BoxedCharacter, Types.Char))
             }
             is StringAtom -> emitString(visitor, atom, context)
             is VarAtom -> emitVariable(visitor, atom, context)
@@ -2403,11 +2393,11 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             is ObjectAtom -> {
                 val internal = objectInternal(atom.objectName)
-                visitor.getStatic(InternalName(internal), "INSTANCE", TypeDescriptor("L$internal;"))
+                visitor.getStatic(InternalName(internal), "INSTANCE", InternalName(internal).toTypeDescriptor())
             }
             is ExposeAtom -> {
                 val internal = internal(atom.exposeName)
-                visitor.getStatic(InternalName(internal), "INSTANCE", TypeDescriptor("L$internal;"))
+                visitor.getStatic(InternalName(internal), "INSTANCE", InternalName(internal).toTypeDescriptor())
             }
             is ObjectLiteralAtom -> {
                 val internal = internal(atom.literal.owner)
@@ -2416,7 +2406,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.dup()
                 emitArray(visitor, atom.literal.captures, context)
                 atom.literal.parentArguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("([Ljava/lang/Object;" + OBJECT_DESCRIPTOR.repeat(atom.literal.parentArguments.size) + ")V"))
+                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.void(listOf(Types.Objects) + List(atom.literal.parentArguments.size) { Types.Object }))
             }
             is ExposeLiteralAtom -> {
                 val internal = internal(atom.literal.owner)
@@ -2424,13 +2414,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName(internal))
                 visitor.dup()
                 emitArray(visitor, atom.literal.captures, context)
-                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
+                visitor.invokeSpecial(InternalName(internal), "<init>", MethodDescriptor.void(Types.Objects))
             }
             is SelfAtom -> emitSelf(visitor, context)
             is StateGetAtom -> {
                 visitor.push(atom.name)
                 emitSpan(visitor, atom.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "stateGet", MethodDescriptor("(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.stateGet)
                 unboxIfPrimitive(visitor, atom.type)
             }
             is ClosureAtom -> {
@@ -2440,13 +2430,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName(name))
                 visitor.dup()
                 emitCaptureEnv(visitor, context, closureContext)
-                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
+                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor.void(Types.Objects))
                 if (self) {
                     val temporary = context.temporary()
                     visitor.store(temporary, TypeDescriptor.Object)
                     visitor.load(temporary, TypeDescriptor.Object)
                     visitor.load(temporary, TypeDescriptor.Object)
-                    visitor.putField(InternalName(name), "self", TypeDescriptor(closureInterfaceDescriptor(atom.closure.abi)))
+                    visitor.putField(InternalName(name), "self", closureInterfaceDescriptor(atom.closure.abi))
                     visitor.load(temporary, TypeDescriptor.Object)
                 }
             }
@@ -2457,28 +2447,28 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName(name))
                 visitor.dup()
                 emitCaptureEnv(visitor, context, closureContext)
-                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor("([Ljava/lang/Object;)V"))
+                visitor.invokeSpecial(InternalName(name), "<init>", MethodDescriptor.void(Types.Objects))
                 visitor.store(temporary, TypeDescriptor.Object)
                 visitor.newObject(InternalName("dev/natsu/backend/runtime/LazyValue"))
                 visitor.dup()
                 visitor.load(temporary, TypeDescriptor.Object)
-                visitor.invokeSpecial(InternalName("dev/natsu/backend/runtime/LazyValue"), "<init>", MethodDescriptor("(Ldev/natsu/backend/runtime/NatsuCpsFunction;)V"))
+                visitor.invokeSpecial(InternalName("dev/natsu/backend/runtime/LazyValue"), "<init>", MethodDescriptor.void(Types.NatsuCpsFunction))
             }
             is ForceAtom -> {
                 emitBoxed(visitor, atom.value, context)
-                visitor.invokeStatic(InternalName(RUNTIME), "forceValue", MethodDescriptor("(Ljava/lang/Object;)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.forceValue)
                 unboxIfPrimitive(visitor, atom.type)
             }
             is TupleAtom -> emitTuple(visitor, atom, context)
             is EnumAtom -> {
                 atom.arguments.forEach { emitBoxed(visitor, it, context) }
                 val info = enumCase(atom.enumName, atom.tag)
-                visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), MethodDescriptor(methodDescriptor(atom.arguments.size)))
+                visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), methodDescriptor(atom.arguments.size))
             }
             is FieldAtom -> {
                 emitBoxed(visitor, atom.receiver, context)
                 visitor.checkCastInternal(internal(atom.owner))
-                visitor.getField(InternalName(internal(atom.owner)), atom.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                visitor.getField(InternalName(internal(atom.owner)), atom.name, Types.Object)
                 unboxIfPrimitive(visitor, atom.type)
             }
             is IndexAtom -> {
@@ -2545,7 +2535,7 @@ class JvmCodegen(private val program: CpsProgram) {
             is FieldAtom -> {
                 emitBoxed(visitor, atom.receiver, context)
                 visitor.checkCastInternal(internal(atom.owner))
-                visitor.getField(InternalName(internal(atom.owner)), atom.name, TypeDescriptor(OBJECT_DESCRIPTOR))
+                visitor.getField(InternalName(internal(atom.owner)), atom.name, Types.Object)
             }
             is IndexAtom -> {
                 emitBoxed(visitor, atom.receiver, context)
@@ -2556,11 +2546,11 @@ class JvmCodegen(private val program: CpsProgram) {
             is StateGetAtom -> {
                 visitor.push(atom.name)
                 emitSpan(visitor, atom.span, context.namespace)
-                visitor.invokeStatic(InternalName(RUNTIME), "stateGet", MethodDescriptor("(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.stateGet)
             }
             is ForceAtom -> {
                 emitBoxed(visitor, atom.value, context)
-                visitor.invokeStatic(InternalName(RUNTIME), "forceValue", MethodDescriptor("(Ljava/lang/Object;)Ljava/lang/Object;"))
+                visitor.invokeStatic(Refs.forceValue)
             }
             else -> throw JvmBackendException("Atom is not stored as an object (TODO)")
         }
@@ -2607,12 +2597,12 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun emitGlobal(visitor: CodeEmitter, atom: GlobalAtom) {
         enumCases[atom.name]?.let { info ->
             if (info.case.fields.isNotEmpty()) throw JvmBackendException("Cannot use '${atom.name}' as a value (TODO)")
-            visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), MethodDescriptor("()Ljava/lang/Object;"))
+            visitor.invokeStatic(InternalName(internal(info.enumName)), local(info.case.name), MethodDescriptor.of(Types.Object))
             return
         }
         val (namespace, name) = JvmNames.split(atom.name)
         if (atom.name !in valueNames) throw JvmBackendException("Unknown value '${atom.name}' (TODO)")
-        visitor.getStatic(InternalName(JvmNames.module(namespace)), name, TypeDescriptor(OBJECT_DESCRIPTOR))
+        visitor.getStatic(InternalName(JvmNames.module(namespace)), name, Types.Object)
     }
 
     private fun emitTuple(visitor: CodeEmitter, atom: TupleAtom, context: Context) {
@@ -2633,21 +2623,21 @@ class JvmCodegen(private val program: CpsProgram) {
         }
         visitor.newObject(InternalName("java/lang/StringBuilder"))
         visitor.dup()
-        visitor.invokeSpecial(InternalName("java/lang/StringBuilder"), "<init>", MethodDescriptor("()V"))
+        visitor.invokeSpecial(InternalName("java/lang/StringBuilder"), "<init>", MethodDescriptor.VoidNoArgs)
         atom.parts.forEach { part ->
             when (part) {
                 is TextPart -> {
                     visitor.push(part.text)
-                    visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "append", MethodDescriptor("(Ljava/lang/String;)Ljava/lang/StringBuilder;"))
+                    visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "append", MethodDescriptor.of(Types.StringBuilder, Types.String))
                 }
                 is InterpolationPart -> {
                     emitBoxed(visitor, part.atom, context)
-                    visitor.invokeStatic(InternalName(RUNTIME), "render", MethodDescriptor("(Ljava/lang/Object;)Ljava/lang/String;"))
-                    visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "append", MethodDescriptor("(Ljava/lang/String;)Ljava/lang/StringBuilder;"))
+                    visitor.invokeStatic(Refs.render)
+                    visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "append", MethodDescriptor.of(Types.StringBuilder, Types.String))
                 }
             }
         }
-        visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "toString", MethodDescriptor("()Ljava/lang/String;"))
+        visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "toString", MethodDescriptor.of(Types.String))
     }
 
     private enum class PrimitiveKind { INT, DOUBLE, BOOLEAN }
@@ -2663,15 +2653,15 @@ class JvmCodegen(private val program: CpsProgram) {
         when (kind) {
             PrimitiveKind.INT -> {
                 visitor.checkCastInternal("java/lang/Long")
-                visitor.invokeVirtual(InternalName("java/lang/Long"), "longValue", MethodDescriptor("()J"))
+                visitor.invokeVirtual(InternalName("java/lang/Long"), "longValue", MethodDescriptor.of(Types.Long))
             }
             PrimitiveKind.DOUBLE -> {
                 visitor.checkCastInternal("java/lang/Double")
-                visitor.invokeVirtual(InternalName("java/lang/Double"), "doubleValue", MethodDescriptor("()D"))
+                visitor.invokeVirtual(InternalName("java/lang/Double"), "doubleValue", MethodDescriptor.of(Types.Double))
             }
             PrimitiveKind.BOOLEAN -> {
                 visitor.checkCastInternal("java/lang/Boolean")
-                visitor.invokeVirtual(InternalName("java/lang/Boolean"), "booleanValue", MethodDescriptor("()Z"))
+                visitor.invokeVirtual(InternalName("java/lang/Boolean"), "booleanValue", MethodDescriptor.of(Types.Boolean))
             }
         }
     }
@@ -2805,17 +2795,17 @@ class JvmCodegen(private val program: CpsProgram) {
         PrimitiveKind.BOOLEAN -> 1
     }
 
-    private fun directDescriptor(params: List<CpsParam>, resultType: Type): String =
-        params.joinToString("", "(", ")") { parameterDescriptor(it) } + typeDescriptor(resultType)
+    private fun directDescriptor(params: List<CpsParam>, resultType: Type): MethodDescriptor =
+        MethodDescriptor.of(typeDescriptor(resultType), params.map { parameterDescriptor(it) })
 
-    private fun parameterDescriptor(parameter: CpsParam): String =
-        if (parameter.byName) OBJECT_DESCRIPTOR else typeDescriptor(parameter.type)
+    private fun parameterDescriptor(parameter: CpsParam): TypeDescriptor =
+        if (parameter.byName) Types.Object else typeDescriptor(parameter.type)
 
-    private fun typeDescriptor(type: Type): String = when (primitiveKind(type)) {
-        PrimitiveKind.INT -> "J"
-        PrimitiveKind.DOUBLE -> "D"
-        PrimitiveKind.BOOLEAN -> "Z"
-        null -> OBJECT_DESCRIPTOR
+    private fun typeDescriptor(type: Type): TypeDescriptor = when (primitiveKind(type)) {
+        PrimitiveKind.INT -> Types.Long
+        PrimitiveKind.DOUBLE -> Types.Double
+        PrimitiveKind.BOOLEAN -> Types.Boolean
+        null -> Types.Object
     }
 
     private fun emitPrimitiveLoad(visitor: CodeEmitter, atom: Atom, kind: PrimitiveKind, context: Context) =
@@ -2823,9 +2813,9 @@ class JvmCodegen(private val program: CpsProgram) {
 
     private fun boxPrimitive(visitor: CodeEmitter, kind: PrimitiveKind) {
         when (kind) {
-            PrimitiveKind.INT -> visitor.invokeStatic(InternalName("java/lang/Long"), "valueOf", MethodDescriptor("(J)Ljava/lang/Long;"))
-            PrimitiveKind.DOUBLE -> visitor.invokeStatic(InternalName("java/lang/Double"), "valueOf", MethodDescriptor("(D)Ljava/lang/Double;"))
-            PrimitiveKind.BOOLEAN -> visitor.invokeStatic(InternalName("java/lang/Boolean"), "valueOf", MethodDescriptor("(Z)Ljava/lang/Boolean;"))
+            PrimitiveKind.INT -> visitor.invokeStatic(InternalName("java/lang/Long"), "valueOf", MethodDescriptor.of(Types.BoxedLong, Types.Long))
+            PrimitiveKind.DOUBLE -> visitor.invokeStatic(InternalName("java/lang/Double"), "valueOf", MethodDescriptor.of(Types.BoxedDouble, Types.Double))
+            PrimitiveKind.BOOLEAN -> visitor.invokeStatic(InternalName("java/lang/Boolean"), "valueOf", MethodDescriptor.of(Types.BoxedBoolean, Types.Boolean))
         }
     }
 
@@ -2976,13 +2966,13 @@ class JvmCodegen(private val program: CpsProgram) {
             }
         }
         atom.arguments.forEach { emitBoxed(visitor, it, context) }
-        visitor.invokeStatic(InternalName(RUNTIME), method, MethodDescriptor(methodDescriptor(atom.arguments.size)))
+        visitor.invokeStatic(InternalName(RUNTIME), method, methodDescriptor(atom.arguments.size))
         unboxIfPrimitive(visitor, atom.type)
     }
 
     private fun emitBooleanTest(visitor: CodeEmitter) {
         visitor.checkCastInternal("java/lang/Boolean")
-        visitor.invokeVirtual(InternalName("java/lang/Boolean"), "booleanValue", MethodDescriptor("()Z"))
+        visitor.invokeVirtual(InternalName("java/lang/Boolean"), "booleanValue", MethodDescriptor.of(Types.Boolean))
     }
 
     private fun pushLong(visitor: CodeEmitter, value: Long) {
@@ -3005,9 +2995,173 @@ class JvmCodegen(private val program: CpsProgram) {
         else -> null
     }
 
-    private fun methodDescriptor(parameters: Int): String =
-        "(" + OBJECT_DESCRIPTOR.repeat(parameters) + ")Ljava/lang/Object;"
+    private fun methodDescriptor(parameters: Int): MethodDescriptor =
+        MethodDescriptor.of(Types.Object, List(parameters) { Types.Object })
 
-    private fun constructorDescriptor(parameters: Int): String =
-        "(" + OBJECT_DESCRIPTOR.repeat(parameters) + ")V"
+    private fun constructorDescriptor(parameters: Int): MethodDescriptor =
+        MethodDescriptor.void(List(parameters) { Types.Object })
+}
+
+private object Types {
+    val Void: TypeDescriptor = TypeDescriptor.Void
+    val Object: TypeDescriptor = TypeDescriptor.Object
+    val String: TypeDescriptor = TypeDescriptor.String
+    val Boolean: TypeDescriptor = TypeDescriptor.Boolean
+    val Int: TypeDescriptor = TypeDescriptor.Int
+    val Long: TypeDescriptor = TypeDescriptor.Long
+    val Double: TypeDescriptor = TypeDescriptor.Double
+    val Char: TypeDescriptor = TypeDescriptor.Char
+    val Objects: TypeDescriptor = TypeDescriptor.Object.arrayOf()
+    val Strings: TypeDescriptor = TypeDescriptor.String.arrayOf()
+    val Map: TypeDescriptor = TypeDescriptor("Ljava/util/Map;")
+    val BoxedBoolean: TypeDescriptor = TypeDescriptor("Ljava/lang/Boolean;")
+    val BoxedLong: TypeDescriptor = TypeDescriptor("Ljava/lang/Long;")
+    val BoxedDouble: TypeDescriptor = TypeDescriptor("Ljava/lang/Double;")
+    val BoxedCharacter: TypeDescriptor = TypeDescriptor("Ljava/lang/Character;")
+    val StringBuilder: TypeDescriptor = TypeDescriptor("Ljava/lang/StringBuilder;")
+    val Step: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/Step;")
+    val Cont: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/Cont;")
+    val Frame: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/HandlerFrame;")
+    val Thunk: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/Thunk;")
+    val ActionBody: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/ActionBody;")
+    val NatsuFunction: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/NatsuFunction;")
+    val NatsuCpsFunction: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/NatsuCpsFunction;")
+}
+
+private object Refs {
+    private fun runtime(name: String, descriptor: MethodDescriptor): MethodRef =
+        MethodRef(InternalName("dev/natsu/backend/runtime/NatsuRuntime"), name, descriptor)
+
+    val run: MethodRef = runtime("run", MethodDescriptor.of(Types.Object, Types.Step))
+    val runHandle: MethodRef = runtime("runHandle", MethodDescriptor.of(Types.Object, Types.Frame, Types.ActionBody))
+    val handle: MethodRef = runtime("handle", MethodDescriptor.of(Types.Step, Types.Frame, Types.ActionBody))
+    val call: MethodRef = runtime("call", MethodDescriptor.of(Types.Step, Types.Cont, Types.Object))
+    val perform: MethodRef = runtime(
+        "perform",
+        MethodDescriptor.of(
+            Types.Step,
+            listOf(Types.String, Types.Objects, Types.Cont, Types.String, Types.Int, Types.Int),
+        ),
+    )
+    val resume: MethodRef = runtime("resume", MethodDescriptor.of(Types.Step, Types.Frame, Types.Cont, Types.Cont, Types.Object))
+    val stateGet: MethodRef = runtime("stateGet", MethodDescriptor.of(Types.Object, Types.String, Types.String, Types.Int, Types.Int))
+    val stateSet: MethodRef = runtime(
+        "stateSet",
+        MethodDescriptor.of(
+            Types.Void,
+            listOf(Types.String, Types.Object, Types.String, Types.Int, Types.Int),
+        ),
+    )
+    val statePush: MethodRef = runtime("statePush", MethodDescriptor.void(Types.String, Types.Object))
+    val statePop: MethodRef = runtime("statePop", MethodDescriptor.void(Types.String))
+    val currentHandlers: MethodRef = runtime("currentHandlers", MethodDescriptor.of(Types.Frame))
+    val forceValue: MethodRef = runtime("forceValue", MethodDescriptor.of(Types.Object, Types.Object))
+    val noMatch: MethodRef = runtime("noMatch", MethodDescriptor.of(Types.Object, Types.String, Types.Int, Types.Int))
+    val noMatchStep: MethodRef = runtime("noMatchStep", MethodDescriptor.of(Types.Step, Types.String, Types.Int, Types.Int))
+    val moreThunk: MethodRef = runtime("moreThunk", MethodDescriptor.of(Types.Step, Types.Thunk))
+    val equal: MethodRef = runtime("equal", MethodDescriptor.of(Types.Object, Types.Object, Types.Object))
+    val valuesEqual: MethodRef = runtime("valuesEqual", MethodDescriptor.of(Types.Boolean, Types.Object, Types.Object))
+    val render: MethodRef = runtime("render", MethodDescriptor.of(Types.String, Types.Object))
+    val println: MethodRef = runtime("println", MethodDescriptor.void(Types.Object))
+    val print: MethodRef = runtime("print", MethodDescriptor.void(Types.Object))
+    val readln: MethodRef = runtime("readln", MethodDescriptor.of(Types.String))
+    val panic: MethodRef = runtime("panic", MethodDescriptor.of(Types.Object, Types.Object, Types.String, Types.Int, Types.Int))
+
+    val contInit: MethodRef = MethodRef(InternalName("dev/natsu/backend/runtime/Cont"), "<init>", MethodDescriptor.void(Types.Frame, Types.Cont))
+    val contNext: FieldRef = FieldRef(InternalName("dev/natsu/backend/runtime/Cont"), "next", Types.Cont)
+    val doneContInit: MethodRef = MethodRef(InternalName("dev/natsu/backend/runtime/DoneCont"), "<init>", MethodDescriptor.VoidNoArgs)
+    val frameInit: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/HandlerFrame"),
+        "<init>",
+        MethodDescriptor.void(Types.Map, Types.Frame, Types.Cont, Types.Boolean),
+    )
+    val handlerExitInit: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/HandlerExit"),
+        "<init>",
+        MethodDescriptor.void(Types.Frame),
+    )
+    val stateExitInit: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/StateExitCont"),
+        "<init>",
+        MethodDescriptor.void(Types.String, Types.Frame, Types.Cont),
+    )
+    val throwInit: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/NatsuThrow"),
+        "<init>",
+        MethodDescriptor.void(Types.Object, Types.String, Types.Int, Types.Int),
+    )
+    val lazyInit: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/LazyValue"),
+        "<init>",
+        MethodDescriptor.void(Types.NatsuCpsFunction),
+    )
+
+    val cpsFunctionInvoke: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/NatsuCpsFunction"),
+        "invoke",
+        MethodDescriptor.of(Types.Step, Types.Objects, Types.Cont),
+        isInterface = true,
+    )
+    val functionInvoke: MethodRef = MethodRef(
+        InternalName("dev/natsu/backend/runtime/NatsuFunction"),
+        "invoke",
+        MethodDescriptor.of(Types.Object, Types.Objects),
+        isInterface = true,
+    )
+
+    val stringBuilderInit: MethodRef = MethodRef(
+        InternalName("java/lang/StringBuilder"),
+        "<init>",
+        MethodDescriptor.VoidNoArgs,
+    )
+    val stringBuilderAppend: MethodRef = MethodRef(
+        InternalName("java/lang/StringBuilder"),
+        "append",
+        MethodDescriptor.of(Types.StringBuilder, Types.String),
+    )
+    val stringBuilderToString: MethodRef = MethodRef(
+        InternalName("java/lang/StringBuilder"),
+        "toString",
+        MethodDescriptor.of(Types.String),
+    )
+    val booleanValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Boolean"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedBoolean, Types.Boolean),
+    )
+    val booleanValue: MethodRef = MethodRef(
+        InternalName("java/lang/Boolean"),
+        "booleanValue",
+        MethodDescriptor.of(Types.Boolean),
+    )
+    val longValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Long"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedLong, Types.Long),
+    )
+    val longValue: MethodRef = MethodRef(
+        InternalName("java/lang/Long"),
+        "longValue",
+        MethodDescriptor.of(Types.Long),
+    )
+    val doubleValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Double"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedDouble, Types.Double),
+    )
+    val doubleValue: MethodRef = MethodRef(
+        InternalName("java/lang/Double"),
+        "doubleValue",
+        MethodDescriptor.of(Types.Double),
+    )
+    val characterValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Character"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedCharacter, Types.Char),
+    )
+    val linkedHashMapInit: MethodRef = MethodRef(
+        InternalName("java/util/LinkedHashMap"),
+        "<init>",
+        MethodDescriptor.VoidNoArgs,
+    )
 }
