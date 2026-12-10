@@ -7,7 +7,7 @@ class DoneCont : Cont(null, null) {
 class SnapshotCont(private val inner: Cont, private val states: List<NatsuRuntime.StateEntry>) : Cont(inner.handlers, inner.next) {
     override fun run(value: Any?): Step {
         NatsuRuntime.restoreStates(states)
-        return Step.more { inner.invoke(value) }
+        return Step.cont(inner, value)
     }
 }
 
@@ -15,6 +15,6 @@ class StateExitCont(@JvmField val key: String, handlers: HandlerFrame?, next: Co
     override fun run(value: Any?): Step {
         NatsuRuntime.statePop(key)
         val continuation = next ?: return Step.done(value)
-        return Step.more { continuation.invoke(value) }
+        return Step.cont(continuation, value)
     }
 }

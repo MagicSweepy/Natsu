@@ -33,7 +33,8 @@ data class HandleTerm(val action: Term,
                       val clauses: List<ClauseTerm>,
                       val result: String,
                       val body: Term,
-                      val span: Span) : Term
+                      val span: Span,
+                      val singleShot: Boolean = false) : Term
 
 data class ThrowTerm(val value: Atom, val span: Span) : Term
 

@@ -137,9 +137,12 @@ import org.objectweb.asm.Opcodes.DCMPG
 import org.objectweb.asm.Opcodes.DMUL
 import org.objectweb.asm.Opcodes.DNEG
 import org.objectweb.asm.Opcodes.DSUB
+import org.objectweb.asm.Opcodes.DCONST_0
 import org.objectweb.asm.Opcodes.DLOAD
+import org.objectweb.asm.Opcodes.DRETURN
 import org.objectweb.asm.Opcodes.DSTORE
 import org.objectweb.asm.Opcodes.LLOAD
+import org.objectweb.asm.Opcodes.LRETURN
 import org.objectweb.asm.Opcodes.LSTORE
 import org.objectweb.asm.Opcodes.ISTORE
 import org.objectweb.asm.Opcodes.ILOAD
@@ -202,6 +205,10 @@ class JvmCodegen(private val program: CpsProgram) {
     private val generated = linkedMapOf<String, ByteArray>()
     private var generatedCounter = 0
     private val methodAbis = linkedMapOf<String, Abi>()
+    private val methodSignatures = linkedMapOf<String, CpsMethodSignature>()
+    private val erasedMethods = linkedSetOf<String>()
+    private val registeredLiterals = linkedSetOf<String>()
+    private val programObjects: Map<String, CpsObject> = program.objects.associateBy { it.name }
 
     fun compile(): Map<String, ByteArray> {
         program.classes.forEach { declaration ->
@@ -218,6 +225,7 @@ class JvmCodegen(private val program: CpsProgram) {
         program.objects.forEach { declaration ->
             declaration.methods.forEach { methodAbis[methodKey(objectOwner(declaration.name), it.name)] = it.abi }
         }
+        collectMethodSignatures()
 
         generated.clear()
         program.classes.forEach { declaration -> generated[internal(declaration.name)] = classBytes(declaration) }
@@ -229,6 +237,200 @@ class JvmCodegen(private val program: CpsProgram) {
             generated[JvmNames.module(declaration.namespace)] = moduleBytes(declaration)
         }
         return generated.toMap()
+    }
+
+    private fun collectMethodSignatures() {
+        methodSignatures.clear()
+        erasedMethods.clear()
+        registeredLiterals.clear()
+        val traitMethodNames = program.traits.flatMap { declaration ->
+            declaration.methods.map { it.name } + declaration.abstractMethods.map { it.name }
+        }.toSet()
+        fun erase(owner: String, name: String) {
+            erasedMethods.add(methodKey(owner, name))
+        }
+        program.classes.forEach { declaration ->
+            declaration.methods.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = signatureOf(it)
+                if (it.name in traitMethodNames) erase(declaration.name, it.name)
+            }
+            declaration.abstractMethods.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = it
+                if (it.name in traitMethodNames) erase(declaration.name, it.name)
+            }
+            declaration.parent?.arguments?.forEach { walkTerm(it) }
+            declaration.fields.forEach { walkTerm(it.initializer) }
+            declaration.methods.forEach { walkTerm(it.body) }
+        }
+        program.traits.forEach { declaration ->
+            declaration.methods.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = signatureOf(it)
+                erase(declaration.name, it.name)
+            }
+            declaration.abstractMethods.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = it
+                erase(declaration.name, it.name)
+            }
+            declaration.methods.forEach { walkTerm(it.body) }
+        }
+        program.enums.forEach { declaration ->
+            declaration.methods.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = signatureOf(it)
+                if (it.name in traitMethodNames) erase(declaration.name, it.name)
+            }
+            declaration.methods.forEach { walkTerm(it.body) }
+        }
+        program.objects.forEach { declaration ->
+            declaration.methods.forEach {
+                methodSignatures[methodKey(objectOwner(declaration.name), it.name)] = signatureOf(it)
+                if (it.name in traitMethodNames) erase(objectOwner(declaration.name), it.name)
+            }
+            declaration.parent?.arguments?.forEach { walkTerm(it) }
+            declaration.fields.forEach { walkTerm(it.initializer) }
+            declaration.methods.forEach { walkTerm(it.body) }
+        }
+        program.exposes.forEach { declaration ->
+            declaration.members.forEach {
+                methodSignatures[methodKey(declaration.name, it.name)] = signatureOf(it)
+                erase(declaration.name, it.name)
+            }
+            declaration.members.forEach { walkTerm(it.body) }
+        }
+        program.functions.forEach { walkTerm(it.body) }
+        program.values.forEach { walkTerm(it.initializer) }
+    }
+
+    private fun signatureOf(method: CpsMethod): CpsMethodSignature =
+        CpsMethodSignature(method.name, method.abi, method.params, method.resultType, method.span)
+
+    private fun walkTerm(term: Term) {
+        when (term) {
+            is ReturnTerm   -> walkAtom(term.atom)
+            is LetTerm      -> { walkAtom(term.atom); walkTerm(term.body) }
+            is IfTerm       -> { walkAtom(term.condition); walkTerm(term.thenTerm); walkTerm(term.elseTerm) }
+            is MatchTerm    -> {
+                walkAtom(term.scrutinee)
+                term.branches.forEach { branch ->
+                    branch.guard?.let { walkTerm(it) }
+                    walkTerm(branch.body)
+                }
+            }
+            is CallTerm     -> { walkTarget(term.target); term.arguments.forEach { walkAtom(it) }; walkCont(term.continuation) }
+            is PerformTerm  -> { term.arguments.forEach { walkAtom(it) }; walkCont(term.continuation) }
+            is ResumeTerm   -> { walkAtom(term.argument); walkCont(term.continuation) }
+            is HandleTerm   -> {
+                walkTerm(term.action)
+                term.clauses.forEach { walkTerm(it.body) }
+                walkTerm(term.body)
+            }
+            is ThrowTerm    -> walkAtom(term.value)
+            is StateLetTerm -> { walkTerm(term.initial); walkTerm(term.body) }
+            is StateSetTerm -> { walkAtom(term.value); walkTerm(term.continuation) }
+        }
+    }
+
+    private fun walkCont(continuation: Cont) {
+        if (continuation is ContLam) walkTerm(continuation.body)
+    }
+
+    private fun walkTarget(target: CallTarget) {
+        when (target) {
+            is MethodCall        -> walkAtom(target.receiver)
+            is FunctionCall      -> walkAtom(target.callee)
+            is ExposeLiteralCall -> registerExposeLiteral(target.literal)
+            else                 -> Unit
+        }
+    }
+
+    private fun walkAtom(atom: Atom) {
+        when (atom) {
+            is PrimAtom          -> atom.arguments.forEach { walkAtom(it) }
+            is TupleAtom         -> atom.elements.forEach { walkAtom(it) }
+            is EnumAtom          -> atom.arguments.forEach { walkAtom(it) }
+            is FieldAtom         -> walkAtom(atom.receiver)
+            is IndexAtom         -> walkAtom(atom.receiver)
+            is ForceAtom         -> walkAtom(atom.value)
+            is BoxAtom           -> walkAtom(atom.value)
+            is UnboxAtom         -> walkAtom(atom.value)
+            is CastAtom          -> walkAtom(atom.value)
+            is StringAtom        -> atom.parts.forEach { part -> if (part is InterpolationPart) walkAtom(part.atom) }
+            is ClosureAtom       -> walkTerm(atom.closure.body)
+            is LazyAtom          -> walkTerm(atom.closure.body)
+            is ObjectLiteralAtom -> registerObjectLiteral(atom.literal)
+            is ExposeLiteralAtom -> registerExposeLiteral(atom.literal)
+            else                 -> Unit
+        }
+    }
+
+    private fun registerObjectLiteral(literal: CpsObjectLiteral) {
+        if (!registeredLiterals.add(literal.owner)) return
+        literal.methods.forEach {
+            methodSignatures[methodKey(literal.owner, it.name)] = signatureOf(it)
+            methodAbis[methodKey(literal.owner, it.name)] = it.abi
+        }
+        literal.captures.forEach { walkAtom(it) }
+        literal.parentArguments.forEach { walkAtom(it) }
+        literal.fields.forEach { walkTerm(it.initializer) }
+        literal.methods.forEach { walkTerm(it.body) }
+    }
+
+    private fun registerExposeLiteral(literal: CpsExposeLiteral) {
+        if (!registeredLiterals.add(literal.owner)) return
+        literal.members.forEach {
+            methodSignatures[methodKey(literal.owner, it.name)] = signatureOf(it)
+            methodAbis[methodKey(literal.owner, it.name)] = it.abi
+            erasedMethods.add(methodKey(literal.owner, it.name))
+        }
+        literal.captures.forEach { walkAtom(it) }
+        literal.members.forEach { walkTerm(it.body) }
+    }
+
+    private fun resolvedMethodKey(owner: String, name: String): String? {
+        val key = methodKey(owner, name)
+        if (methodSignatures.containsKey(key)) return key
+        var current = classes[owner]?.parent?.name ?: objectDeclaration(owner)?.parent?.name
+        while (current != null) {
+            val parentKey = methodKey(current, name)
+            if (methodSignatures.containsKey(parentKey)) return parentKey
+            current = classes[current]?.parent?.name
+        }
+        return null
+    }
+
+    private fun isErased(owner: String, name: String): Boolean {
+        val key = resolvedMethodKey(owner, name) ?: return false
+        return key in erasedMethods
+    }
+
+    private fun callDescriptor(owner: String,
+                               name: String,
+                               signature: CpsMethodSignature?,
+                               arity: Int): String {
+        if (signature == null) return methodDescriptor(arity)
+        return if (isErased(owner, name)) methodDescriptor(signature.params.size)
+               else directDescriptor(signature.params, signature.resultType)
+    }
+
+    private fun methodDescriptorFor(owner: String, method: CpsMethod): String {
+        if (method.abi == Abi.CPS) return cpsMethodDescriptor(method.params.size)
+        val key = methodKey(owner, method.name)
+        return if (key in erasedMethods) methodDescriptor(method.params.size)
+               else directDescriptor(method.params, method.resultType)
+    }
+
+    private fun methodSignature(owner: String, name: String): CpsMethodSignature? {
+        methodSignatures[methodKey(owner, name)]?.let { return it }
+        var current = classes[owner]?.parent?.name ?: objectDeclaration(owner)?.parent?.name
+        while (current != null) {
+            methodSignatures[methodKey(current, name)]?.let { return it }
+            current = classes[current]?.parent?.name
+        }
+        return null
+    }
+
+    private fun objectDeclaration(owner: String): CpsObject? {
+        val base = if (owner.endsWith("\$Object")) owner.removeSuffix("\$Object") else return null
+        return programObjects[base]
     }
 
     private fun methodKey(owner: String, name: String): String = "$owner#$name"
@@ -285,7 +487,7 @@ class JvmCodegen(private val program: CpsProgram) {
             val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = 1)
             instanceMethod(writer, method, context)
         }
-        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, signature) }
+        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, declaration.name, signature) }
         if (declaration.methods.none { it.name == "toString" }) classToString(writer, declaration.name)
         writer.visitEnd()
         return writer.toByteArray()
@@ -300,9 +502,10 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.visitEnd()
     }
 
-    private fun abstractMethod(writer: ClassWriter, signature: CpsMethodSignature) {
+    private fun abstractMethod(writer: ClassWriter, owner: String, signature: CpsMethodSignature) {
         val descriptor = if (signature.abi == Abi.CPS) cpsMethodDescriptor(signature.params.size)
-                         else methodDescriptor(signature.params.size)
+                         else if (methodKey(owner, signature.name) in erasedMethods) methodDescriptor(signature.params.size)
+                         else directDescriptor(signature.params, signature.resultType)
         writer.visitMethod(ACC_PUBLIC or ACC_ABSTRACT, signature.name, descriptor, null, null).visitEnd()
     }
 
@@ -347,7 +550,7 @@ class JvmCodegen(private val program: CpsProgram) {
             context.bindParameters(method.params)
             instanceMethod(writer, method, context)
         }
-        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, signature) }
+        declaration.abstractMethods.forEach { signature -> abstractMethod(writer, declaration.name, signature) }
         writer.visitEnd()
         return writer.toByteArray()
     }
@@ -515,7 +718,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val start = context.tailrecStart ?: return
         val temporaries = term.arguments.map { context.temporary() }
         term.arguments.forEachIndexed { index, argument ->
-            emitAtom(visitor, argument, context)
+            emitBoxed(visitor, argument, context)
             visitor.visitVarInsn(ASTORE, temporaries[index])
         }
         context.tailrecParams.forEachIndexed { index, parameter ->
@@ -536,10 +739,17 @@ class JvmCodegen(private val program: CpsProgram) {
             cpsInstanceMethod(writer, method, context.className ?: throw JvmBackendException("Missing owner for '${method.name}'"))
             return
         }
-        val visitor = writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptor(method.params.size), null, null)
+        val visitor = writer.visitMethod(ACC_PUBLIC, method.name,
+                                         methodDescriptorFor(context.className ?: method.name, method), null, null)
         visitor.visitCode()
-        context.bindParameters(method.params)
-        bindPrimitiveParameters(visitor, method.params, context)
+        val erased = method.abi == Abi.DIRECT && methodKey(context.className ?: method.name, method.name) in erasedMethods
+        if (erased) {
+            context.bindParameters(method.params)
+        } else {
+            context.resultKind = primitiveKind(method.resultType)
+            bindDirectParameters(visitor, method.params, context)
+        }
+        preparePrimitiveLocals(visitor, method.body, context)
         if (method.tailrec) startTailrec(visitor, context, method.name, method.params)
         emitTerm(visitor, method.body, context, valueMode = false)
         visitor.visitMaxs(0, 0)
@@ -811,11 +1021,12 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.visitMaxs(0, 0)
                 visitor.visitEnd()
             } else {
-                val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), methodDescriptor(function.params.size), null, null)
+                val visitor = writer.visitMethod(ACC_PUBLIC or ACC_STATIC, local(function.name), directDescriptor(function.params, function.resultType), null, null)
                 visitor.visitCode()
                 val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
-                context.bindParameters(function.params)
-                bindPrimitiveParameters(visitor, function.params, context)
+                context.resultKind = primitiveKind(function.resultType)
+                bindDirectParameters(visitor, function.params, context)
+                preparePrimitiveLocals(visitor, function.body, context)
                 if (function.tailrec) startTailrec(visitor, context, local(function.name), function.params)
                 emitTerm(visitor, function.body, context, valueMode = false)
                 visitor.visitMaxs(0, 0)
@@ -854,7 +1065,10 @@ class JvmCodegen(private val program: CpsProgram) {
                                 var selfSlot: Int = -1,
                                 var tailrecStart: Label? = null,
                                 var tailrecName: String? = null,
-                                var tailrecParams: List<String> = emptyList()) {
+                                var tailrecParams: List<String> = emptyList(),
+                                var resultKind: PrimitiveKind? = null,
+                                var captureBase: Int = 0,
+                                var envSize: Int = 0) {
         val namespace: String? = JvmNames.namespaceOf(className)
         val primitiveSlots = mutableMapOf<String, Int>()
         val primitiveKinds = mutableMapOf<String, PrimitiveKind>()
@@ -893,14 +1107,31 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun emitTerm(visitor: MethodVisitor, term: Term, context: Context, valueMode: Boolean) {
         when (term) {
             is ReturnTerm     -> {
-                emitAtom(visitor, term.atom, context)
-                if (!valueMode) visitor.visitInsn(ARETURN)
+                val kind = context.resultKind
+                if (!valueMode && kind != null) {
+                    emitRaw(visitor, term.atom, kind, context)
+                    visitor.visitInsn(returnOpcode(kind))
+                } else {
+                    emitBoxed(visitor, term.atom, context)
+                    if (!valueMode) visitor.visitInsn(ARETURN)
+                }
             }
             is LetTerm        -> {
-                emitAtom(visitor, term.atom, context)
-                visitor.visitVarInsn(ASTORE, context.allocate(term.name))
-                context.primitiveSlots.remove(term.name)
-                context.primitiveKinds.remove(term.name)
+                val kind = context.primitiveKinds[term.name]
+                val atomKind = primitiveKind(term.atom.type)
+                if (kind != null && atomKind == kind) {
+                    val primitive = context.primitiveSlots.getValue(term.name)
+                    emitRaw(visitor, term.atom, kind, context)
+                    emitPrimitiveStore(visitor, kind, primitive)
+                    emitPrimitiveSlotLoad(visitor, kind, primitive)
+                    boxPrimitive(visitor, kind)
+                    visitor.visitVarInsn(ASTORE, context.allocate(term.name))
+                } else {
+                    emitBoxed(visitor, term.atom, context)
+                    visitor.visitVarInsn(ASTORE, context.allocate(term.name))
+                    context.primitiveSlots.remove(term.name)
+                    context.primitiveKinds.remove(term.name)
+                }
                 emitTerm(visitor, term.body, context, valueMode)
             }
             is IfTerm         -> emitIf(visitor, term, context, valueMode)
@@ -921,7 +1152,7 @@ class JvmCodegen(private val program: CpsProgram) {
             is StateLetTerm   -> emitStateLetDirect(visitor, term, context, valueMode)
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
-                emitAtom(visitor, term.value, context)
+                emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitTerm(visitor, term.continuation, context, valueMode)
@@ -929,6 +1160,16 @@ class JvmCodegen(private val program: CpsProgram) {
             is ThrowTerm      -> emitThrow(visitor, term, context)
             is PerformTerm    -> throw JvmBackendException("Effect operation in a direct expression (TODO)")
             is ResumeTerm     -> throw JvmBackendException("resume in a direct expression (TODO)")
+        }
+    }
+
+    private fun emitReturnValue(visitor: MethodVisitor, context: Context) {
+        val kind = context.resultKind
+        if (kind != null) {
+            emitUnbox(visitor, kind)
+            visitor.visitInsn(returnOpcode(kind))
+        } else {
+            visitor.visitInsn(ARETURN)
         }
     }
 
@@ -947,7 +1188,7 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.visitLdcInsn(term.name)
         visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "statePop", "(Ljava/lang/String;)V", false)
         visitor.visitVarInsn(ALOAD, result)
-        if (!valueMode) visitor.visitInsn(ARETURN)
+        if (!valueMode) emitReturnValue(visitor, context)
     }
 
     private fun needsCps(term: Term): Boolean = when (term) {
@@ -967,8 +1208,7 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun emitIf(visitor: MethodVisitor, term: IfTerm, context: Context, valueMode: Boolean) {
         val elseLabel = Label()
         val end = Label()
-        emitAtom(visitor, term.condition, context)
-        emitBooleanTest(visitor)
+        emitCondition(visitor, term.condition, context)
         visitor.visitJumpInsn(IFEQ, elseLabel)
         emitTerm(visitor, term.thenTerm, context, valueMode)
         if (valueMode) visitor.visitJumpInsn(GOTO, end)
@@ -979,7 +1219,7 @@ class JvmCodegen(private val program: CpsProgram) {
 
     private fun emitMatch(visitor: MethodVisitor, term: MatchTerm, context: Context, valueMode: Boolean) {
         val scrutinee = context.temporary()
-        emitAtom(visitor, term.scrutinee, context)
+        emitBoxed(visitor, term.scrutinee, context)
         visitor.visitVarInsn(ASTORE, scrutinee)
         val end = Label()
         term.branches.forEach { branch ->
@@ -996,7 +1236,7 @@ class JvmCodegen(private val program: CpsProgram) {
         }
         emitSpan(visitor, term.span, context.namespace)
         visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "noMatch", "(Ljava/lang/String;II)Ljava/lang/Object;", false)
-        if (!valueMode) visitor.visitInsn(ARETURN)
+        if (!valueMode) emitReturnValue(visitor, context)
         if (valueMode) visitor.visitLabel(end)
     }
 
@@ -1013,7 +1253,7 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             is LiteralPatternTerm    -> {
                 visitor.visitVarInsn(ALOAD, slot)
-                emitAtom(visitor, pattern.atom, context)
+                emitBoxed(visitor, pattern.atom, context)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "equal", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false)
                 emitBooleanTest(visitor)
                 visitor.visitJumpInsn(IFEQ, fail)
@@ -1109,19 +1349,18 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         when (term) {
             is ReturnTerm     -> {
                 visitor.visitVarInsn(ALOAD, context.contSlot)
-                emitAtom(visitor, term.atom, context)
+                emitBoxed(visitor, term.atom, context)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "call", "(${CONT_DESCRIPTOR}${OBJECT_DESCRIPTOR})${STEP_DESCRIPTOR}", false)
                 visitor.visitInsn(ARETURN)
             }
             is LetTerm        -> {
-                emitAtom(visitor, term.atom, context)
+                emitBoxed(visitor, term.atom, context)
                 visitor.visitVarInsn(ASTORE, context.allocate(term.name))
                 emitCpsTerm(visitor, term.body, context)
             }
             is IfTerm         -> {
                 val elseLabel = Label()
-                emitAtom(visitor, term.condition, context)
-                emitBooleanTest(visitor)
+                emitCondition(visitor, term.condition, context)
                 visitor.visitJumpInsn(IFEQ, elseLabel)
                 emitCpsTerm(visitor, term.thenTerm, context)
                 visitor.visitLabel(elseLabel)
@@ -1144,7 +1383,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitVarInsn(ALOAD, context.resumeSlot)
                 visitor.visitTypeInsn(CHECKCAST, CONT)
                 emitCpsContinuation(visitor, term.continuation, context)
-                emitAtom(visitor, term.argument, context)
+                emitBoxed(visitor, term.argument, context)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "resume", "(${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}${CONT_DESCRIPTOR}${OBJECT_DESCRIPTOR})${STEP_DESCRIPTOR}", false)
                 visitor.visitInsn(ARETURN)
             }
@@ -1160,7 +1399,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             is StateLetTerm   -> emitCpsStateLet(visitor, term, context)
             is StateSetTerm   -> {
                 visitor.visitLdcInsn(term.name)
-                emitAtom(visitor, term.value, context)
+                emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitCpsTerm(visitor, term.continuation, context)
@@ -1170,7 +1409,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
 
     private fun emitCpsMatch(visitor: MethodVisitor, term: MatchTerm, context: Context) {
         val scrutinee = context.temporary()
-        emitAtom(visitor, term.scrutinee, context)
+        emitBoxed(visitor, term.scrutinee, context)
         visitor.visitVarInsn(ASTORE, scrutinee)
         term.branches.forEach { branch ->
             val next = Label()
@@ -1194,7 +1433,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             emitCpsValueContinuation(visitor, term.continuation, context)
         } else if (term.target is FunctionCall) {
             val target = term.target
-            emitAtom(visitor, target.callee, context)
+            emitBoxed(visitor, target.callee, context)
             visitor.visitTypeInsn(CHECKCAST, NATSU_CPS_FUNCTION)
             emitArray(visitor, term.arguments, context)
             emitCpsContinuation(visitor, term.continuation, context)
@@ -1230,31 +1469,6 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         }
         val hasReceiver = target is MethodCall || target is SuperCall
         val count = arguments.size + if (hasReceiver) 1 else 0
-        val array = context.temporary()
-        pushInt(visitor, count)
-        visitor.visitTypeInsn(ANEWARRAY, OBJECT)
-        visitor.visitVarInsn(ASTORE, array)
-        var index = 0
-        if (target is MethodCall && receiver != null) {
-            visitor.visitVarInsn(ALOAD, array)
-            pushInt(visitor, 0)
-            emitAtom(visitor, receiver, context)
-            visitor.visitInsn(AASTORE)
-            index = 1
-        } else if (target is SuperCall) {
-            visitor.visitVarInsn(ALOAD, array)
-            pushInt(visitor, 0)
-            emitSelf(visitor, context)
-            visitor.visitInsn(AASTORE)
-            index = 1
-        }
-        arguments.forEach { argument ->
-            visitor.visitVarInsn(ALOAD, array)
-            pushInt(visitor, index)
-            emitAtom(visitor, argument, context)
-            visitor.visitInsn(AASTORE)
-            index++
-        }
         val cont = context.temporary()
         emitCpsContinuation(visitor, continuation, context)
         visitor.visitVarInsn(ASTORE, cont)
@@ -1262,9 +1476,46 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         val name = thunkContext.className ?: throw JvmBackendException("Missing thunk owner (TODO)")
         visitor.visitTypeInsn(NEW, name)
         visitor.visitInsn(DUP)
-        visitor.visitVarInsn(ALOAD, array)
-        visitor.visitVarInsn(ALOAD, cont)
-        visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", "([Ljava/lang/Object;${CONT_DESCRIPTOR})V", false)
+        if (count <= 2) {
+            val smallConstructor = "(" + OBJECT_DESCRIPTOR.repeat(count) + CONT_DESCRIPTOR + ")V"
+            if (target is MethodCall && receiver != null) {
+                emitBoxed(visitor, receiver, context)
+            } else if (target is SuperCall) {
+                emitSelf(visitor, context)
+            }
+            arguments.forEach { emitBoxed(visitor, it, context) }
+            visitor.visitVarInsn(ALOAD, cont)
+            visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", smallConstructor, false)
+        } else {
+            val array = context.temporary()
+            pushInt(visitor, count)
+            visitor.visitTypeInsn(ANEWARRAY, OBJECT)
+            visitor.visitVarInsn(ASTORE, array)
+            var index = 0
+            if (target is MethodCall && receiver != null) {
+                visitor.visitVarInsn(ALOAD, array)
+                pushInt(visitor, 0)
+                emitBoxed(visitor, receiver, context)
+                visitor.visitInsn(AASTORE)
+                index = 1
+            } else if (target is SuperCall) {
+                visitor.visitVarInsn(ALOAD, array)
+                pushInt(visitor, 0)
+                emitSelf(visitor, context)
+                visitor.visitInsn(AASTORE)
+                index = 1
+            }
+            arguments.forEach { argument ->
+                visitor.visitVarInsn(ALOAD, array)
+                pushInt(visitor, index)
+                emitBoxed(visitor, argument, context)
+                visitor.visitInsn(AASTORE)
+                index++
+            }
+            visitor.visitVarInsn(ALOAD, array)
+            visitor.visitVarInsn(ALOAD, cont)
+            visitor.visitMethodInsn(INVOKESPECIAL, name, "<init>", "([Ljava/lang/Object;${CONT_DESCRIPTOR})V", false)
+        }
         visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "moreThunk", "(Ldev/natsu/backend/runtime/Thunk;)${STEP_DESCRIPTOR}", false)
         visitor.visitInsn(ARETURN)
     }
@@ -1272,47 +1523,74 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
     private fun thunkClass(target: CallTarget, count: Int, enclosing: Context): Context {
         val owner = enclosing.className ?: throw JvmBackendException("Missing thunk owner (TODO)")
         val name = "$owner\$thunk${generatedCounter++}"
+        val small = count <= 2
         val writer = writer()
         writer.visit(V1_8, ACC_PUBLIC or ACC_SUPER, name, null, OBJECT, arrayOf("dev/natsu/backend/runtime/Thunk"))
-        writer.visitField(ACC_PRIVATE, "args", "[Ljava/lang/Object;", null, null).visitEnd()
+        if (small) {
+            repeat(count) { index -> writer.visitField(ACC_PRIVATE, "a$index", OBJECT_DESCRIPTOR, null, null).visitEnd() }
+        } else {
+            writer.visitField(ACC_PRIVATE, "args", "[Ljava/lang/Object;", null, null).visitEnd()
+        }
         writer.visitField(ACC_PRIVATE, "cont", CONT_DESCRIPTOR, null, null).visitEnd()
-        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", "([Ljava/lang/Object;${CONT_DESCRIPTOR})V", null, null)
+        val descriptor = if (small) "(" + OBJECT_DESCRIPTOR.repeat(count) + CONT_DESCRIPTOR + ")V"
+                         else "([Ljava/lang/Object;${CONT_DESCRIPTOR})V"
+        val constructor = writer.visitMethod(ACC_PUBLIC, "<init>", descriptor, null, null)
         constructor.visitCode()
         constructor.visitVarInsn(ALOAD, 0)
         constructor.visitMethodInsn(INVOKESPECIAL, OBJECT, "<init>", "()V", false)
-        constructor.visitVarInsn(ALOAD, 0)
-        constructor.visitVarInsn(ALOAD, 1)
-        constructor.visitFieldInsn(PUTFIELD, name, "args", "[Ljava/lang/Object;")
-        constructor.visitVarInsn(ALOAD, 0)
-        constructor.visitVarInsn(ALOAD, 2)
+        if (small) {
+            repeat(count) { index ->
+                constructor.visitVarInsn(ALOAD, 0)
+                constructor.visitVarInsn(ALOAD, index + 1)
+                constructor.visitFieldInsn(PUTFIELD, name, "a$index", OBJECT_DESCRIPTOR)
+            }
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, count + 1)
+        } else {
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, 1)
+            constructor.visitFieldInsn(PUTFIELD, name, "args", "[Ljava/lang/Object;")
+            constructor.visitVarInsn(ALOAD, 0)
+            constructor.visitVarInsn(ALOAD, 2)
+        }
         constructor.visitFieldInsn(PUTFIELD, name, "cont", CONT_DESCRIPTOR)
         constructor.visitInsn(RETURN)
         constructor.visitMaxs(0, 0)
         constructor.visitEnd()
         val visitor = writer.visitMethod(ACC_PUBLIC, "run", "()${STEP_DESCRIPTOR}", null, null)
         visitor.visitCode()
-        val array = 1
-        val cont = 2
-        visitor.visitVarInsn(ALOAD, 0)
-        visitor.visitFieldInsn(GETFIELD, name, "args", "[Ljava/lang/Object;")
-        visitor.visitVarInsn(ASTORE, array)
+        val array = if (small) -1 else 1
+        val cont = if (small) 1 else 2
+        if (!small) {
+            visitor.visitVarInsn(ALOAD, 0)
+            visitor.visitFieldInsn(GETFIELD, name, "args", "[Ljava/lang/Object;")
+            visitor.visitVarInsn(ASTORE, array)
+        }
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "cont", CONT_DESCRIPTOR)
         visitor.visitVarInsn(ASTORE, cont)
+        fun push(index: Int) {
+            if (small) {
+                visitor.visitVarInsn(ALOAD, 0)
+                visitor.visitFieldInsn(GETFIELD, name, "a$index", OBJECT_DESCRIPTOR)
+            } else {
+                pushObject(visitor, array, index)
+            }
+        }
         var index = 0
         if (target is MethodCall) {
             val receiverOwner = target.traitOwner ?: target.owner
-            pushObject(visitor, array, index)
+            push(index)
             visitor.visitTypeInsn(CHECKCAST, internal(receiverOwner))
             index = 1
         } else if (target is SuperCall) {
             val superName = superOwner(target)
-            pushObject(visitor, array, index)
+            push(index)
             visitor.visitTypeInsn(CHECKCAST, internal(superName))
             index = 1
         }
         while (index < count) {
-            pushObject(visitor, array, index)
+            push(index)
             index++
         }
         visitor.visitVarInsn(ALOAD, cont)
@@ -1341,7 +1619,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitEnd()
         writer.visitEnd()
         generated[name] = writer.toByteArray()
-        return Context(name, false, mutableMapOf(), 3)
+        return Context(name, false, mutableMapOf(), if (small) count + 2 else 3)
     }
 
     private fun pushObject(visitor: MethodVisitor, array: Int, index: Int) {
@@ -1386,10 +1664,15 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
     private fun nestedContext(name: String, enclosing: Context, argumentSlots: Int): Context {
         val context = Context(name, instance = false, slots = mutableMapOf(), nextSlot = argumentSlots)
         enclosing.slots.keys.forEach { local -> context.allocate(local) }
+        listOf("\$self", "\$resume", "\$frame").forEach { special ->
+            if (enclosing.slots.containsKey(special)) context.allocate(special)
+        }
         context.selfSlot = context.slots["\$self"]
             ?: if (enclosing.instance) context.allocate("\$self") else -1
         context.resumeSlot = context.slots["\$resume"] ?: -1
         context.frameSlot = context.slots["\$frame"] ?: -1
+        context.captureBase = argumentSlots
+        context.envSize = context.nextSlot
         return context
     }
 
@@ -1422,7 +1705,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ASTORE, env)
         captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
-            pushInt(visitor, slot)
+            pushInt(visitor, slot - context.captureBase)
             visitor.visitInsn(AALOAD)
             visitor.visitVarInsn(ASTORE, slot)
         }
@@ -1465,7 +1748,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ASTORE, env)
         captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
-            pushInt(visitor, slot)
+            pushInt(visitor, slot - context.captureBase)
             visitor.visitInsn(AALOAD)
             visitor.visitVarInsn(ASTORE, slot)
         }
@@ -1506,7 +1789,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ASTORE, env)
         captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
-            pushInt(visitor, slot)
+            pushInt(visitor, slot - context.captureBase)
             visitor.visitInsn(AALOAD)
             visitor.visitVarInsn(ASTORE, slot)
         }
@@ -1526,6 +1809,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         captured["\$resume"] = context.resumeSlot
         visitor.visitVarInsn(ALOAD, 2)
         visitor.visitVarInsn(ASTORE, context.resumeSlot)
+        context.envSize = context.nextSlot
         clause.params.forEachIndexed { index, parameter ->
             visitor.visitVarInsn(ALOAD, 1)
             pushInt(visitor, index)
@@ -1541,18 +1825,20 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
     }
 
     private fun emitCaptureEnv(visitor: MethodVisitor, current: Context, target: Context) {
-        pushInt(visitor, target.nextSlot)
+        val base = target.captureBase
+        pushInt(visitor, (target.envSize - base).coerceAtLeast(0))
         visitor.visitTypeInsn(ANEWARRAY, OBJECT)
         target.slots.forEach { (name, slot) ->
+            if (slot >= target.envSize) return@forEach
             val source = current.slots[name]
             if (source != null) {
                 visitor.visitInsn(DUP)
-                pushInt(visitor, slot)
+                pushInt(visitor, slot - base)
                 visitor.visitVarInsn(ALOAD, source)
                 visitor.visitInsn(AASTORE)
             } else if (name == "\$self" && current.instance) {
                 visitor.visitInsn(DUP)
-                pushInt(visitor, slot)
+                pushInt(visitor, slot - base)
                 visitor.visitVarInsn(ALOAD, 0)
                 visitor.visitInsn(AASTORE)
             }
@@ -1595,7 +1881,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ALOAD, context.contSlot)
         emitCaptureEnv(visitor, context, bodyContext)
         visitor.visitMethodInsn(INVOKESPECIAL, bodyName, "<init>", "(${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}[Ljava/lang/Object;)V", false)
-        visitor.visitMethodInsn(INVOKESPECIAL, FRAME, "<init>", "(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR})V", false)
+        pushInt(visitor, if (term.singleShot) 1 else 0)
+        visitor.visitMethodInsn(INVOKESPECIAL, FRAME, "<init>", "(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}Z)V", false)
         visitor.visitTypeInsn(NEW, actionName)
         visitor.visitInsn(DUP)
         emitCaptureEnv(visitor, context, actionContext)
@@ -1633,6 +1920,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             restoreEnvironment(visitor, name, context, captured)
             bindArguments(visitor, closure.params, context, 1)
             bindPrimitiveParameters(visitor, closure.params, context)
+            preparePrimitiveLocals(visitor, closure.body, context)
             bindSelfClosure(visitor, closure, context)
             if (closure.tailrec && closure.selfName != null) {
                 startTailrec(visitor, context, closure.selfName, closure.params)
@@ -1646,6 +1934,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             restoreEnvironment(visitor, name, context, captured)
             bindArguments(visitor, closure.params, context, 1)
             bindPrimitiveParameters(visitor, closure.params, context)
+            preparePrimitiveLocals(visitor, closure.body, context)
             bindSelfClosure(visitor, closure, context)
             context.contSlot = context.temporary()
             visitor.visitVarInsn(ALOAD, 2)
@@ -1666,7 +1955,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ASTORE, env)
         captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
-            pushInt(visitor, slot)
+            pushInt(visitor, slot - context.captureBase)
             visitor.visitInsn(AALOAD)
             visitor.visitVarInsn(ASTORE, slot)
         }
@@ -1702,7 +1991,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitTypeInsn(NEW, DONE_CONT)
         visitor.visitInsn(DUP)
         visitor.visitMethodInsn(INVOKESPECIAL, DONE_CONT, "<init>", "()V", false)
-        visitor.visitMethodInsn(INVOKESPECIAL, FRAME, "<init>", "(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR})V", false)
+        pushInt(visitor, if (term.singleShot) 1 else 0)
+        visitor.visitMethodInsn(INVOKESPECIAL, FRAME, "<init>", "(Ljava/util/Map;${FRAME_DESCRIPTOR}${CONT_DESCRIPTOR}Z)V", false)
         visitor.visitVarInsn(ASTORE, frame)
         val actionContext = actionClass(term.action, context)
         val actionName = actionContext.className ?: throw JvmBackendException("Missing action owner (TODO)")
@@ -1733,17 +2023,16 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
 
     private fun emitCpsValueTerm(visitor: MethodVisitor, term: Term, context: Context) {
         when (term) {
-            is ReturnTerm    -> emitAtom(visitor, term.atom, context)
+            is ReturnTerm    -> emitBoxed(visitor, term.atom, context)
             is LetTerm       -> {
-                emitAtom(visitor, term.atom, context)
+                emitBoxed(visitor, term.atom, context)
                 visitor.visitVarInsn(ASTORE, context.allocate(term.name))
                 emitCpsValueTerm(visitor, term.body, context)
             }
             is IfTerm        -> {
                 val elseLabel = Label()
                 val end = Label()
-                emitAtom(visitor, term.condition, context)
-                emitBooleanTest(visitor)
+                emitCondition(visitor, term.condition, context)
                 visitor.visitJumpInsn(IFEQ, elseLabel)
                 emitCpsValueTerm(visitor, term.thenTerm, context)
                 visitor.visitJumpInsn(GOTO, end)
@@ -1765,7 +2054,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             }
             is StateSetTerm  -> {
                 visitor.visitLdcInsn(term.name)
-                emitAtom(visitor, term.value, context)
+                emitBoxed(visitor, term.value, context)
                 emitSpan(visitor, term.span, context.namespace)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateSet", "(Ljava/lang/String;${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
                 emitCpsValueTerm(visitor, term.continuation, context)
@@ -1776,7 +2065,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
 
     private fun emitCpsValueMatch(visitor: MethodVisitor, term: MatchTerm, context: Context) {
         val scrutinee = context.temporary()
-        emitAtom(visitor, term.scrutinee, context)
+        emitBoxed(visitor, term.scrutinee, context)
         visitor.visitVarInsn(ASTORE, scrutinee)
         val end = Label()
         term.branches.forEach { branch ->
@@ -1800,7 +2089,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
     private fun emitThrow(visitor: MethodVisitor, term: ThrowTerm, context: Context) {
         visitor.visitTypeInsn(NEW, THROW)
         visitor.visitInsn(DUP)
-        emitAtom(visitor, term.value, context)
+        emitBoxed(visitor, term.value, context)
         emitSpan(visitor, term.span, context.namespace)
         visitor.visitMethodInsn(INVOKESPECIAL, THROW, "<init>", "(${OBJECT_DESCRIPTOR}Ljava/lang/String;II)V", false)
         visitor.visitInsn(ATHROW)
@@ -1812,7 +2101,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         arguments.forEachIndexed { index, argument ->
             visitor.visitInsn(DUP)
             pushInt(visitor, index)
-            emitAtom(visitor, argument, context)
+            emitBoxed(visitor, argument, context)
             visitor.visitInsn(AASTORE)
         }
     }
@@ -1844,7 +2133,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         if (target is MethodCall && receiver != null) {
             visitor.visitVarInsn(ALOAD, array)
             pushInt(visitor, 0)
-            emitAtom(visitor, receiver, context)
+            emitBoxed(visitor, receiver, context)
             visitor.visitInsn(AASTORE)
             index = 1
         } else if (target is SuperCall) {
@@ -1857,7 +2146,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         arguments.forEach { argument ->
             visitor.visitVarInsn(ALOAD, array)
             pushInt(visitor, index++)
-            emitAtom(visitor, argument, context)
+            emitBoxed(visitor, argument, context)
             visitor.visitInsn(AASTORE)
         }
         when (target) {
@@ -1901,7 +2190,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitMethodInsn(INVOKESPECIAL, internal(superOwner(target)), target.name, cpsMethodDescriptor(count - 1), target.traitOwner != null)
             }
             is FunctionCall -> {
-                emitAtom(visitor, target.callee, context)
+                emitBoxed(visitor, target.callee, context)
                 visitor.visitTypeInsn(CHECKCAST, NATSU_CPS_FUNCTION)
                 visitor.visitVarInsn(ALOAD, array)
                 visitor.visitTypeInsn(NEW, DONE_CONT)
@@ -1929,24 +2218,28 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         }
         when (target) {
             is StaticCall         -> {
-                arguments.forEach { emitAtom(visitor, it, context) }
+                val signature = functions[target.name]
+                emitArguments(visitor, arguments, signature?.params, erased = false, context)
+                val descriptor = signature?.let { directDescriptor(it.params, it.resultType) }
+                    ?: methodDescriptor(arguments.size)
                 visitor.visitMethodInsn(INVOKESTATIC,
                                         JvmNames.module(namespace(target.name)),
                                         local(target.name),
-                                        methodDescriptor(arguments.size),
+                                        descriptor,
                                         false)
+                boxReturn(visitor, signature?.resultType)
             }
             is BuiltinCall        -> emitBuiltin(visitor, target, arguments, context, span)
             is ClassConstruction  -> {
                 val internal = internal(target.name)
                 visitor.visitTypeInsn(NEW, internal)
                 visitor.visitInsn(DUP)
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESPECIAL, internal, "<init>", constructorDescriptor(arguments.size), false)
             }
             is ExposeCall         -> {
                 val internal = internal(target.name)
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESTATIC, internal, "create", methodDescriptor(arguments.size), false)
             }
             is ExposeLiteralCall  -> {
@@ -1956,7 +2249,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitTypeInsn(NEW, internal)
                 visitor.visitInsn(DUP)
                 emitArray(visitor, literal.captures, context)
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESPECIAL,
                                         internal,
                                         "<init>",
@@ -1964,7 +2257,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                                         false)
             }
             is EnumConstruction   -> {
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 val info = enumCase(target.enumName, target.tag)
                 visitor.visitMethodInsn(INVOKESTATIC,
                                         internal(info.enumName),
@@ -1973,25 +2266,33 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                                         false)
             }
             is MethodCall         -> {
-                emitAtom(visitor, target.receiver, context)
                 val owner = target.traitOwner ?: target.owner
+                val signature = methodSignature(owner, target.name)
+                val erased = isErased(owner, target.name)
+                emitBoxed(visitor, target.receiver, context)
                 visitor.visitTypeInsn(CHECKCAST, internal(owner))
-                arguments.forEach { emitAtom(visitor, it, context) }
+                emitArguments(visitor, arguments, signature?.params, erased, context)
+                val descriptor = callDescriptor(owner, target.name, signature, arguments.size)
                 if (target.traitOwner != null) {
-                    visitor.visitMethodInsn(INVOKEINTERFACE, internal(owner), target.name, methodDescriptor(arguments.size), true)
+                    visitor.visitMethodInsn(INVOKEINTERFACE, internal(owner), target.name, descriptor, true)
                 } else {
-                    visitor.visitMethodInsn(INVOKEVIRTUAL, internal(owner), target.name, methodDescriptor(arguments.size), false)
+                    visitor.visitMethodInsn(INVOKEVIRTUAL, internal(owner), target.name, descriptor, false)
                 }
+                if (!erased) boxReturn(visitor, signature?.resultType)
             }
             is SuperCall          -> {
-                emitSelf(visitor, context)
-                arguments.forEach { emitAtom(visitor, it, context) }
                 val owner = superOwner(target)
-                val itf = target.traitOwner != null
-                visitor.visitMethodInsn(INVOKESPECIAL, internal(owner), target.name, methodDescriptor(arguments.size), itf)
+                val signatureOwner = target.traitOwner ?: owner
+                val signature = methodSignature(signatureOwner, target.name)
+                val erased = isErased(signatureOwner, target.name)
+                emitSelf(visitor, context)
+                emitArguments(visitor, arguments, signature?.params, erased, context)
+                val descriptor = callDescriptor(signatureOwner, target.name, signature, arguments.size)
+                visitor.visitMethodInsn(INVOKESPECIAL, internal(owner), target.name, descriptor, target.traitOwner != null)
+                if (!erased) boxReturn(visitor, signature?.resultType)
             }
             is FunctionCall        -> {
-                emitAtom(visitor, target.callee, context)
+                emitBoxed(visitor, target.callee, context)
                 if (target.abi == Abi.DIRECT) {
                     visitor.visitTypeInsn(CHECKCAST, NATSU_FUNCTION)
                     emitArray(visitor, arguments, context)
@@ -2011,6 +2312,27 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 }
             }
         }
+    }
+
+    private fun emitArguments(visitor: MethodVisitor,
+                              arguments: List<Atom>,
+                              parameters: List<CpsParam>?,
+                              erased: Boolean,
+                              context: Context) {
+        arguments.forEachIndexed { index, atom ->
+            if (erased) emitBoxed(visitor, atom, context)
+            else emitCallArgument(visitor, atom, parameters?.getOrNull(index), context)
+        }
+    }
+
+    private fun emitCallArgument(visitor: MethodVisitor, atom: Atom, parameter: CpsParam?, context: Context) {
+        val kind = parameter?.let { if (it.byName) null else primitiveKind(it.type) }
+        if (kind != null) emitRaw(visitor, atom, kind, context) else emitBoxed(visitor, atom, context)
+    }
+
+    private fun boxReturn(visitor: MethodVisitor, type: Type?) {
+        val kind = type?.let { primitiveKind(it) } ?: return
+        boxPrimitive(visitor, kind)
     }
 
     private fun emitContinuation(visitor: MethodVisitor, continuation: Cont, context: Context, valueMode: Boolean) {
@@ -2035,18 +2357,18 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                             span: Span?) {
         when (target.name) {
             "println" -> {
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "println", "(Ljava/lang/Object;)V", false)
                 visitor.visitInsn(ACONST_NULL)
             }
             "print"   -> {
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "print", "(Ljava/lang/Object;)V", false)
                 visitor.visitInsn(ACONST_NULL)
             }
             "readln"  -> visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "readln", "()Ljava/lang/String;", false)
             "panic"   -> {
-                arguments.forEach { emitAtom(visitor, it, context) }
+                arguments.forEach { emitBoxed(visitor, it, context) }
                 emitSpan(visitor, span, context.namespace)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "panic", "(Ljava/lang/Object;Ljava/lang/String;II)Ljava/lang/Object;", false)
             }
@@ -2056,25 +2378,19 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
     private fun emitAtom(visitor: MethodVisitor, atom: Atom, context: Context) {
         when (atom) {
             is UnitAtom         -> visitor.visitInsn(ACONST_NULL)
-            is IntAtom          -> {
-                pushLong(visitor, atom.value)
-                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false)
-            }
-            is DoubleAtom       -> {
-                visitor.visitLdcInsn(atom.value)
-                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false)
-            }
-            is BoolAtom         -> {
-                visitor.visitInsn(if (atom.value) ICONST_1 else ICONST_0)
-                visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false)
-            }
+            is IntAtom          -> pushLong(visitor, atom.value)
+            is DoubleAtom       -> visitor.visitLdcInsn(atom.value)
+            is BoolAtom         -> visitor.visitInsn(if (atom.value) ICONST_1 else ICONST_0)
             is CharAtom         -> {
                 pushInt(visitor, atom.value.code)
                 visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;", false)
             }
             is StringAtom       -> emitString(visitor, atom, context)
-            is VarAtom          -> visitor.visitVarInsn(ALOAD, context.slot(atom.name))
-            is GlobalAtom       -> emitGlobal(visitor, atom)
+            is VarAtom          -> emitVariable(visitor, atom, context)
+            is GlobalAtom       -> {
+                emitGlobal(visitor, atom)
+                unboxIfPrimitive(visitor, atom.type)
+            }
             is ObjectAtom       -> {
                 val internal = objectInternal(atom.objectName)
                 visitor.visitFieldInsn(GETSTATIC, internal, "INSTANCE", "L${internal};")
@@ -2089,7 +2405,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitTypeInsn(NEW, internal)
                 visitor.visitInsn(DUP)
                 emitArray(visitor, atom.literal.captures, context)
-                atom.literal.parentArguments.forEach { emitAtom(visitor, it, context) }
+                atom.literal.parentArguments.forEach { emitBoxed(visitor, it, context) }
                 visitor.visitMethodInsn(INVOKESPECIAL,
                                         internal,
                                         "<init>",
@@ -2109,6 +2425,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitLdcInsn(atom.name)
                 emitSpan(visitor, atom.span, context.namespace)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateGet", "(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/Object;", false)
+                unboxIfPrimitive(visitor, atom.type)
             }
             is ClosureAtom      -> {
                 val closureContext = closureClass(atom.closure, context)
@@ -2146,12 +2463,13 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                                         false)
             }
             is ForceAtom       -> {
-                emitAtom(visitor, atom.value, context)
+                emitBoxed(visitor, atom.value, context)
                 visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "forceValue", "(Ljava/lang/Object;)Ljava/lang/Object;", false)
+                unboxIfPrimitive(visitor, atom.type)
             }
             is TupleAtom        -> emitTuple(visitor, atom, context)
             is EnumAtom         -> {
-                atom.arguments.forEach { emitAtom(visitor, it, context) }
+                atom.arguments.forEach { emitBoxed(visitor, it, context) }
                 val info = enumCase(atom.enumName, atom.tag)
                 visitor.visitMethodInsn(INVOKESTATIC,
                                         internal(info.enumName),
@@ -2160,27 +2478,125 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                                         false)
             }
             is FieldAtom        -> {
-                emitAtom(visitor, atom.receiver, context)
+                emitBoxed(visitor, atom.receiver, context)
                 visitor.visitTypeInsn(CHECKCAST, internal(atom.owner))
                 visitor.visitFieldInsn(GETFIELD, internal(atom.owner), atom.name, OBJECT_DESCRIPTOR)
+                unboxIfPrimitive(visitor, atom.type)
             }
             is IndexAtom        -> {
-                emitAtom(visitor, atom.receiver, context)
+                emitBoxed(visitor, atom.receiver, context)
                 visitor.visitTypeInsn(CHECKCAST, "[Ljava/lang/Object;")
                 pushInt(visitor, atom.index)
                 visitor.visitInsn(AALOAD)
+                unboxIfPrimitive(visitor, atom.type)
             }
             is PrimAtom         -> emitPrim(visitor, atom, context)
-            is BoxAtom          -> emitAtom(visitor, atom.value, context)
-            is UnboxAtom        -> emitAtom(visitor, atom.value, context)
+            is BoxAtom          -> emitBoxed(visitor, atom.value, context)
+            is UnboxAtom        -> {
+                val kind = primitiveKind(atom.type)
+                if (kind != null) emitRaw(visitor, atom.value, kind, context)
+                else emitBoxed(visitor, atom.value, context)
+            }
             is CastAtom         -> {
-                emitAtom(visitor, atom.value, context)
+                emitBoxed(visitor, atom.value, context)
                 val name = typeName(atom.type)
                 if (name != null && (name in classes || name in traits || name in enums)) {
                     visitor.visitTypeInsn(CHECKCAST, internal(name))
                 }
             }
         }
+    }
+
+    private fun emitVariable(visitor: MethodVisitor, atom: VarAtom, context: Context) {
+        val kind = primitiveKind(atom.type)
+        val slot = context.primitiveSlots[atom.name]
+        if (kind != null && slot != null && context.primitiveKinds[atom.name] == kind) {
+            emitPrimitiveSlotLoad(visitor, kind, slot)
+            return
+        }
+        visitor.visitVarInsn(ALOAD, context.slot(atom.name))
+        if (kind != null) emitUnbox(visitor, kind)
+    }
+
+    private fun emitBoxed(visitor: MethodVisitor, atom: Atom, context: Context) {
+        if (atom is VarAtom || atom is BoxAtom) {
+            if (atom is VarAtom) visitor.visitVarInsn(ALOAD, context.slot(atom.name))
+            else emitAtom(visitor, atom, context)
+            return
+        }
+        if (atom is GlobalAtom || atom is FieldAtom || atom is IndexAtom ||
+            atom is StateGetAtom || atom is ForceAtom) {
+            emitStoredObject(visitor, atom, context)
+            return
+        }
+        val kind = primitiveKind(atom.type)
+        emitAtom(visitor, atom, context)
+        if (kind != null) boxPrimitive(visitor, kind)
+    }
+
+    private fun emitStoredObject(visitor: MethodVisitor, atom: Atom, context: Context) {
+        when (atom) {
+            is GlobalAtom   -> emitGlobal(visitor, atom)
+            is FieldAtom    -> {
+                emitBoxed(visitor, atom.receiver, context)
+                visitor.visitTypeInsn(CHECKCAST, internal(atom.owner))
+                visitor.visitFieldInsn(GETFIELD, internal(atom.owner), atom.name, OBJECT_DESCRIPTOR)
+            }
+            is IndexAtom    -> {
+                emitBoxed(visitor, atom.receiver, context)
+                visitor.visitTypeInsn(CHECKCAST, "[Ljava/lang/Object;")
+                pushInt(visitor, atom.index)
+                visitor.visitInsn(AALOAD)
+            }
+            is StateGetAtom -> {
+                visitor.visitLdcInsn(atom.name)
+                emitSpan(visitor, atom.span, context.namespace)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "stateGet", "(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/Object;", false)
+            }
+            is ForceAtom    -> {
+                emitBoxed(visitor, atom.value, context)
+                visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "forceValue", "(Ljava/lang/Object;)Ljava/lang/Object;", false)
+            }
+            else            -> throw JvmBackendException("Atom is not stored as an object (TODO)")
+        }
+    }
+
+    private fun emitRaw(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context) {
+        if (atom is VarAtom) {
+            val slot = context.primitiveSlots[atom.name]
+            if (slot != null && context.primitiveKinds[atom.name] == kind) {
+                emitPrimitiveSlotLoad(visitor, kind, slot)
+            } else {
+                visitor.visitVarInsn(ALOAD, context.slot(atom.name))
+                emitUnbox(visitor, kind)
+            }
+            return
+        }
+        if (atom is BoxAtom) {
+            emitAtom(visitor, atom, context)
+            emitUnbox(visitor, kind)
+            return
+        }
+        if (primitiveKind(atom.type) == kind) {
+            emitAtom(visitor, atom, context)
+            return
+        }
+        emitBoxed(visitor, atom, context)
+        emitUnbox(visitor, kind)
+    }
+
+    private fun emitCondition(visitor: MethodVisitor, atom: Atom, context: Context) {
+        if (primitiveKind(atom.type) == PrimitiveKind.BOOLEAN) {
+            emitRaw(visitor, atom, PrimitiveKind.BOOLEAN, context)
+        } else {
+            emitBoxed(visitor, atom, context)
+            emitBooleanTest(visitor)
+        }
+    }
+
+    private fun unboxIfPrimitive(visitor: MethodVisitor, type: Type) {
+        val kind = primitiveKind(type) ?: return
+        emitUnbox(visitor, kind)
     }
 
     private fun emitGlobal(visitor: MethodVisitor, atom: GlobalAtom) {
@@ -2200,7 +2616,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         atom.elements.forEachIndexed { index, element ->
             visitor.visitInsn(DUP)
             pushInt(visitor, index)
-            emitAtom(visitor, element, context)
+            emitBoxed(visitor, element, context)
             visitor.visitInsn(AASTORE)
         }
     }
@@ -2220,7 +2636,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                     visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
                 }
                 is InterpolationPart -> {
-                    emitAtom(visitor, part.atom, context)
+                    emitBoxed(visitor, part.atom, context)
                     visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, "render", "(Ljava/lang/Object;)Ljava/lang/String;", false)
                     visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false)
                 }
@@ -2271,6 +2687,74 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         }
     }
 
+    private fun preparePrimitiveLocals(visitor: MethodVisitor, term: Term, context: Context) {
+        val kinds = linkedMapOf<String, PrimitiveKind>()
+        val conflicts = linkedSetOf<String>()
+        collectPrimitiveLets(term, kinds, conflicts)
+        kinds.keys.removeAll(conflicts)
+        kinds.keys.removeAll(context.slots.keys)
+        kinds.forEach { (name, kind) ->
+            val slot = context.primitiveTemporary(kind)
+            when (kind) {
+                PrimitiveKind.INT     -> visitor.visitInsn(LCONST_0)
+                PrimitiveKind.DOUBLE  -> visitor.visitInsn(DCONST_0)
+                PrimitiveKind.BOOLEAN -> visitor.visitInsn(ICONST_0)
+            }
+            emitPrimitiveStore(visitor, kind, slot)
+            context.primitiveSlots[name] = slot
+            context.primitiveKinds[name] = kind
+        }
+    }
+
+    private fun collectPrimitiveLets(term: Term,
+                                     kinds: MutableMap<String, PrimitiveKind>,
+                                     conflicts: MutableSet<String>) {
+        when (term) {
+            is LetTerm -> {
+                val kind = primitiveKind(term.atom.type)
+                if (kind == null) {
+                    conflicts.add(term.name)
+                } else {
+                    val previous = kinds.put(term.name, kind)
+                    if (previous != null && previous != kind) conflicts.add(term.name)
+                }
+                collectPrimitiveLets(term.body, kinds, conflicts)
+            }
+            is IfTerm -> {
+                collectPrimitiveLets(term.thenTerm, kinds, conflicts)
+                collectPrimitiveLets(term.elseTerm, kinds, conflicts)
+            }
+            is MatchTerm -> term.branches.forEach { branch ->
+                collectPatternBindings(branch.pattern, conflicts)
+                branch.guard?.let { collectPrimitiveLets(it, kinds, conflicts) }
+                collectPrimitiveLets(branch.body, kinds, conflicts)
+            }
+            is HandleTerm -> collectPrimitiveLets(term.body, kinds, conflicts)
+            is StateLetTerm -> {
+                collectPrimitiveLets(term.initial, kinds, conflicts)
+                collectPrimitiveLets(term.body, kinds, conflicts)
+            }
+            is StateSetTerm -> collectPrimitiveLets(term.continuation, kinds, conflicts)
+            is CallTerm -> {
+                val continuation = term.continuation
+                if (continuation is ContLam) collectPrimitiveLets(continuation.body, kinds, conflicts)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun collectPatternBindings(pattern: PatternTerm?, conflicts: MutableSet<String>) {
+        when (pattern) {
+            null                    -> Unit
+            is VariablePatternTerm  -> conflicts.add(pattern.name)
+            is TuplePatternTerm     -> pattern.elements.forEach { collectPatternBindings(it, conflicts) }
+            is ConstructorPatternTerm -> pattern.arguments.forEach { collectPatternBindings(it, conflicts) }
+            is OrPatternTerm        -> pattern.alternatives.forEach { collectPatternBindings(it, conflicts) }
+            is LiteralPatternTerm   -> Unit
+            is WildcardPatternTerm  -> Unit
+        }
+    }
+
     private fun bindPrimitiveParameters(visitor: MethodVisitor, params: List<CpsParam>, context: Context) {
         params.forEach { parameter ->
             if (parameter.byName) return@forEach
@@ -2284,17 +2768,57 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         }
     }
 
-    private fun emitPrimitiveLoad(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context) {
-        if (atom is VarAtom) {
-            val slot = context.primitiveSlots[atom.name]
-            if (slot != null && context.primitiveKinds[atom.name] == kind) {
-                emitPrimitiveSlotLoad(visitor, kind, slot)
-                return
+    private fun bindDirectParameters(visitor: MethodVisitor, params: List<CpsParam>, context: Context) {
+        var slot = if (context.instance) 1 else 0
+        params.forEach { parameter ->
+            val kind = if (parameter.byName) null else primitiveKind(parameter.type)
+            context.slots[parameter.name] = slot
+            if (kind == null) {
+                slot += 1
+            } else {
+                context.primitiveSlots[parameter.name] = slot
+                context.primitiveKinds[parameter.name] = kind
+                slot += primitiveWords(kind)
             }
         }
-        emitAtom(visitor, atom, context)
-        emitUnbox(visitor, kind)
+        context.nextSlot = slot
+        params.forEach { parameter ->
+            if (parameter.byName) return@forEach
+            val kind = context.primitiveKinds[parameter.name] ?: return@forEach
+            val objectSlot = context.temporary()
+            emitPrimitiveSlotLoad(visitor, kind, context.primitiveSlots.getValue(parameter.name))
+            boxPrimitive(visitor, kind)
+            visitor.visitVarInsn(ASTORE, objectSlot)
+            context.slots[parameter.name] = objectSlot
+        }
     }
+
+    private fun primitiveWords(kind: PrimitiveKind): Int = when (kind) {
+        PrimitiveKind.INT, PrimitiveKind.DOUBLE -> 2
+        PrimitiveKind.BOOLEAN                   -> 1
+    }
+
+    private fun directDescriptor(params: List<CpsParam>, resultType: Type): String
+        = params.joinToString("", "(", ")") { parameterDescriptor(it) } + typeDescriptor(resultType)
+
+    private fun parameterDescriptor(parameter: CpsParam): String
+        = if (parameter.byName) OBJECT_DESCRIPTOR else typeDescriptor(parameter.type)
+
+    private fun typeDescriptor(type: Type): String = when (primitiveKind(type)) {
+        PrimitiveKind.INT     -> "J"
+        PrimitiveKind.DOUBLE  -> "D"
+        PrimitiveKind.BOOLEAN -> "Z"
+        null                  -> OBJECT_DESCRIPTOR
+    }
+
+    private fun returnOpcode(kind: PrimitiveKind): Int = when (kind) {
+        PrimitiveKind.INT     -> LRETURN
+        PrimitiveKind.DOUBLE  -> DRETURN
+        PrimitiveKind.BOOLEAN -> IRETURN
+    }
+
+    private fun emitPrimitiveLoad(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context)
+        = emitRaw(visitor, atom, kind, context)
 
     private fun boxPrimitive(visitor: MethodVisitor, kind: PrimitiveKind) {
         when (kind) {
@@ -2313,7 +2837,6 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitLabel(isTrue)
         visitor.visitInsn(ICONST_1)
         visitor.visitLabel(end)
-        boxPrimitive(visitor, PrimitiveKind.BOOLEAN)
     }
 
     private fun compareOpcode(operator: BinaryOperator): Int = when (operator) {
@@ -2359,11 +2882,11 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                         visitor.visitInsn(LCMP)
                         emitBooleanJump(visitor, compareOpcode(operator))
                     }
-                    operator == BinaryOperator.ADD       -> { visitor.visitInsn(LADD); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.SUBTRACT  -> { visitor.visitInsn(LSUB); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.MULTIPLY  -> { visitor.visitInsn(LMUL); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.BIT_AND   -> { visitor.visitInsn(LAND); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.BIT_OR    -> { visitor.visitInsn(LOR); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.ADD       -> visitor.visitInsn(LADD)
+                    operator == BinaryOperator.SUBTRACT  -> visitor.visitInsn(LSUB)
+                    operator == BinaryOperator.MULTIPLY  -> visitor.visitInsn(LMUL)
+                    operator == BinaryOperator.BIT_AND   -> visitor.visitInsn(LAND)
+                    operator == BinaryOperator.BIT_OR    -> visitor.visitInsn(LOR)
                     else                                 -> return false
                 }
             }
@@ -2373,9 +2896,9 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                         visitor.visitInsn(DCMPG)
                         emitBooleanJump(visitor, compareOpcode(operator))
                     }
-                    operator == BinaryOperator.ADD       -> { visitor.visitInsn(DADD); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.SUBTRACT  -> { visitor.visitInsn(DSUB); boxPrimitive(visitor, kind) }
-                    operator == BinaryOperator.MULTIPLY  -> { visitor.visitInsn(DMUL); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.ADD       -> visitor.visitInsn(DADD)
+                    operator == BinaryOperator.SUBTRACT  -> visitor.visitInsn(DSUB)
+                    operator == BinaryOperator.MULTIPLY  -> visitor.visitInsn(DMUL)
                     else                                 -> return false
                 }
             }
@@ -2383,8 +2906,8 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 when (operator) {
                     BinaryOperator.EQUAL     -> emitBooleanJump(visitor, IF_ICMPEQ)
                     BinaryOperator.NOT_EQUAL -> emitBooleanJump(visitor, IF_ICMPNE)
-                    BinaryOperator.AND       -> { visitor.visitInsn(IAND); boxPrimitive(visitor, kind) }
-                    BinaryOperator.OR        -> { visitor.visitInsn(IOR); boxPrimitive(visitor, kind) }
+                    BinaryOperator.AND       -> visitor.visitInsn(IAND)
+                    BinaryOperator.OR        -> visitor.visitInsn(IOR)
                     else                     -> return false
                 }
             }
@@ -2402,14 +2925,12 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 if (kind == PrimitiveKind.BOOLEAN || primitiveKind(atom.type) != kind) return false
                 emitPrimitiveLoad(visitor, value, kind, context)
                 if (kind == PrimitiveKind.INT) visitor.visitInsn(LNEG) else visitor.visitInsn(DNEG)
-                boxPrimitive(visitor, kind)
             }
             UnaryOperator.NOT -> {
                 if (kind != PrimitiveKind.BOOLEAN) return false
                 emitPrimitiveLoad(visitor, value, kind, context)
                 visitor.visitInsn(ICONST_1)
                 visitor.visitInsn(IXOR)
-                boxPrimitive(visitor, kind)
             }
             else -> return false
         }
@@ -2443,8 +2964,9 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 UnaryOperator.POSITIVE -> "positive"
             }
         }
-        atom.arguments.forEach { emitAtom(visitor, it, context) }
+        atom.arguments.forEach { emitBoxed(visitor, it, context) }
         visitor.visitMethodInsn(INVOKESTATIC, RUNTIME, method, methodDescriptor(atom.arguments.size), false)
+        unboxIfPrimitive(visitor, atom.type)
     }
 
     private fun emitBooleanTest(visitor: MethodVisitor) {

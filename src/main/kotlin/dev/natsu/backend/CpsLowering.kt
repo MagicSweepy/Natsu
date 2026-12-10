@@ -312,7 +312,7 @@ class CpsLowering(private val program: CoreProgram) {
         val parameters = Context(declaration.params.associate { it.name to Binding.Local(it.name, it.byName) }, declaration.name)
         var fieldContext = parameters
         declaration.params.filter { it.isField }.forEach { parameter ->
-            fieldContext = fieldContext.with(mapOf(parameter.name to Binding.Field(declaration.name, parameter.name)))
+            fieldContext = fieldContext.with(mapOf(parameter.name to Binding.Field(declaration.name, parameter.name, parameter.byName)))
         }
         val fields = declaration.fields.map { field ->
             val lowered = if (field.lazy) {
@@ -328,7 +328,7 @@ class CpsLowering(private val program: CoreProgram) {
             lowered
         }
         val methodContext = Context(
-            declaration.params.filter { it.isField }.associate { it.name to Binding.Field(declaration.name, it.name) } +
+            declaration.params.filter { it.isField }.associate { it.name to Binding.Field(declaration.name, it.name, it.byName) } +
                 declaration.fields.associate { it.name to Binding.Field(declaration.name, it.name, it.lazy) },
             declaration.name,
         )
@@ -511,7 +511,12 @@ class CpsLowering(private val program: CoreProgram) {
                 ClauseTerm(clause.operation, clause.params, lowerExpr(clause.body, inner), clause.span)
             }
             val result = freshName()
-            HandleTerm(action, clauses, result, cont(VarAtom(result, expression.type)), expression.span)
+            HandleTerm(action,
+                       clauses,
+                       result,
+                       cont(VarAtom(result, expression.type)),
+                       expression.span,
+                       singleShotHandler(clauses))
         }
         is CThrow       -> ThrowTerm(lowerAtom(expression.value, context), expression.span)
         is CCatch       -> {
@@ -520,11 +525,13 @@ class CpsLowering(private val program: CoreProgram) {
             val handlerContext = context.withLocals(listOf(binding))
             val handler = lowerExpr(expression.handler, handlerContext)
             val result = freshName()
+            val clauses = listOf(ClauseTerm("\$throw", listOf(binding), handler, expression.span))
             HandleTerm(action,
-                       listOf(ClauseTerm("\$throw", listOf(binding), handler, expression.span)),
+                       clauses,
                        result,
                        cont(VarAtom(result, expression.type)),
-                       expression.span)
+                       expression.span,
+                       singleShotHandler(clauses))
         }
         is CStateGet    -> {
             val binding = context.bindings[expression.name] as? Binding.State
@@ -550,11 +557,15 @@ class CpsLowering(private val program: CoreProgram) {
         }
         is CForce       -> {
             val target = lowerAtom(expression.target, context)
-            val result = freshName()
-            CallTerm(FunctionCall(target, Abi.CPS, expression.type),
-                     emptyList(),
-                     ContLam(result, cont(VarAtom(result, expression.type))),
-                     expression.span)
+            if (target is ForceAtom) {
+                cont(target)
+            } else {
+                val result = freshName()
+                CallTerm(FunctionCall(target, Abi.CPS, expression.type),
+                         emptyList(),
+                         ContLam(result, cont(VarAtom(result, expression.type))),
+                         expression.span)
+            }
         }
         is CLazyLet     -> {
             val body = lowerExpr(expression.value, context)
@@ -584,6 +595,26 @@ class CpsLowering(private val program: CoreProgram) {
         }
         is CObjectLiteral -> lowerObjectLiteral(expression, context, cont)
         is CExposeLiteral -> lowerExposeLiteral(expression, context, cont)
+    }
+
+    private fun singleShotHandler(clauses: List<ClauseTerm>): Boolean
+        = clauses.all { resumeCount(it.body, nested = false) <= 1 }
+
+    private fun resumeCount(term: Term, nested: Boolean): Int = when (term) {
+        is ReturnTerm   -> 0
+        is LetTerm      -> resumeCount(term.body, nested)
+        is IfTerm       -> resumeCount(term.thenTerm, nested) + resumeCount(term.elseTerm, nested)
+        is MatchTerm    -> term.branches.sumOf { branch ->
+            (branch.guard?.let { resumeCount(it, nested) } ?: 0) + resumeCount(branch.body, nested)
+        }
+        is CallTerm     -> (term.continuation as? ContLam)?.let { resumeCount(it.body, nested) } ?: 0
+        is PerformTerm  -> (term.continuation as? ContLam)?.let { resumeCount(it.body, nested) } ?: 0
+        is ResumeTerm   -> (if (nested) 2 else 1) +
+            ((term.continuation as? ContLam)?.let { resumeCount(it.body, nested) } ?: 0)
+        is HandleTerm   -> resumeCount(term.action, nested = true) + resumeCount(term.body, nested)
+        is ThrowTerm    -> 0
+        is StateLetTerm -> resumeCount(term.initial, nested) + resumeCount(term.body, nested)
+        is StateSetTerm -> resumeCount(term.continuation, nested)
     }
 
     private fun lowerObjectLiteral(expression: CObjectLiteral, context: Context, cont: (Atom) -> Term): Term {
@@ -1004,34 +1035,34 @@ class CpsLowering(private val program: CoreProgram) {
         if (objectValue != null) {
             val field = objectValue.literal.fields.firstOrNull { it.name == expression.name }
             if (field != null) {
-                val atom = FieldAtom(receiver, objectValue.literal.owner, expression.name, expression.type)
-                return if (field.lazy) ForceAtom(atom, expression.type) else atom
+                return fieldAccess(receiver, objectValue.literal.owner, expression.name, expression.type, field.lazy)
             }
             val inherited = objectValue.literal.parent?.let { findField(it, expression.name) }
                 ?: throw JvmBackendException("Local object '${objectValue.name}' has no field '${expression.name}'", expression.span)
-            val atom = FieldAtom(receiver, inherited.first, expression.name, expression.type)
-            return if (inherited.second) ForceAtom(atom, expression.type) else atom
+            return fieldAccess(receiver, inherited.first, expression.name, expression.type, inherited.second)
         }
         if (receiver is ObjectAtom) {
             val objectDeclaration = objects[receiver.objectName]
                 ?: throw unsupported(expression.span, "unknown object '${receiver.objectName}'")
             val ownField = objectDeclaration.fields.firstOrNull { it.name == expression.name }
             if (ownField != null) {
-                val atom = FieldAtom(receiver, objectOwner(receiver.objectName), expression.name, expression.type)
-                return if (ownField.lazy) ForceAtom(atom, expression.type) else atom
+                return fieldAccess(receiver, objectOwner(receiver.objectName), expression.name, expression.type, ownField.lazy)
             }
             val inherited = objectDeclaration.parent?.let { findField(it.name, expression.name) }
                 ?: throw JvmBackendException("Object '${receiver.objectName}' has no field '${expression.name}'", expression.span)
-            val atom = FieldAtom(receiver, inherited.first, expression.name, expression.type)
-            return if (inherited.second) ForceAtom(atom, expression.type) else atom
+            return fieldAccess(receiver, inherited.first, expression.name, expression.type, inherited.second)
         }
         val owner = nominal(expression.receiver.type)
             ?: throw unsupported(expression.span, "field access on non-nominal receivers")
         val found = findField(owner, expression.name)
             ?: throw JvmBackendException("Dispatching '${expression.name}' through '$owner' needs abstract method support (TODO)",
                                          expression.span)
-        val atom = FieldAtom(receiver, found.first, expression.name, expression.type)
-        return if (found.second) ForceAtom(atom, expression.type) else atom
+        return fieldAccess(receiver, found.first, expression.name, expression.type, found.second)
+    }
+
+    private fun fieldAccess(receiver: Atom, owner: String, name: String, type: Type, lazy: Boolean): Atom {
+        val atom = FieldAtom(receiver, owner, name, if (lazy) TConst("Object") else type)
+        return if (lazy) ForceAtom(atom, type) else atom
     }
 
     private fun nominal(type: Type): String? {
@@ -1097,10 +1128,7 @@ class CpsLowering(private val program: CoreProgram) {
 
     private fun resolve(atom: CVarAtom, context: Context): Atom = when (val binding = context.bindings[atom.name]) {
         is Binding.Local  -> VarAtom(atom.name, atom.type)
-        is Binding.Field  -> {
-            val field = FieldAtom(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type)
-            if (binding.lazy) ForceAtom(field, atom.type) else field
-        }
+        is Binding.Field  -> fieldAccess(SelfAtom(TConst(binding.owner)), binding.owner, binding.name, atom.type, binding.lazy)
         is Binding.Lazy   -> ForceAtom(VarAtom(atom.name, atom.type), atom.type)
         is Binding.ObjectValue -> VarAtom(atom.name, atom.type)
         is Binding.Method -> {
@@ -1137,8 +1165,8 @@ class CpsLowering(private val program: CoreProgram) {
             }
             atom.name in objects   -> ObjectAtom(atom.name, atom.type)
             atom.name in valueNames -> {
-                val global = GlobalAtom(atom.name, atom.type)
                 val value = values[atom.name]
+                val global = GlobalAtom(atom.name, if (value?.lazy == true) TConst("Object") else atom.type)
                 if (value?.lazy == true) ForceAtom(global, atom.type) else global
             }
             atom.name in functions -> functionValue(functions.getValue(atom.name), atom.type)

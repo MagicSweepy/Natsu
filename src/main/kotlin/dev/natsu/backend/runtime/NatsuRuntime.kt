@@ -186,6 +186,11 @@ object NatsuRuntime {
     fun run(step: Step): Any? {
         var current = step
         while (true) {
+            val continuation = current.continuation
+            if (continuation != null) {
+                current = continuation.invoke(current.value)
+                continue
+            }
             val thunk = current.thunk ?: return current.value
             val saved = handlers
             handlers = current.handlers
@@ -198,7 +203,7 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun call(continuation: Cont, value: Any?): Step = Step.more { continuation.invoke(value) }
+    fun call(continuation: Cont, value: Any?): Step = Step.cont(continuation, value)
 
     @JvmStatic
     fun moreThunk(thunk: Thunk): Step = Step.more(thunk)
@@ -206,7 +211,7 @@ object NatsuRuntime {
     @JvmStatic
     fun resume(frame: HandlerFrame, resume: Cont, clause: Cont, value: Any?): Step {
         frame.push(clause)
-        return Step.more { resume.invoke(value) }
+        return Step.cont(resume, value)
     }
 
     @JvmStatic
@@ -265,8 +270,7 @@ object NatsuRuntime {
             throw NatsuRuntimeException("Unhandled effect operation '$operation'", module, start, end)
         }
         val clause = frame.clauses.getValue(operation)
-        val snapshot = snapshotStates()
-        val resumer = SnapshotCont(resume, snapshot)
+        val resumer = if (states.isEmpty()) resume else SnapshotCont(resume, snapshotStates())
         val saved = handlers
         handlers = frame.outer
         try {

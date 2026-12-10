@@ -22,6 +22,6 @@ class LazyValue(private val thunk: NatsuCpsFunction) : NatsuCpsFunction {
 class LazyCont(private val owner: LazyValue, private val outer: Cont, handlers: HandlerFrame?) : Cont(handlers, outer) {
     override fun run(value: Any?): Step {
         owner.store(value)
-        return Step.more { outer.invoke(value) }
+        return Step.cont(outer, value)
     }
 }

@@ -932,6 +932,93 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `runs primitive direct signatures across functions and methods`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def add(a: Int, b: Int): Int = a + b
+            def mix(x: Double, y: Double): Double = x * y + 1.0
+            def both(a: Bool, b: Bool): Bool = a && !b
+
+            class Box(let value: Int) {
+              def add(amount: Int): Int = value + amount
+              def doubled(): Double = 2.0
+            }
+
+            trait Twice {
+              def twice(x: Int): Int = x + x
+            }
+
+            class Doubler :: Twice
+
+            def main(): Unit @io = {
+              println("${'$'}{add(2, 3)} ${'$'}{mix(1.5, 2.0)} ${'$'}{both(true, false)}")
+              let box = Box(5)
+              println("${'$'}{box.add(4)} ${'$'}{box.doubled()}")
+              let twice: Twice = Doubler()
+              println("${'$'}{twice.twice(7)}")
+              let f = (x: Int) => add(x, 1)
+              println("${'$'}{f(9)}")
+              let pair = (1, 2)
+              let (left, right) = pair
+              println("${'$'}{left + right}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `keeps primitive slots across branches and loops`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def branch(n: Int): Int =
+              if (n > 0) {
+                let doubled = n * 2
+                doubled + 1
+              } else {
+                let doubled = 0 - n
+                doubled + 2
+              }
+
+            def sumTo(n: Int, acc: Int): Int = if (n <= 0) acc else sumTo(n - 1, acc + n)
+
+            def main(): Unit @io = {
+              println("${'$'}{branch(3)} ${'$'}{branch(-3)}")
+              println("${'$'}{sumTo(100000, 0)}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `resumes single shot handlers repeatedly`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            effect tick {
+              def tick(): Int
+            }
+
+            def loop(n: Int): Int @tick =
+              if (n <= 0) 0 else tick() + loop(n - 1)
+
+            def main(): Unit @io = {
+              let total = handle {
+                loop(5)
+              } with {
+                tick() -> resume(1)
+              }
+              println("${'$'}total")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `builds an executable jar`() {
         val directory = Files.createTempDirectory("natsu-jar").toFile()
         val jar = File(directory, "effect.jar")
