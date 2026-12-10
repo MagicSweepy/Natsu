@@ -5,6 +5,7 @@ clikt = "4.4.0"
 coroutines = "1.9.0"
 serialization = "1.7.3"
 asm = "9.8"
+opkode = "0.1.0"
 kotlinpoet = "1.18.1"
 jmh = "1.37"
 
@@ -18,6 +19,7 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
+opkode-core = { module = "dev.gateguardian.opkode:opkode-core", version.ref = "opkode" }
 kotlinpoet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinpoet" }
 jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
 jmh-generator-annprocess = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
