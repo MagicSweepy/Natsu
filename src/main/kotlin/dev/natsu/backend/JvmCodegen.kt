@@ -137,6 +137,11 @@ import org.objectweb.asm.Opcodes.DCMPG
 import org.objectweb.asm.Opcodes.DMUL
 import org.objectweb.asm.Opcodes.DNEG
 import org.objectweb.asm.Opcodes.DSUB
+import org.objectweb.asm.Opcodes.DLOAD
+import org.objectweb.asm.Opcodes.DSTORE
+import org.objectweb.asm.Opcodes.LLOAD
+import org.objectweb.asm.Opcodes.LSTORE
+import org.objectweb.asm.Opcodes.ISTORE
 import org.objectweb.asm.Opcodes.ILOAD
 import org.objectweb.asm.Opcodes.INSTANCEOF
 import org.objectweb.asm.Opcodes.INVOKEINTERFACE
@@ -517,6 +522,12 @@ class JvmCodegen(private val program: CpsProgram) {
             visitor.visitVarInsn(ALOAD, temporaries[index])
             visitor.visitVarInsn(ASTORE, context.slot(parameter))
         }
+        context.tailrecParams.forEach { parameter ->
+            val kind = context.primitiveKinds[parameter] ?: return@forEach
+            visitor.visitVarInsn(ALOAD, context.slot(parameter))
+            emitUnbox(visitor, kind)
+            emitPrimitiveStore(visitor, kind, context.primitiveSlots.getValue(parameter))
+        }
         visitor.visitJumpInsn(GOTO, start)
     }
 
@@ -528,6 +539,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val visitor = writer.visitMethod(ACC_PUBLIC, method.name, methodDescriptor(method.params.size), null, null)
         visitor.visitCode()
         context.bindParameters(method.params)
+        bindPrimitiveParameters(visitor, method.params, context)
         if (method.tailrec) startTailrec(visitor, context, method.name, method.params)
         emitTerm(visitor, method.body, context, valueMode = false)
         visitor.visitMaxs(0, 0)
@@ -803,6 +815,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.visitCode()
                 val context = Context(internal, instance = false, slots = mutableMapOf(), nextSlot = 0)
                 context.bindParameters(function.params)
+                bindPrimitiveParameters(visitor, function.params, context)
                 if (function.tailrec) startTailrec(visitor, context, local(function.name), function.params)
                 emitTerm(visitor, function.body, context, valueMode = false)
                 visitor.visitMaxs(0, 0)
@@ -843,6 +856,8 @@ class JvmCodegen(private val program: CpsProgram) {
                                 var tailrecName: String? = null,
                                 var tailrecParams: List<String> = emptyList()) {
         val namespace: String? = JvmNames.namespaceOf(className)
+        val primitiveSlots = mutableMapOf<String, Int>()
+        val primitiveKinds = mutableMapOf<String, PrimitiveKind>()
         fun bindParameters(params: List<CpsParam>) {
             params.forEachIndexed { index, parameter ->
                 slots[parameter.name] = if (instance) index + 1 else index
@@ -867,6 +882,12 @@ class JvmCodegen(private val program: CpsProgram) {
         }
 
         fun temporary(): Int = nextSlot++
+
+        fun primitiveTemporary(kind: PrimitiveKind): Int {
+            val slot = nextSlot
+            nextSlot += if (kind == PrimitiveKind.INT || kind == PrimitiveKind.DOUBLE) 2 else 1
+            return slot
+        }
     }
 
     private fun emitTerm(visitor: MethodVisitor, term: Term, context: Context, valueMode: Boolean) {
@@ -878,6 +899,8 @@ class JvmCodegen(private val program: CpsProgram) {
             is LetTerm        -> {
                 emitAtom(visitor, term.atom, context)
                 visitor.visitVarInsn(ASTORE, context.allocate(term.name))
+                context.primitiveSlots.remove(term.name)
+                context.primitiveKinds.remove(term.name)
                 emitTerm(visitor, term.body, context, valueMode)
             }
             is IfTerm         -> emitIf(visitor, term, context, valueMode)
@@ -1609,6 +1632,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             visitor.visitCode()
             restoreEnvironment(visitor, name, context, captured)
             bindArguments(visitor, closure.params, context, 1)
+            bindPrimitiveParameters(visitor, closure.params, context)
             bindSelfClosure(visitor, closure, context)
             if (closure.tailrec && closure.selfName != null) {
                 startTailrec(visitor, context, closure.selfName, closure.params)
@@ -1621,6 +1645,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
             visitor.visitCode()
             restoreEnvironment(visitor, name, context, captured)
             bindArguments(visitor, closure.params, context, 1)
+            bindPrimitiveParameters(visitor, closure.params, context)
             bindSelfClosure(visitor, closure, context)
             context.contSlot = context.temporary()
             visitor.visitVarInsn(ALOAD, 2)
@@ -2213,8 +2238,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         else            -> null
     }
 
-    private fun emitPrimitiveLoad(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context) {
-        emitAtom(visitor, atom, context)
+    private fun emitUnbox(visitor: MethodVisitor, kind: PrimitiveKind) {
         when (kind) {
             PrimitiveKind.INT     -> {
                 visitor.visitTypeInsn(CHECKCAST, "java/lang/Long")
@@ -2229,6 +2253,47 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
                 visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false)
             }
         }
+    }
+
+    private fun emitPrimitiveStore(visitor: MethodVisitor, kind: PrimitiveKind, slot: Int) {
+        when (kind) {
+            PrimitiveKind.INT     -> visitor.visitVarInsn(LSTORE, slot)
+            PrimitiveKind.DOUBLE  -> visitor.visitVarInsn(DSTORE, slot)
+            PrimitiveKind.BOOLEAN -> visitor.visitVarInsn(ISTORE, slot)
+        }
+    }
+
+    private fun emitPrimitiveSlotLoad(visitor: MethodVisitor, kind: PrimitiveKind, slot: Int) {
+        when (kind) {
+            PrimitiveKind.INT     -> visitor.visitVarInsn(LLOAD, slot)
+            PrimitiveKind.DOUBLE  -> visitor.visitVarInsn(DLOAD, slot)
+            PrimitiveKind.BOOLEAN -> visitor.visitVarInsn(ILOAD, slot)
+        }
+    }
+
+    private fun bindPrimitiveParameters(visitor: MethodVisitor, params: List<CpsParam>, context: Context) {
+        params.forEach { parameter ->
+            if (parameter.byName) return@forEach
+            val kind = primitiveKind(parameter.type) ?: return@forEach
+            val slot = context.primitiveTemporary(kind)
+            visitor.visitVarInsn(ALOAD, context.slot(parameter.name))
+            emitUnbox(visitor, kind)
+            emitPrimitiveStore(visitor, kind, slot)
+            context.primitiveSlots[parameter.name] = slot
+            context.primitiveKinds[parameter.name] = kind
+        }
+    }
+
+    private fun emitPrimitiveLoad(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context) {
+        if (atom is VarAtom) {
+            val slot = context.primitiveSlots[atom.name]
+            if (slot != null && context.primitiveKinds[atom.name] == kind) {
+                emitPrimitiveSlotLoad(visitor, kind, slot)
+                return
+            }
+        }
+        emitAtom(visitor, atom, context)
+        emitUnbox(visitor, kind)
     }
 
     private fun boxPrimitive(visitor: MethodVisitor, kind: PrimitiveKind) {
