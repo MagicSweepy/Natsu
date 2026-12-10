@@ -13,6 +13,7 @@ import dev.natsu.backend.ir.CharAtom
 import dev.natsu.backend.ir.ClassConstruction
 import dev.natsu.backend.ir.ClauseTerm
 import dev.natsu.backend.ir.ClosureAtom
+import dev.natsu.backend.ir.ConstructorPatternTerm
 import dev.natsu.backend.ir.Cont
 import dev.natsu.backend.ir.ContLam
 import dev.natsu.backend.ir.ContVar
@@ -78,7 +79,9 @@ import dev.natsu.backend.ir.UnitAtom
 import dev.natsu.backend.ir.VarAtom
 import dev.natsu.backend.ir.VariablePatternTerm
 import dev.natsu.backend.ir.WildcardPatternTerm
+import dev.natsu.syntax.BinaryOperator
 import dev.natsu.syntax.Span
+import dev.natsu.syntax.UnaryOperator
 import dev.natsu.type.TApp
 import dev.natsu.type.TConst
 import dev.natsu.type.Type
@@ -111,8 +114,29 @@ import org.objectweb.asm.Opcodes.ICONST_0
 import org.objectweb.asm.Opcodes.ICONST_1
 import org.objectweb.asm.Opcodes.ICONST_M1
 import org.objectweb.asm.Opcodes.IFEQ
+import org.objectweb.asm.Opcodes.IFGE
+import org.objectweb.asm.Opcodes.IFGT
+import org.objectweb.asm.Opcodes.IFLE
+import org.objectweb.asm.Opcodes.IFLT
+import org.objectweb.asm.Opcodes.IFNE
 import org.objectweb.asm.Opcodes.IF_ACMPEQ
+import org.objectweb.asm.Opcodes.IF_ICMPEQ
 import org.objectweb.asm.Opcodes.IF_ICMPNE
+import org.objectweb.asm.Opcodes.IAND
+import org.objectweb.asm.Opcodes.IOR
+import org.objectweb.asm.Opcodes.IXOR
+import org.objectweb.asm.Opcodes.LADD
+import org.objectweb.asm.Opcodes.LAND
+import org.objectweb.asm.Opcodes.LCMP
+import org.objectweb.asm.Opcodes.LMUL
+import org.objectweb.asm.Opcodes.LNEG
+import org.objectweb.asm.Opcodes.LOR
+import org.objectweb.asm.Opcodes.LSUB
+import org.objectweb.asm.Opcodes.DADD
+import org.objectweb.asm.Opcodes.DCMPG
+import org.objectweb.asm.Opcodes.DMUL
+import org.objectweb.asm.Opcodes.DNEG
+import org.objectweb.asm.Opcodes.DSUB
 import org.objectweb.asm.Opcodes.ILOAD
 import org.objectweb.asm.Opcodes.INSTANCEOF
 import org.objectweb.asm.Opcodes.INVOKEINTERFACE
@@ -467,13 +491,12 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun isSelfTailCall(term: CallTerm, context: Context): Boolean {
-        val start = context.tailrecStart ?: return false
         val name = context.tailrecName ?: return false
         val target = term.target
         val selfCall = when (target) {
             is StaticCall   -> target.name == name || local(target.name) == name
             is MethodCall   -> target.receiver is SelfAtom && target.name == name
-            is FunctionCall -> target.callee is VarAtom && (target.callee as VarAtom).name == name
+            is FunctionCall -> target.callee is VarAtom && target.callee.name == name
             else            -> false
         }
         if (!selfCall) return false
@@ -972,9 +995,9 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitBooleanTest(visitor)
                 visitor.visitJumpInsn(IFEQ, fail)
             }
-            is TuplePatternTerm      -> emitTuplePattern(visitor, pattern, context, slot, fail)
-            is OrPatternTerm         -> emitOrPattern(visitor, pattern, context, slot, fail)
-            is dev.natsu.backend.ir.ConstructorPatternTerm -> emitConstructorPattern(visitor, pattern, context, slot, fail)
+            is TuplePatternTerm       -> emitTuplePattern(visitor, pattern, context, slot, fail)
+            is OrPatternTerm          -> emitOrPattern(visitor, pattern, context, slot, fail)
+            is ConstructorPatternTerm -> emitConstructorPattern(visitor, pattern, context, slot, fail)
         }
     }
 
@@ -1002,7 +1025,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun emitConstructorPattern(visitor: MethodVisitor,
-                                       pattern: dev.natsu.backend.ir.ConstructorPatternTerm,
+                                       pattern: ConstructorPatternTerm,
                                        context: Context,
                                        slot: Int,
                                        fail: Label) {
@@ -1374,7 +1397,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "env", "[Ljava/lang/Object;")
         visitor.visitVarInsn(ASTORE, env)
-        captured.forEach { (local, slot) ->
+        captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
             pushInt(visitor, slot)
             visitor.visitInsn(AALOAD)
@@ -1417,7 +1440,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "env", "[Ljava/lang/Object;")
         visitor.visitVarInsn(ASTORE, env)
-        captured.forEach { (local, slot) ->
+        captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
             pushInt(visitor, slot)
             visitor.visitInsn(AALOAD)
@@ -1458,7 +1481,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "env", "[Ljava/lang/Object;")
         visitor.visitVarInsn(ASTORE, env)
-        captured.forEach { (local, slot) ->
+        captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
             pushInt(visitor, slot)
             visitor.visitInsn(AALOAD)
@@ -1616,7 +1639,7 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitVarInsn(ALOAD, 0)
         visitor.visitFieldInsn(GETFIELD, name, "env", "[Ljava/lang/Object;")
         visitor.visitVarInsn(ASTORE, env)
-        captured.forEach { (local, slot) ->
+        captured.forEach { (_, slot) ->
             visitor.visitVarInsn(ALOAD, env)
             pushInt(visitor, slot)
             visitor.visitInsn(AALOAD)
@@ -2181,29 +2204,178 @@ private fun cpsContext(className: String?, params: List<CpsParam>, instance: Boo
         visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false)
     }
 
+    private enum class PrimitiveKind { INT, DOUBLE, BOOLEAN }
+
+    private fun primitiveKind(type: Type): PrimitiveKind? = when (typeName(type)) {
+        "Int", "Long"   -> PrimitiveKind.INT
+        "Double", "Float" -> PrimitiveKind.DOUBLE
+        "Bool"          -> PrimitiveKind.BOOLEAN
+        else            -> null
+    }
+
+    private fun emitPrimitiveLoad(visitor: MethodVisitor, atom: Atom, kind: PrimitiveKind, context: Context) {
+        emitAtom(visitor, atom, context)
+        when (kind) {
+            PrimitiveKind.INT     -> {
+                visitor.visitTypeInsn(CHECKCAST, "java/lang/Long")
+                visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Long", "longValue", "()J", false)
+            }
+            PrimitiveKind.DOUBLE  -> {
+                visitor.visitTypeInsn(CHECKCAST, "java/lang/Double")
+                visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Double", "doubleValue", "()D", false)
+            }
+            PrimitiveKind.BOOLEAN -> {
+                visitor.visitTypeInsn(CHECKCAST, "java/lang/Boolean")
+                visitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false)
+            }
+        }
+    }
+
+    private fun boxPrimitive(visitor: MethodVisitor, kind: PrimitiveKind) {
+        when (kind) {
+            PrimitiveKind.INT     -> visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", false)
+            PrimitiveKind.DOUBLE  -> visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;", false)
+            PrimitiveKind.BOOLEAN -> visitor.visitMethodInsn(INVOKESTATIC, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;", false)
+        }
+    }
+
+    private fun emitBooleanJump(visitor: MethodVisitor, opcode: Int) {
+        val isTrue = Label()
+        val end = Label()
+        visitor.visitJumpInsn(opcode, isTrue)
+        visitor.visitInsn(ICONST_0)
+        visitor.visitJumpInsn(GOTO, end)
+        visitor.visitLabel(isTrue)
+        visitor.visitInsn(ICONST_1)
+        visitor.visitLabel(end)
+        boxPrimitive(visitor, PrimitiveKind.BOOLEAN)
+    }
+
+    private fun compareOpcode(operator: BinaryOperator): Int = when (operator) {
+        BinaryOperator.EQUAL         -> IFEQ
+        BinaryOperator.NOT_EQUAL     -> IFNE
+        BinaryOperator.LESS          -> IFLT
+        BinaryOperator.LESS_EQUAL    -> IFLE
+        BinaryOperator.GREATER       -> IFGT
+        BinaryOperator.GREATER_EQUAL -> IFGE
+        else                                          -> throw IllegalArgumentException("not a comparison")
+    }
+
+    private fun emitPrimitiveBinary(visitor: MethodVisitor, atom: PrimAtom, context: Context): Boolean {
+        val operator = (atom.operator as? BinaryOperatorPrim)?.operator ?: return false
+        if (atom.arguments.size != 2) return false
+        val left = atom.arguments[0]
+        val right = atom.arguments[1]
+        val kind = primitiveKind(left.type) ?: return false
+        if (primitiveKind(right.type) != kind)
+            return false
+        if (operator == BinaryOperator.DIVIDE || operator == BinaryOperator.REMAINDER)
+            return false
+        val comparison = operator in setOf(BinaryOperator.EQUAL,
+                                           BinaryOperator.NOT_EQUAL,
+                                           BinaryOperator.LESS,
+                                           BinaryOperator.LESS_EQUAL,
+                                           BinaryOperator.GREATER,
+                                           BinaryOperator.GREATER_EQUAL)
+        if (comparison && typeName(atom.type) != "Bool") return false
+        if (!comparison && primitiveKind(atom.type) != kind) return false
+        if (kind == PrimitiveKind.BOOLEAN && !comparison &&
+            operator != BinaryOperator.AND &&
+            operator != BinaryOperator.OR) return false
+        if (kind != PrimitiveKind.BOOLEAN &&
+            (operator == BinaryOperator.AND || operator == BinaryOperator.OR)) return false
+
+        emitPrimitiveLoad(visitor, left, kind, context)
+        emitPrimitiveLoad(visitor, right, kind, context)
+        when (kind) {
+            PrimitiveKind.INT     -> {
+                when {
+                    comparison                           -> {
+                        visitor.visitInsn(LCMP)
+                        emitBooleanJump(visitor, compareOpcode(operator))
+                    }
+                    operator == BinaryOperator.ADD       -> { visitor.visitInsn(LADD); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.SUBTRACT  -> { visitor.visitInsn(LSUB); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.MULTIPLY  -> { visitor.visitInsn(LMUL); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.BIT_AND   -> { visitor.visitInsn(LAND); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.BIT_OR    -> { visitor.visitInsn(LOR); boxPrimitive(visitor, kind) }
+                    else                                 -> return false
+                }
+            }
+            PrimitiveKind.DOUBLE  -> {
+                when {
+                    comparison -> {
+                        visitor.visitInsn(DCMPG)
+                        emitBooleanJump(visitor, compareOpcode(operator))
+                    }
+                    operator == BinaryOperator.ADD       -> { visitor.visitInsn(DADD); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.SUBTRACT  -> { visitor.visitInsn(DSUB); boxPrimitive(visitor, kind) }
+                    operator == BinaryOperator.MULTIPLY  -> { visitor.visitInsn(DMUL); boxPrimitive(visitor, kind) }
+                    else                                 -> return false
+                }
+            }
+            PrimitiveKind.BOOLEAN -> {
+                when (operator) {
+                    BinaryOperator.EQUAL     -> emitBooleanJump(visitor, IF_ICMPEQ)
+                    BinaryOperator.NOT_EQUAL -> emitBooleanJump(visitor, IF_ICMPNE)
+                    BinaryOperator.AND       -> { visitor.visitInsn(IAND); boxPrimitive(visitor, kind) }
+                    BinaryOperator.OR        -> { visitor.visitInsn(IOR); boxPrimitive(visitor, kind) }
+                    else                     -> return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun emitPrimitiveUnary(visitor: MethodVisitor, atom: PrimAtom, context: Context): Boolean {
+        val operator = (atom.operator as? UnaryOperatorPrim)?.operator ?: return false
+        if (atom.arguments.size != 1) return false
+        val value = atom.arguments[0]
+        val kind = primitiveKind(value.type) ?: return false
+        when (operator) {
+            UnaryOperator.NEGATE -> {
+                if (kind == PrimitiveKind.BOOLEAN || primitiveKind(atom.type) != kind) return false
+                emitPrimitiveLoad(visitor, value, kind, context)
+                if (kind == PrimitiveKind.INT) visitor.visitInsn(LNEG) else visitor.visitInsn(DNEG)
+                boxPrimitive(visitor, kind)
+            }
+            UnaryOperator.NOT -> {
+                if (kind != PrimitiveKind.BOOLEAN) return false
+                emitPrimitiveLoad(visitor, value, kind, context)
+                visitor.visitInsn(ICONST_1)
+                visitor.visitInsn(IXOR)
+                boxPrimitive(visitor, kind)
+            }
+            else -> return false
+        }
+        return true
+    }
+
     private fun emitPrim(visitor: MethodVisitor, atom: PrimAtom, context: Context) {
+        if (emitPrimitiveBinary(visitor, atom, context)) return
+        if (emitPrimitiveUnary(visitor, atom, context)) return
         val method = when (val operator = atom.operator) {
             is BinaryOperatorPrim -> when (operator.operator) {
-                dev.natsu.syntax.BinaryOperator.ADD           -> "add"
-                dev.natsu.syntax.BinaryOperator.SUBTRACT      -> "subtract"
-                dev.natsu.syntax.BinaryOperator.MULTIPLY      -> "multiply"
-                dev.natsu.syntax.BinaryOperator.DIVIDE        -> "divide"
-                dev.natsu.syntax.BinaryOperator.REMAINDER     -> "remainder"
-                dev.natsu.syntax.BinaryOperator.BIT_AND       -> "bitAnd"
-                dev.natsu.syntax.BinaryOperator.BIT_OR        -> "bitOr"
-                dev.natsu.syntax.BinaryOperator.AND           -> "and"
-                dev.natsu.syntax.BinaryOperator.OR            -> "or"
-                dev.natsu.syntax.BinaryOperator.EQUAL         -> "equal"
-                dev.natsu.syntax.BinaryOperator.NOT_EQUAL     -> "notEqual"
-                dev.natsu.syntax.BinaryOperator.LESS          -> "less"
-                dev.natsu.syntax.BinaryOperator.LESS_EQUAL    -> "lessEqual"
-                dev.natsu.syntax.BinaryOperator.GREATER       -> "greater"
-                dev.natsu.syntax.BinaryOperator.GREATER_EQUAL -> "greaterEqual"
+                BinaryOperator.ADD           -> "add"
+                BinaryOperator.SUBTRACT      -> "subtract"
+                BinaryOperator.MULTIPLY      -> "multiply"
+                BinaryOperator.DIVIDE        -> "divide"
+                BinaryOperator.REMAINDER     -> "remainder"
+                BinaryOperator.BIT_AND       -> "bitAnd"
+                BinaryOperator.BIT_OR        -> "bitOr"
+                BinaryOperator.AND           -> "and"
+                BinaryOperator.OR            -> "or"
+                BinaryOperator.EQUAL         -> "equal"
+                BinaryOperator.NOT_EQUAL     -> "notEqual"
+                BinaryOperator.LESS          -> "less"
+                BinaryOperator.LESS_EQUAL    -> "lessEqual"
+                BinaryOperator.GREATER       -> "greater"
+                BinaryOperator.GREATER_EQUAL -> "greaterEqual"
             }
             is UnaryOperatorPrim  -> when (operator.operator) {
-                dev.natsu.syntax.UnaryOperator.NOT      -> "not"
-                dev.natsu.syntax.UnaryOperator.NEGATE   -> "negate"
-                dev.natsu.syntax.UnaryOperator.POSITIVE -> "positive"
+                UnaryOperator.NOT      -> "not"
+                UnaryOperator.NEGATE   -> "negate"
+                UnaryOperator.POSITIVE -> "positive"
             }
         }
         atom.arguments.forEach { emitAtom(visitor, it, context) }

@@ -670,6 +670,28 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `runs primitive arithmetic fast paths`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def main(): Unit @io = {
+              println("${'$'}{1 + 2}")
+              println("${'$'}{7 - 10}")
+              println("${'$'}{6 * 7}")
+              println("${'$'}{7 / 2}")
+              println("${'$'}{7 % 2}")
+              println("${'$'}{2.5 * 4.0}")
+              println("${'$'}{1.5 < 2.5}")
+              println("${'$'}{6 <= 6}")
+              println("${'$'}{6 == 6}")
+              println("${'$'}{6 != 6}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `reports runtime spans in the owning module`() {
         val loaded = TestPlatform.load(
             mapOf(
