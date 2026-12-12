@@ -8,7 +8,7 @@ class DiagnosticJsonTest {
     @Test
     fun `renders parse diagnostics as a json array`() {
         val source = SourceFile("bad.nat", "namespace demo\n\ndef main(: Unit = 1\n")
-        val result = Frontend { null }.load(source)
+        val result = Frontend { emptyList() }.load(source)
         val json = DiagnosticJson.render(result.diagnostics)
 
         assertTrue(json.startsWith("["), json)
@@ -22,7 +22,7 @@ class DiagnosticJsonTest {
     @Test
     fun `renders an empty array for clean sources`() {
         val source = SourceFile("ok.nat", "namespace demo\n\ndef main(): Unit = {}\n")
-        val result = Frontend { null }.load(source)
+        val result = Frontend { emptyList() }.load(source)
         assertTrue(result.diagnostics.isEmpty(), result.diagnostics.toString())
         assertTrue(DiagnosticJson.render(result.diagnostics) == "[]")
     }

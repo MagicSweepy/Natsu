@@ -69,6 +69,10 @@ class MatchChecker(private val universe: TypeUniverse,
     private fun isUseful(matrix: List<List<Simple>>, query: List<Simple>, types: List<Type>): Boolean {
         if (query.isEmpty())
             return matrix.isEmpty()
+        // A fully wildcard row covers every query of the same width; without this the recursive
+        // descent through self-referential enums (List) never terminates.
+        if (matrix.any { row -> row.size >= query.size && row.all { it is Simple.Wild } })
+            return false
 
         val head = query.first()
         val type = types.first()

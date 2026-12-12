@@ -151,16 +151,40 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     private fun registerImportedModuleHeaders() {
-        val namespaces = (moduleScope.imports.allValues() + moduleScope.imports.allTypes())
+        val importedNamespaces = (moduleScope.imports.allValues() + moduleScope.imports.allTypes())
             .mapNotNull { symbol -> symbol.namespace.takeIf { it.isNotEmpty() } }
-            .toSet()
-        namespaces.forEach { namespace ->
-            val module = modules.find(namespace) ?: return@forEach
+        // Type-only imports (`using m.{Functor}`) do not surface value symbols, so also derive the
+        // namespace from the `using` clauses themselves.
+        val usingNamespaces = moduleScope.module.usings.mapNotNull { using ->
+            val namespace = when {
+                using.wildcard           -> using.path.text
+                using.names.isNotEmpty() -> using.path.text
+                else                     -> using.path.parts.dropLast(1).joinToString(".")
+            }
+            namespace.takeIf { it.isNotEmpty() }
+        }
+        val namespaces = (importedNamespaces + usingNamespaces).toSet()
+        // Register the types of imported modules transitively: an imported object may be typed in
+        // terms of a trait declared in another module (ListFunctor :: Functor[List]).
+        val visited = linkedSetOf<String>()
+        val queue = ArrayDeque(namespaces)
+        while (queue.isNotEmpty()) {
+            val namespace = queue.removeFirst()
+            if (!visited.add(namespace)) continue
+            val module = modules.find(namespace) ?: continue
             module.module.declarations.forEach { decl ->
                 val name = typeDeclarationName(decl) ?: return@forEach
                 if (environment.find(name) == null) {
                     environment.define(TypeHeader.of(name, paramKinds(typeParameters(decl))))
                 }
+            }
+            module.module.usings.forEach { using ->
+                val dependency = when {
+                    using.wildcard           -> using.path.text
+                    using.names.isNotEmpty() -> using.path.text
+                    else                     -> using.path.parts.dropLast(1).joinToString(".")
+                }
+                if (dependency.isNotEmpty()) queue.add(dependency)
             }
         }
     }

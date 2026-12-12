@@ -67,7 +67,7 @@ object TestPlatform {
     }
 
     fun load(sources: Map<String, String>, root: String): Frontend.LoadResult {
-        val loader = Frontend { namespace -> sources[namespace]?.let { SourceFile("$namespace.nat", it) } }
+        val loader = Frontend { namespace -> listOfNotNull(sources[namespace]?.let { SourceFile("$namespace.nat", it) }) }
         return loader.load(SourceFile("$root.nat", sources.getValue(root)))
     }
 
@@ -151,6 +151,21 @@ object TestPlatform {
     fun runJvmExample(name: String, input: String = ""): Run = runJvmProgram(lower(example(name)), null, input)
 
     fun compileJvm(text: String): Map<String, ByteArray> = JvmBackend(lower(text)).compile()
+
+    fun runLoaded(loaded: Frontend.LoadResult, input: String = ""): Run {
+        val savedOut = System.out
+        val savedIn = System.`in`
+        val bytes = ByteArrayOutputStream()
+        System.setOut(PrintStream(bytes, true, "UTF-8"))
+        System.setIn(ByteArrayInputStream(input.toByteArray(Charsets.UTF_8)))
+        try {
+            Interpreter(loaded.program).execute(loaded.rootMain)
+        } finally {
+            System.setOut(savedOut)
+            System.setIn(savedIn)
+        }
+        return Run(output(bytes))
+    }
 
     fun runJvmProgram(program: CoreProgram, main: String?, input: String = ""): Run {
         val backend = JvmBackend(program)

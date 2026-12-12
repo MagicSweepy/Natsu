@@ -239,8 +239,25 @@ private fun readFile(file: File): SourceFile {
 private fun frontend(path: String): Frontend {
     val rootDir = File(path).absoluteFile.parentFile ?: File(".")
     return Frontend { namespace ->
-        moduleFile(rootDir, namespace)?.let { readFile(it) }
+        moduleFiles(rootDir, namespace).map { file -> readFile(file) }
     }
+}
+
+private fun moduleFiles(rootDir: File, namespace: String): List<File> {
+    val segments = namespace.split('.').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) {
+        return emptyList()
+    }
+    val directory = File(rootDir, segments.joinToString(File.separator))
+    if (directory.isDirectory) {
+        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".nat") }
+            ?.sortedBy { it.name }
+            ?.toList()
+        if (!files.isNullOrEmpty()) {
+            return files
+        }
+    }
+    return moduleFile(rootDir, namespace)?.let { listOf(it) } ?: emptyList()
 }
 
 private fun moduleFile(rootDir: File, namespace: String): File? {
