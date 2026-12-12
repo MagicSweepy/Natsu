@@ -265,8 +265,10 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun importedTraitInfo(decl: TraitDecl): TraitInfo {
         val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
         val methods = importedMethods(decl.members, scope, params, implicitlyOpen = true)
-        return TraitInfo(decl.name, params, methods, emptyList())
+        val parents = decl.parents.map { resolveParent(it, scope, rows) }
+        return TraitInfo(decl.name, params, methods, parents)
     }
 
     private fun importedEnumInfo(decl: EnumDecl): EnumInfo {
