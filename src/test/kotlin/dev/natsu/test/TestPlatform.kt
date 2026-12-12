@@ -1,7 +1,7 @@
 package dev.natsu.test
 
 import dev.natsu.backend.JvmBackend
-import dev.natsu.command.ModuleLoader
+import dev.natsu.compiler.Frontend
 import dev.natsu.command.Repl
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreProgram
@@ -66,8 +66,8 @@ object TestPlatform {
         return CoreLowering(resolved, checked).lower()
     }
 
-    fun load(sources: Map<String, String>, root: String): ModuleLoader.LoadResult {
-        val loader = ModuleLoader { namespace -> sources[namespace]?.let { SourceFile("$namespace.nat", it) } }
+    fun load(sources: Map<String, String>, root: String): Frontend.LoadResult {
+        val loader = Frontend { namespace -> sources[namespace]?.let { SourceFile("$namespace.nat", it) } }
         return loader.load(SourceFile("$root.nat", sources.getValue(root)))
     }
 
@@ -111,7 +111,7 @@ object TestPlatform {
         return assertNotNull(run.error, "expected a runtime error")
     }
 
-    fun runExpectingError(loaded: ModuleLoader.LoadResult): RuntimeError {
+    fun runExpectingError(loaded: Frontend.LoadResult): RuntimeError {
         assertNoErrors(loaded)
         val interpreter = Interpreter(loaded.program,
                                       PrintStream(ByteArrayOutputStream(), true, "UTF-8"),
@@ -189,7 +189,7 @@ object TestPlatform {
         assertTrue(errors.isEmpty(), errors.joinToString("\n") { it.message })
     }
 
-    fun assertNoErrors(result: ModuleLoader.LoadResult) {
+    fun assertNoErrors(result: Frontend.LoadResult) {
         assertNoErrors(result.diagnostics.flatMap { it.diagnostics })
     }
 

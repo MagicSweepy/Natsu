@@ -4,6 +4,8 @@ import dev.natsu.backend.JvmBackend
 import dev.natsu.backend.JvmBackendException
 import dev.natsu.backend.runtime.NatsuRuntime
 import dev.natsu.backend.runtime.NatsuRuntimeException
+import dev.natsu.compiler.DiagnosticJson
+import dev.natsu.compiler.Frontend
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
@@ -35,21 +37,30 @@ fun main(args: Array<String>) {
         }
         "--help", "-h", "help" -> printUsage()
         "check" -> {
-            val path = requireFile(args, command)
+            val json = args.drop(1).any { it == "--json" }
+            val path = args.drop(1).firstOrNull { !it.startsWith("--") }
+            if (path == null) {
+                System.err.println("check requires a .nat file path")
+                exitProcess(2)
+            }
             val source = readSource(path) ?: exitProcess(2)
-            val result = moduleLoader(path).load(source)
-            result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
+            val result = frontend(path).load(source)
+            if (json) {
+                println(DiagnosticJson.render(result.diagnostics))
+            } else {
+                result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
+            }
             if (result.hasErrors) {
                 exitProcess(1)
             }
-            println("OK ${source.path}")
+            if (!json) println("OK ${source.path}")
         }
         "run" -> {
             val options = runOptions(args)
             NatsuRuntime.checks = options.checks
             val path = options.path
             val source = readSource(path) ?: exitProcess(2)
-            val result = moduleLoader(path).load(source)
+            val result = frontend(path).load(source)
             result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
             if (result.hasErrors) {
                 exitProcess(1)
@@ -98,7 +109,7 @@ fun main(args: Array<String>) {
         "build" -> {
             val options = buildOptions(args)
             val source = readSource(options.path) ?: exitProcess(2)
-            val result = moduleLoader(options.path).load(source)
+            val result = frontend(options.path).load(source)
             result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
             if (result.hasErrors) {
                 exitProcess(1)
@@ -127,7 +138,7 @@ fun main(args: Array<String>) {
         "core" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
-            val result = moduleLoader(path).load(source)
+            val result = frontend(path).load(source)
             result.diagnostics.forEach { group -> printDiagnostics(group.source, group.diagnostics) }
             if (result.hasErrors) {
                 exitProcess(1)
@@ -225,9 +236,9 @@ private fun readFile(file: File): SourceFile {
     return SourceFile(file.path, text)
 }
 
-private fun moduleLoader(path: String): ModuleLoader {
+private fun frontend(path: String): Frontend {
     val rootDir = File(path).absoluteFile.parentFile ?: File(".")
-    return ModuleLoader { namespace ->
+    return Frontend { namespace ->
         moduleFile(rootDir, namespace)?.let { readFile(it) }
     }
 }
@@ -290,7 +301,8 @@ private fun printUsage() {
         natsu $VERSION
 
         Usage:
-          natsu check <file.nat>   lex, parse, resolve and type check
+          natsu check [--json] <file.nat>
+                                   lex, parse, resolve and type check (JSON diagnostics)
           natsu run [--backend=interp|jvm] [--no-runtime-checks] [--dump-classes=<dir>] <file.nat>
                                    check and run main
           natsu repl               interactive expressions and declarations

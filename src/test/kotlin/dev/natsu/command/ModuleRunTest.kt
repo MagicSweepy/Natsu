@@ -1,5 +1,6 @@
 package dev.natsu.command
 
+import dev.natsu.compiler.Frontend
 import dev.natsu.test.TestPlatform
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -478,7 +479,7 @@ class ModuleRunTest {
                    loaded.diagnostics.joinToString("\n") { it.source.path + ": " + it.diagnostics.joinToString("; ") { d -> d.message } })
     }
 
-    private fun load(sources: Map<String, String>, rootNamespace: String): ModuleLoader.LoadResult =
+    private fun load(sources: Map<String, String>, rootNamespace: String): Frontend.LoadResult =
         TestPlatform.load(sources, rootNamespace)
 
     private fun run(sources: Map<String, String>, rootNamespace: String): TestPlatform.Run =

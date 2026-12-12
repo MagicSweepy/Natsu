@@ -1,4 +1,4 @@
-package dev.natsu.command
+package dev.natsu.compiler
 
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException
@@ -19,7 +19,7 @@ import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
 import java.util.IdentityHashMap
 
-class ModuleLoader(private val readModule: (String) -> SourceFile?) {
+class Frontend(private val readModule: (String) -> SourceFile?) {
     data class LoadedModule(val source: SourceFile,
                             val namespace: String,
                             val resolved: ResolveResult,
