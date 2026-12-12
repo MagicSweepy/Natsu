@@ -1054,4 +1054,44 @@ class JvmBackendTest {
         val major = ((bytes[6].toInt() and 0xff) shl 8) or (bytes[7].toInt() and 0xff)
         assertEquals(52, major)
     }
+
+    @Test
+    fun `recovers the direct recursion depth after a deep call`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def count(n: Int): Int = if (n == 0) 0 else 1 + count(n - 1)
+
+            def main(): Unit @io = {
+              println("${'$'}{count(5000)}")
+              println("${'$'}{count(3)}")
+              println("${'$'}{count(2000)}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `throws from a self recursive direct function and keeps recursing`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def boom(n: Int): Int = if (n == 0) throw "boom" else boom(n - 1) + 1
+
+            def count(n: Int): Int = if (n == 0) 0 else 1 + count(n - 1)
+
+            def main(): Unit @io = {
+              let recovered = catch {
+                boom(1000)
+              } with {
+                message -> 42
+              }
+              println("${'$'}recovered")
+              println("${'$'}{count(1000)}")
+            }
+            """.trimIndent(),
+        )
+    }
 }

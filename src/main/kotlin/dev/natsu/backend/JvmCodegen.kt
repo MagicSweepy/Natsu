@@ -148,6 +148,9 @@ class JvmCodegen(private val program: CpsProgram) {
         const val DONE_CONT = "dev/natsu/backend/runtime/DoneCont"
         const val NATSU_FUNCTION = "dev/natsu/backend/runtime/NatsuFunction"
         const val NATSU_CPS_FUNCTION = "dev/natsu/backend/runtime/NatsuCpsFunction"
+
+        // Direct frames allowed before a pure self-recursive function falls back to the trampoline.
+        const val DIRECT_DEPTH_LIMIT = 256
     }
 
     private val generated = linkedMapOf<String, ByteArray>()
@@ -963,6 +966,160 @@ class JvmCodegen(private val program: CpsProgram) {
         }
     }
 
+    private val directTwinCache = HashMap<String, Boolean>()
+
+    private fun hasDirectTwin(function: CpsFunction): Boolean {
+        if (function.abi != Abi.CPS || function.tailrec) return false
+        if (function.params.any { it.byName }) return false
+        return directTwinCache.getOrPut(function.name) {
+            selfCallsOnly(function.body, function.name) &&
+                !containsEffectTerm(function.body) &&
+                !containsThrowTerm(function.body)
+        }
+    }
+
+    private fun selfCallsOnly(term: Term, name: String): Boolean = when (term) {
+        is ReturnTerm,
+        is ThrowTerm     -> true
+        is LetTerm       -> selfCallsOnly(term.body, name)
+        is IfTerm        -> selfCallsOnly(term.thenTerm, name) && selfCallsOnly(term.elseTerm, name)
+        is MatchTerm     -> term.branches.all { branch ->
+            (branch.guard?.let { selfCallsOnly(it, name) } ?: true) && selfCallsOnly(branch.body, name)
+        }
+        is CallTerm      -> when (val target = term.target) {
+            is StaticCall -> target.name == name && selfCallsOnly(term.continuation, name)
+            else          -> false
+        }
+        is HandleTerm,
+        is StateLetTerm,
+        is StateSetTerm,
+        is PerformTerm,
+        is ResumeTerm    -> false
+    }
+
+    private fun selfCallsOnly(continuation: Cont, name: String): Boolean = when (continuation) {
+        is ContVar -> false
+        is ContLam -> selfCallsOnly(continuation.body, name)
+    }
+
+    private fun containsEffectTerm(term: Term): Boolean = when (term) {
+        is ReturnTerm,
+        is ThrowTerm     -> false
+        is LetTerm       -> containsEffectTerm(term.body)
+        is IfTerm        -> containsEffectTerm(term.thenTerm) || containsEffectTerm(term.elseTerm)
+        is MatchTerm     -> term.branches.any { branch ->
+            (branch.guard?.let(::containsEffectTerm) == true) || containsEffectTerm(branch.body)
+        }
+        is CallTerm      -> containsEffectTerm(term.continuation)
+        is HandleTerm,
+        is StateLetTerm,
+        is StateSetTerm,
+        is PerformTerm,
+        is ResumeTerm    -> true
+    }
+
+    private fun containsEffectTerm(continuation: Cont): Boolean = when (continuation) {
+        is ContVar -> true
+        is ContLam -> containsEffectTerm(continuation.body)
+    }
+
+    // A direct twin cannot map `throw` to the `$throw` effect, so such functions stay CPS.
+    private fun containsThrowTerm(term: Term): Boolean = when (term) {
+        is ThrowTerm    -> true
+        is ReturnTerm   -> false
+        is LetTerm      -> containsThrowTerm(term.body)
+        is IfTerm       -> containsThrowTerm(term.thenTerm) || containsThrowTerm(term.elseTerm)
+        is MatchTerm    -> term.branches.any { branch ->
+            (branch.guard?.let(::containsThrowTerm) == true) || containsThrowTerm(branch.body)
+        }
+        is CallTerm     -> containsThrowTerm(term.continuation)
+        is HandleTerm   -> containsThrowTerm(term.body)
+        is StateLetTerm -> containsThrowTerm(term.body) || containsThrowTerm(term.initial)
+        is StateSetTerm -> containsThrowTerm(term.continuation)
+        is PerformTerm  -> containsThrowTerm(term.continuation)
+        is ResumeTerm   -> containsThrowTerm(term.continuation)
+    }
+
+    private fun containsThrowTerm(continuation: Cont): Boolean = when (continuation) {
+        is ContVar -> false
+        is ContLam -> containsThrowTerm(continuation.body)
+    }
+
+    private fun directTwinName(name: String): String = local(name) + "\$direct"
+
+    private fun depthFieldName(name: String): String = local(name) + "\$depth"
+
+    private fun leaveDirectFrame(visitor: CodeEmitter, context: Context) {
+        val depth = context.depthField ?: return
+        val owner = context.className?.let(::InternalName) ?: return
+        visitor.getStatic(owner, depth, Types.Int)
+        visitor.push(-1)
+        visitor.add(Types.Int)
+        visitor.putStatic(owner, depth, Types.Int)
+    }
+
+    private fun emitDirectTwin(clazz: ClassBuilder, owner: String, function: CpsFunction) {
+        val module = InternalName(owner)
+        val depth = depthFieldName(function.name)
+        clazz.method(
+            directTwinName(function.name),
+            directDescriptor(function.params, function.resultType),
+            MethodAccess(ACC_STATIC),
+        ) {
+            val visitor = this
+            visitor.getStatic(module, depth, Types.Int)
+            visitor.push(1)
+            visitor.add(Types.Int)
+            visitor.putStatic(module, depth, Types.Int)
+            val context = Context(owner, instance = false, slots = mutableMapOf(), nextSlot = 0)
+            context.resultKind = primitiveKind(function.resultType)
+            context.directSelf = function
+            context.depthField = depth
+            bindDirectParameters(visitor, function.params, context)
+            preparePrimitiveLocals(visitor, function.body, context)
+            emitTerm(visitor, function.body, context, valueMode = false)
+        }
+    }
+
+    private fun emitDirectSelfCall(visitor: CodeEmitter, function: CpsFunction, term: CallTerm, context: Context) {
+        val module = InternalName(JvmNames.module(namespace(function.name)))
+        val depth = context.depthField ?: throw JvmBackendException("Missing direct depth field (TODO)")
+        val slow = Label()
+        val end = Label()
+        visitor.getStatic(module, depth, Types.Int)
+        pushInt(visitor, DIRECT_DEPTH_LIMIT)
+        visitor.jumpIf(Condition.IntGe, slow)
+        emitArguments(visitor, term.arguments, function.params, erased = false, context)
+        visitor.invokeStatic(module,
+                             directTwinName(function.name),
+                             directDescriptor(function.params, function.resultType))
+        boxReturn(visitor, function.resultType)
+        visitor.goto(end)
+        visitor.markLabel(slow)
+        emitArguments(visitor, term.arguments, function.params, erased = true, context)
+        visitor.newObject(InternalName(DONE_CONT))
+        visitor.dup()
+        visitor.invokeSpecial(Refs.doneContInit)
+        visitor.invokeStatic(module, local(function.name), cpsMethodDescriptor(function.params.size))
+        visitor.invokeStatic(Refs.run)
+        visitor.markLabel(end)
+    }
+
+    private fun isIdentityContinuation(continuation: Cont): Boolean {
+        val lambda = continuation as? ContLam ?: return false
+        val body = lambda.body as? ReturnTerm ?: return false
+        val atom = body.atom as? VarAtom ?: return false
+        return atom.name == lambda.param
+    }
+
+    private fun emitCpsContinuationOrReuse(visitor: CodeEmitter, continuation: Cont, context: Context) {
+        if (context.contSlot >= 0 && isIdentityContinuation(continuation)) {
+            visitor.load(context.contSlot, TypeDescriptor.Object)
+        } else {
+            emitCpsContinuation(visitor, continuation, context)
+        }
+    }
+
     private fun moduleBytes(declaration: ModuleDecl): ByteArray {
         val internal = JvmNames.module(declaration.namespace)
         return classFile(InternalName(internal), ClassAccess(ACC_PUBLIC or ACC_SUPER)) {
@@ -1005,6 +1162,9 @@ class JvmCodegen(private val program: CpsProgram) {
                     visitor.returnVoid()
                 }
             }
+            declaration.functions.filter { hasDirectTwin(it) }.forEach { function ->
+                field(depthFieldName(function.name), Types.Int, FieldAccess.Static)
+            }
             declaration.functions.forEach { function ->
                 if (function.abi == Abi.CPS) {
                     this.method(local(function.name), cpsMethodDescriptor(function.params.size), MethodAccess(ACC_PUBLIC or ACC_STATIC)) {
@@ -1024,6 +1184,7 @@ class JvmCodegen(private val program: CpsProgram) {
                         emitTerm(visitor, function.body, context, valueMode = false)
                     }
                 }
+                if (hasDirectTwin(function)) emitDirectTwin(this, internal, function)
             }
             val main = declaration.functions.firstOrNull { local(it.name) == "main" && it.params.isEmpty() }
             if (main != null) {
@@ -1060,6 +1221,8 @@ class JvmCodegen(private val program: CpsProgram) {
         var resultKind: PrimitiveKind? = null,
         var captureBase: Int = 0,
         var envSize: Int = 0,
+        var directSelf: CpsFunction? = null,
+        var depthField: String? = null,
     ) {
         val namespace: String? = JvmNames.namespaceOf(className)
         val primitiveSlots = mutableMapOf<String, Int>()
@@ -1102,10 +1265,14 @@ class JvmCodegen(private val program: CpsProgram) {
                 val kind = context.resultKind
                 if (!valueMode && kind != null) {
                     emitRaw(visitor, term.atom, kind, context)
+                    leaveDirectFrame(visitor, context)
                     visitor.returnValue(primitiveType(kind))
                 } else {
                     emitBoxed(visitor, term.atom, context)
-                    if (!valueMode) visitor.returnValue(TypeDescriptor.Object)
+                    if (!valueMode) {
+                        leaveDirectFrame(visitor, context)
+                        visitor.returnValue(TypeDescriptor.Object)
+                    }
                 }
             }
             is LetTerm -> {
@@ -1129,7 +1296,11 @@ class JvmCodegen(private val program: CpsProgram) {
             is IfTerm -> emitIf(visitor, term, context, valueMode)
             is MatchTerm -> emitMatch(visitor, term, context, valueMode)
             is CallTerm -> {
-                if (!valueMode && isSelfTailCall(term, context)) {
+                val self = context.directSelf
+                if (self != null && term.target is StaticCall && term.target.name == self.name) {
+                    emitDirectSelfCall(visitor, self, term, context)
+                    emitContinuation(visitor, term.continuation, context, valueMode)
+                } else if (!valueMode && isSelfTailCall(term, context)) {
                     emitTailCall(visitor, term, context)
                 } else {
                     emitDirectInvocation(visitor, term.target, term.arguments, context, term.span)
@@ -1440,7 +1611,7 @@ class JvmCodegen(private val program: CpsProgram) {
             emitBoxed(visitor, target.callee, context)
             visitor.checkCastInternal(NATSU_CPS_FUNCTION)
             emitArray(visitor, term.arguments, context)
-            emitCpsContinuation(visitor, term.continuation, context)
+            emitCpsContinuationOrReuse(visitor, term.continuation, context)
             visitor.invokeInterface(Refs.cpsFunctionInvoke)
             visitor.returnValue(TypeDescriptor.Object)
         } else {
@@ -1450,20 +1621,18 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun targetAbi(target: CallTarget): Abi = when (target) {
-        is StaticCall -> target.abi
-        is MethodCall -> methodAbi(target.owner, target.name)
-        is SuperCall -> target.traitOwner?.let { methodAbi(it, target.name) } ?: methodAbi(target.enclosing, target.name)
+        is StaticCall   -> target.abi
+        is MethodCall   -> methodAbi(target.owner, target.name)
+        is SuperCall    -> target.traitOwner?.let { methodAbi(it, target.name) } ?: methodAbi(target.enclosing, target.name)
         is FunctionCall -> target.abi
-        else -> Abi.DIRECT
+        else            -> Abi.DIRECT
     }
 
-    private fun emitCpsInvocation(
-        visitor: CodeEmitter,
-        target: CallTarget,
-        arguments: List<Atom>,
-        continuation: Cont,
-        context: Context,
-    ) {
+    private fun emitCpsInvocation(visitor: CodeEmitter,
+                                  target: CallTarget,
+                                  arguments: List<Atom>,
+                                  continuation: Cont,
+                                  context: Context) {
         val receiver = when (target) {
             is MethodCall -> target.receiver
             is SuperCall -> null
@@ -1472,7 +1641,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val hasReceiver = target is MethodCall || target is SuperCall
         val count = arguments.size + if (hasReceiver) 1 else 0
         val cont = context.temporary()
-        emitCpsContinuation(visitor, continuation, context)
+        emitCpsContinuationOrReuse(visitor, continuation, context)
         visitor.store(cont, TypeDescriptor.Object)
         val thunkContext = thunkClass(target, count, context)
         val name = thunkContext.className ?: throw JvmBackendException("Missing thunk owner (TODO)")
@@ -1576,6 +1745,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.load(0, TypeDescriptor.Object)
                 visitor.getField(InternalName(name), "cont", Types.Cont)
                 visitor.store(cont, TypeDescriptor.Object)
+                val fast = (target as? StaticCall)?.let { functions[it.name] }?.takeIf { hasDirectTwin(it) }
+                val fastLabel = if (fast != null) Label() else null
+                if (fast != null) {
+                    visitor.getStatic(InternalName(JvmNames.module(namespace(fast.name))), depthFieldName(fast.name), Types.Int)
+                    pushInt(visitor, DIRECT_DEPTH_LIMIT)
+                    visitor.jumpIf(Condition.IntLt, fastLabel!!)
+                }
                 fun push(index: Int) {
                     if (small) {
                         visitor.load(0, TypeDescriptor.Object)
@@ -1618,6 +1794,21 @@ class JvmCodegen(private val program: CpsProgram) {
                     else -> throw JvmBackendException("Target has no CPS ABI (TODO)")
                 }
                 visitor.returnValue(TypeDescriptor.Object)
+                if (fast != null) {
+                    visitor.markLabel(fastLabel!!)
+                    visitor.load(0, TypeDescriptor.Object)
+                    visitor.getField(InternalName(name), "cont", Types.Cont)
+                    fast.params.forEachIndexed { parameterIndex, parameter ->
+                        push(parameterIndex)
+                        unboxIfPrimitive(visitor, parameter.type)
+                    }
+                    visitor.invokeStatic(InternalName(JvmNames.module(namespace(fast.name))),
+                                         directTwinName(fast.name),
+                                         directDescriptor(fast.params, fast.resultType))
+                    boxReturn(visitor, fast.resultType)
+                    visitor.invokeStatic(Refs.call)
+                    visitor.returnValue(TypeDescriptor.Object)
+                }
             }
         }
                 return Context(name, false, mutableMapOf(), if (small) count + 2 else 3)
