@@ -415,8 +415,10 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun buildTrait(decl: TraitDecl) {
         val (params, scope) = typeParameters(decl.typeParams)
+        val rows = RowScope(fresh, null)
         val methods = buildMethods(decl.members, scope, params, decl.name, implicitlyOpen = true)
-        traits[decl.name] = TraitInfo(decl.name, params, methods, emptyList())
+        val parents = decl.parents.map { resolveParent(it, scope, rows) }
+        traits[decl.name] = TraitInfo(decl.name, params, methods, parents)
     }
 
     private fun buildObject(decl: ObjectDecl) {

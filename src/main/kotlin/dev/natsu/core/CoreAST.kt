@@ -48,7 +48,8 @@ data class CTrait(val name: String,
                   val typeParams: List<TVar>,
                   val methods: List<CMethod>,
                   val span: Span,
-                  val abstractMethods: List<CMethodSignature> = emptyList())
+                  val abstractMethods: List<CMethodSignature> = emptyList(),
+                  val parents: List<String> = emptyList())
 
 data class CEnumCase(val name: String, val fields: List<CParam>, val span: Span)
 

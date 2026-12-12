@@ -290,6 +290,10 @@ class Resolver(private val source: SourceFile,
                     supertypes[decl.name] = decl.parents.map { it.name.text }.toSet()
                     spans[decl.name] = decl.span
                 }
+                is TraitDecl  -> {
+                    supertypes[decl.name] = decl.parents.map { it.name.text }.toSet()
+                    spans[decl.name] = decl.span
+                }
                 else          -> Unit
             }
         }
@@ -474,6 +478,7 @@ class Resolver(private val source: SourceFile,
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
         val typeParams = decl.typeParams.map { it.name }.toSet()
+        decl.parents.forEach { resolveParent(it, typeParams, Scope(values)) }
         val scope = memberScopes["trait:${decl.name}"] ?: Scope(values)
         decl.members.forEach { resolveMember(it, scope, typeParams) }
         access = previous

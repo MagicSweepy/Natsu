@@ -550,7 +550,11 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun traitBytes(declaration: CpsTrait): ByteArray {
-        return interfaceFile(InternalName(internal(declaration.name)), ClassAccess(ACC_PUBLIC)) {
+        return interfaceFile(
+            InternalName(internal(declaration.name)),
+            ClassAccess(ACC_PUBLIC),
+            interfaces = declaration.parents.map { InternalName(internal(it)) },
+        ) {
             declaration.methods.forEach { method ->
                 val context = Context(declaration.name, instance = true, slots = mutableMapOf(), nextSlot = method.params.size + 1)
                 context.bindParameters(method.params)

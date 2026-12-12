@@ -351,6 +351,7 @@ class CpsLowering(private val program: CoreProgram) {
         declaration.methods.map { lowerMethod(it, Context(emptyMap(), declaration.name)) },
         declaration.span,
         declaration.abstractMethods.map { lowerSignature(it) },
+        declaration.parents,
     )
 
     private fun lowerObject(declaration: dev.natsu.core.CObject): CpsObject {

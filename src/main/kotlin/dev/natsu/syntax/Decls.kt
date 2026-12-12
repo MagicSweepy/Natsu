@@ -38,6 +38,7 @@ data class OperationDecl(val name: String,
 data class TraitDecl(val modifiers: Modifiers,
                      val name: String,
                      val typeParams: List<TypeParam>,
+                     val parents: List<ParentRef>,
                      val members: List<Decl>,
                      override val span: Span) : Decl
 

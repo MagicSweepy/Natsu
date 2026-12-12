@@ -478,8 +478,9 @@ class Parser(private val source: SourceFile,
         val start = expectKeyword("trait").span.start
         val name = expectIdentifier("trait name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        val parents = if (match(TokenKind.COLON_COLON)) parseParents() else emptyList()
         val members = parseMembers(allowObject = false)
-        return TraitDecl(modifiers, name, typeParams, members, Span(start, lastConsumedEnd()))
+        return TraitDecl(modifiers, name, typeParams, parents, members, Span(start, lastConsumedEnd()))
     }
 
     private fun parseClass(modifiers: Modifiers): ClassDecl {
