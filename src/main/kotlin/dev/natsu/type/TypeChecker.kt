@@ -284,6 +284,13 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
+
+    private fun defineSelfAlias(env: TypeEnv, alias: String?, owner: String, params: List<TVar>) {
+        if (alias == null) return
+        val type = if (params.isEmpty()) TConst(owner) else TApp(TConst(owner), params)
+        env.define(alias, ValueInfo(mono(type)))
+    }
+
     private fun checkClassMembers(decl: ClassDecl) {
         val info = universe.classes[decl.name] ?: return
         val memberEnv = env.child()
@@ -296,6 +303,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        defineSelfAlias(memberEnv, decl.selfAlias, decl.name, info.typeParams)
         checkClassOpenness(decl, info)
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
@@ -337,6 +345,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val previousClass = currentClass
         currentClass = decl.name
+        defineSelfAlias(memberEnv, decl.selfAlias, decl.name, emptyList())
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             when (member) {
@@ -519,6 +528,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        defineSelfAlias(memberEnv, decl.selfAlias, decl.name, info.typeParams)
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
@@ -541,6 +551,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousTypes = currentTypes
         currentClass = decl.name
         currentTypes = typeScopeFor(info.typeParams)
+        defineSelfAlias(memberEnv, decl.selfAlias, decl.name, info.typeParams)
         checkOverrideModifiers(decl.name, decl.members)
         decl.members.forEach { member ->
             if (member is FunctionDecl) {

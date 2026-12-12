@@ -20,3 +20,5 @@ data class CVarAtom(val name: String, override val type: Type, override val span
 data class CLambdaAtom(val params: List<CParam>, val body: CExpr, override val type: Type, override val span: Span) : CAtom
 
 data class CSuperAtom(val traitName: String?, override val type: Type, override val span: Span) : CAtom
+
+data class CSelfAtom(override val type: Type, override val span: Span) : CAtom

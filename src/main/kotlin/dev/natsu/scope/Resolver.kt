@@ -480,6 +480,7 @@ class Resolver(private val source: SourceFile,
         val typeParams = decl.typeParams.map { it.name }.toSet()
         decl.parents.forEach { resolveParent(it, typeParams, Scope(values)) }
         val scope = memberScopes["trait:${decl.name}"] ?: Scope(values)
+        decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
         decl.members.forEach { resolveMember(it, scope, typeParams) }
         access = previous
     }
@@ -495,6 +496,7 @@ class Resolver(private val source: SourceFile,
         decl.parents.forEach { resolveParent(it, typeParams, constructorScope) }
 
         val scope = memberScopes["class:${decl.name}"] ?: Scope(values)
+        decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
         decl.members.forEach { resolveMember(it, scope, typeParams) }
         access = previous
     }
@@ -509,6 +511,7 @@ class Resolver(private val source: SourceFile,
         } else {
             localObjectScope(decl, enclosing)
         }
+        decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
         decl.members.forEach { resolveMember(it, scope, emptySet()) }
         access = previous
     }
@@ -539,6 +542,7 @@ class Resolver(private val source: SourceFile,
         }
         decl.parents.forEach { resolveParent(it, typeParams, values) }
         val scope = memberScopes["enum:${decl.name}"] ?: Scope(values)
+        decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
         decl.members.forEach { resolveMember(it, scope, typeParams) }
         access = previous
     }

@@ -77,6 +77,7 @@ import dev.natsu.backend.ir.UnitAtom
 import dev.natsu.backend.ir.VarAtom
 import dev.natsu.backend.ir.VariablePatternTerm
 import dev.natsu.backend.ir.WildcardPatternTerm
+import dev.natsu.core.CSelfAtom
 import dev.natsu.core.CApply
 import dev.natsu.core.CArgument
 import dev.natsu.core.CAtom
@@ -905,6 +906,7 @@ class CpsLowering(private val program: CoreProgram) {
             }
 
             is CSuperAtom   -> throw unsupported(span, "super used as a value")
+        is CSelfAtom    -> throw unsupported(span, "self used as a value")
             is CUnitAtom    -> throw unsupported(span, "calls to unit literals")
             is CIntAtom     -> throw unsupported(span, "calls to literals")
             is CDoubleAtom  -> throw unsupported(span, "calls to literals")
@@ -1112,6 +1114,7 @@ class CpsLowering(private val program: CoreProgram) {
         is CVarAtom    -> resolve(atom, context)
         is CLambdaAtom -> lowerLambda(atom, context)
         is CSuperAtom  -> throw unsupported(atom.span, "super outside a method call")
+        is CSelfAtom   -> SelfAtom(atom.type)
     }
 
     private fun lowerLambda(atom: CLambdaAtom, context: Context): Atom {

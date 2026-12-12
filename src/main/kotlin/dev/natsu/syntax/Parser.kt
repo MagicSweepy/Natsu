@@ -474,13 +474,15 @@ class Parser(private val source: SourceFile,
         return OperationDecl(name, params, returnType, Span(start, lastConsumedEnd()))
     }
 
+    private var lastSelfAlias: String? = null
+
     private fun parseTrait(modifiers: Modifiers): TraitDecl {
         val start = expectKeyword("trait").span.start
         val name = expectIdentifier("trait name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
         val parents = if (match(TokenKind.COLON_COLON)) parseParents() else emptyList()
         val members = parseMembers(allowObject = false)
-        return TraitDecl(modifiers, name, typeParams, parents, members, Span(start, lastConsumedEnd()))
+        return TraitDecl(modifiers, name, typeParams, parents, members, Span(start, lastConsumedEnd()), lastSelfAlias)
     }
 
     private fun parseClass(modifiers: Modifiers): ClassDecl {
@@ -516,7 +518,7 @@ class Parser(private val source: SourceFile,
 
         val members = parseMembers(allowObject = false)
         return ClassDecl(modifiers, name, typeParams, constructorVisibility, hasConstructorParameterList, params,
-                         parents, members, Span(start, lastConsumedEnd()))
+                         parents, members, Span(start, lastConsumedEnd()), lastSelfAlias)
     }
 
     private fun parseEnum(modifiers: Modifiers): EnumDecl {
@@ -537,6 +539,12 @@ class Parser(private val source: SourceFile,
 
         expect(TokenKind.LBRACE, "enum body '{'")
         skipSeparators()
+        lastSelfAlias = null
+        if (at(TokenKind.IDENTIFIER) && tokens[index + 1].kind == TokenKind.FAT_ARROW) {
+            lastSelfAlias = current().text
+            index += 2
+            skipSeparators()
+        }
         val cases = arrayListOf<CaseDecl>()
         val members = arrayListOf<Decl>()
         while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
@@ -555,7 +563,7 @@ class Parser(private val source: SourceFile,
             skipSeparators()
         }
         expect(TokenKind.RBRACE, "enum body '}'")
-        return EnumDecl(modifiers, name, typeParams, parents, cases, members, Span(start, lastConsumedEnd()))
+        return EnumDecl(modifiers, name, typeParams, parents, cases, members, Span(start, lastConsumedEnd()), lastSelfAlias)
     }
 
     private fun parseEnumMember(): Decl {
@@ -625,7 +633,7 @@ class Parser(private val source: SourceFile,
         }
 
         val members = parseMembers(allowObject = false)
-        return ObjectDecl(modifiers, name, parents, members, Span(start, lastConsumedEnd()))
+        return ObjectDecl(modifiers, name, parents, members, Span(start, lastConsumedEnd()), lastSelfAlias)
     }
 
     private fun parseExpose(modifiers: Modifiers): ExposeDecl {
@@ -689,6 +697,12 @@ class Parser(private val source: SourceFile,
 
         expect(TokenKind.LBRACE, "member block '{'")
         skipSeparators()
+        lastSelfAlias = null
+        if (at(TokenKind.IDENTIFIER) && tokens[index + 1].kind == TokenKind.FAT_ARROW) {
+            lastSelfAlias = current().text
+            index += 2
+            skipSeparators()
+        }
         val members = arrayListOf<Decl>()
         while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
             val before = index

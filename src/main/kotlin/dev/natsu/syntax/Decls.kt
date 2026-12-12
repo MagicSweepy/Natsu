@@ -40,7 +40,8 @@ data class TraitDecl(val modifiers: Modifiers,
                      val typeParams: List<TypeParam>,
                      val parents: List<ParentRef>,
                      val members: List<Decl>,
-                     override val span: Span) : Decl
+                     override val span: Span,
+                     val selfAlias: String? = null) : Decl
 
 data class ClassDecl(val modifiers: Modifiers,
                      val name: String,
@@ -50,13 +51,15 @@ data class ClassDecl(val modifiers: Modifiers,
                      val params: List<Parameter>,
                      val parents: List<ParentRef>,
                      val members: List<Decl>,
-                     override val span: Span) : Decl
+                     override val span: Span,
+                     val selfAlias: String? = null) : Decl
 
 data class ObjectDecl(val modifiers: Modifiers,
                       val name: String,
                       val parents: List<ParentRef>,
                       val members: List<Decl>,
-                      override val span: Span) : Decl
+                      override val span: Span,
+                      val selfAlias: String? = null) : Decl
 
 data class ExposeDecl(val modifiers: Modifiers,
                       val name: String,
@@ -73,7 +76,8 @@ data class EnumDecl(val modifiers: Modifiers,
                     val parents: List<ParentRef>,
                     val cases: List<CaseDecl>,
                     val members: List<Decl>,
-                    override val span: Span) : Decl
+                    override val span: Span,
+                    val selfAlias: String? = null) : Decl
 
 data class CaseDecl(val name: String,
                     val fields: List<Field>,

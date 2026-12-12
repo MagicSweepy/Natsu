@@ -308,6 +308,7 @@ class CoreDumper {
             }
         } + "\""
         is CVarAtom        -> atom.name
+        is CSelfAtom       -> "self"
         is CLambdaAtom     -> "<lambda(" + atom.params.joinToString(", ") { it.name } + ")>"
         is CSuperAtom      -> "<super${atom.traitName?.let { "[$it]" } ?: ""}>"
     }

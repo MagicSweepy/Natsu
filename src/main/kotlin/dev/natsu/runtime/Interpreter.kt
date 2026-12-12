@@ -1,5 +1,6 @@
 package dev.natsu.runtime
 
+import dev.natsu.core.CSelfAtom
 import dev.natsu.core.CArgument
 import dev.natsu.core.CApply
 import dev.natsu.core.CAtom
@@ -553,6 +554,11 @@ class Interpreter(private var program: CoreProgram,
             }
         }
         is CLambdaAtom  -> bounce(cont, VClosure(atom.params.map { RuntimeParameter(it.name, it.byName) }, atom.body, env), handlers)
+        is CSelfAtom    -> {
+            val self = env.lookup(selfKey)
+                ?: throw RuntimeError("self is only available inside a method", atom.span)
+            bounce(cont, self, handlers)
+        }
         is CSuperAtom   -> {
             val receiver = env.lookup(selfKey) as? MethodReceiver
                 ?: throw RuntimeError("Super is only valid inside a class or enum method", atom.span)

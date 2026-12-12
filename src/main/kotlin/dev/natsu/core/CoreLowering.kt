@@ -189,7 +189,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             }
         }
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, fieldEnv) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, fieldEnv)) else null
         }
         val abstractMethods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
@@ -208,7 +208,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerTrait(declaration: TraitDecl): CTrait {
         val info = universe.traits[declaration.name]
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, emptyMap())) else null
         }
         val abstractMethods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
@@ -230,7 +230,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }?.let { globalType(it) }
         }
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, emptyMap()) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, emptyMap())) else null
         }
         return CEnum(qualify(namespace, declaration.name), info?.typeParams.orEmpty(), traits, cases, methods, declaration.span)
     }
@@ -264,7 +264,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val parameters = exposeParameters(declaration)
         val parameterEnv = parameters.associate { it.name to Local.Plain(it.name, it.byName) }
         val members = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, parameterEnv) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, parameterEnv)) else null
         }
         return CExpose(globalValue(declaration.name),
                        info?.typeParams.orEmpty(),
@@ -287,6 +287,18 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                       declaration.modifiers.isLazy,
                       typeOf(initializer),
                       declaration.span)
+    }
+
+
+    private fun withSelfAlias(declaration: Decl, env: Map<String, Local>): Map<String, Local> {
+        val alias = when (declaration) {
+            is ClassDecl  -> declaration.selfAlias
+            is ObjectDecl -> declaration.selfAlias
+            is EnumDecl   -> declaration.selfAlias
+            is TraitDecl  -> declaration.selfAlias
+            else          -> null
+        } ?: return env
+        return env + (alias to Local.Plain("\$self"))
     }
 
     private fun lowerMethod(declaration: FunctionDecl, outer: Map<String, Local>): CMethod {
@@ -472,6 +484,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             is Local.State    -> CStateGet(local.name, type, expression.span)
             is Local.Plain    -> if (local.byName) {
                 CForce(CVarAtom(local.name, type, expression.span), type, expression.span)
+            } else if (local.name == "\$self") {
+                CAtomExpr(CSelfAtom(type, expression.span))
             } else {
                 CAtomExpr(CVarAtom(local.name, type, expression.span))
             }
