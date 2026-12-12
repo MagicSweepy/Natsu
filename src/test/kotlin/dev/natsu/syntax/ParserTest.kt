@@ -421,6 +421,34 @@ class ParserTest {
         )
     }
 
+    @Test
+    fun `keeps match branches line separated inside call arguments`() {
+        val result = parse(
+            """
+            namespace demo
+            def pick(x: Int): Int = choose(1, match (x) {
+              case 0 -> 2
+              default -> 3
+            })
+            def body(x: Int): Int = pick({
+              let step = x + 1
+              step
+            })
+            """.trimIndent(),
+        )
+        assertNoErrors(result)
+
+        val pick = assertIs<FunctionDecl>(result.module.declarations[0])
+        val call = assertIs<CallExpr>(pick.body)
+        assertEquals(2, call.arguments.size)
+        val branch = assertIs<MatchExpr>(call.arguments[1].value)
+        assertEquals(2, branch.branches.size)
+
+        val body = assertIs<FunctionDecl>(result.module.declarations[1])
+        val block = assertIs<BlockExpr>(assertIs<CallExpr>(body.body).arguments.single().value)
+        assertEquals(2, block.statements.size)
+    }
+
     private fun assertNoErrors(result: ParseResult) = TestPlatform.assertNoErrors(result.diagnostics)
 
     private fun assertDiagnostic(

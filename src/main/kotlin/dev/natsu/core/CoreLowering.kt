@@ -48,10 +48,12 @@ import dev.natsu.syntax.UnitLiteralExpr
 import dev.natsu.syntax.VariableExpr
 import dev.natsu.syntax.VariablePattern
 import dev.natsu.syntax.WildcardPattern
+import dev.natsu.type.TApp
 import dev.natsu.type.TConst
 import dev.natsu.type.TFun
 import dev.natsu.type.Type
 import dev.natsu.type.TypeCheckResult
+import dev.natsu.type.TypeOps
 
 class CoreLowering(private val resolved: ResolveResult, private val checked: TypeCheckResult) {
     private val module = resolved.moduleScope.module
@@ -112,6 +114,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         data class Plain(val name: String, val byName: Boolean = false) : Local
         data class State(val name: String) : Local
         data class Function(val name: String, val byName: List<Boolean>) : Local
+        data class Method(val receiver: Type) : Local
     }
 
     fun lower(): CoreProgram = lower(module.declarations)
@@ -189,7 +192,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             }
         }
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, fieldEnv)) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, withMembers(declaration, fieldEnv))) else null
         }
         val abstractMethods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
@@ -207,8 +210,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
 
     private fun lowerTrait(declaration: TraitDecl): CTrait {
         val info = universe.traits[declaration.name]
+        val memberEnv = withSelfAlias(declaration, withMembers(declaration, emptyMap()))
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, emptyMap())) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, memberEnv) else null
         }
         val abstractMethods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
@@ -230,7 +234,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             reference.name.text.substringAfterLast('.').takeIf { universe.traits.containsKey(it) }?.let { globalType(it) }
         }
         val methods = declaration.members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, emptyMap())) else null
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, withSelfAlias(declaration, withMembers(declaration, emptyMap()))) else null
         }
         return CEnum(qualify(namespace, declaration.name), info?.typeParams.orEmpty(), traits, cases, methods, declaration.span)
     }
@@ -245,7 +249,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
 
     private fun lowerObject(declaration: ObjectDecl): CObject {
         val (fields, fieldEnv) = lowerFields(declaration.members, emptyMap())
-        val methods = lowerMethods(declaration.members, fieldEnv)
+        val methods = lowerMethods(declaration, fieldEnv)
         var parent: CParentClass? = null
         val traits = arrayListOf<String>()
         declaration.parents.forEach { reference ->
@@ -301,6 +305,64 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         return env + (alias to Local.Plain("\$self"))
     }
 
+    // Unqualified calls to sibling members become self method calls so every backend dispatches them.
+    private fun withMembers(declaration: Decl, env: Map<String, Local>): Map<String, Local> {
+        val owner: String
+        val params: List<Type>
+        val members: List<Decl>
+        when (declaration) {
+            is ClassDecl  -> {
+                owner = declaration.name
+                params = universe.classes[owner]?.typeParams.orEmpty()
+                members = declaration.members
+            }
+            is TraitDecl  -> {
+                owner = declaration.name
+                params = universe.traits[owner]?.typeParams.orEmpty()
+                members = declaration.members
+            }
+            is EnumDecl   -> {
+                owner = declaration.name
+                params = universe.enums[owner]?.typeParams.orEmpty()
+                members = declaration.members
+            }
+            is ObjectDecl -> {
+                owner = declaration.name
+                params = emptyList()
+                members = declaration.members
+            }
+            else          -> return env
+        }
+        val names = linkedSetOf<String>()
+        members.filterIsInstance<FunctionDecl>().forEach { names.add(it.name) }
+        inheritedMethodNames(owner, names, hashSetOf())
+        if (names.isEmpty()) return env
+        val nominal = TConst(globalType(owner))
+        val receiver = if (params.isEmpty()) nominal else TApp(nominal, params)
+        return env + names.associateWith { Local.Method(receiver) }
+    }
+
+    private fun inheritedMethodNames(owner: String, names: MutableSet<String>, visited: MutableSet<String>) {
+        if (!visited.add(owner)) return
+        val parents = universe.traits[owner]?.parents
+            ?: universe.classes[owner]?.parents
+            ?: universe.enums[owner]?.parents
+            ?: universe.objects[owner]?.parents
+            ?: emptyList()
+        parents.forEach { parent ->
+            val name = nominalName(parent) ?: return@forEach
+            universe.traits[name]?.methods?.keys?.let { names.addAll(it) }
+            universe.classes[name]?.methods?.keys?.let { names.addAll(it) }
+            inheritedMethodNames(name, names, visited)
+        }
+    }
+
+    private fun nominalName(type: Type): String? = when (val pruned = TypeOps.prune(type)) {
+        is TConst -> pruned.name
+        is TApp   -> nominalName(pruned.const)
+        else      -> null
+    }
+
     private fun lowerMethod(declaration: FunctionDecl, outer: Map<String, Local>): CMethod {
         val body = declaration.body ?: throw unsupported(declaration, "method without body in core lowering")
         val signature = universe.signatureOf(declaration)
@@ -344,10 +406,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         return fields to env
     }
 
-    private fun lowerMethods(members: List<Decl>, outer: Map<String, Local>): List<CMethod>
-        = members.mapNotNull { member ->
-            if (member is FunctionDecl && member.body != null) lowerMethod(member, outer) else null
+    private fun lowerMethods(declaration: ObjectDecl, outer: Map<String, Local>): List<CMethod> {
+        val env = withMembers(declaration, outer)
+        return declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body != null) lowerMethod(member, env) else null
         }
+    }
 
     private fun lower(expression: Expr, env: Map<String, Local>): CExpr = when (expression) {
         is IntLiteralExpr    -> CAtomExpr(CIntAtom(expression.value ?: 0L, typeOf(expression), expression.span))
@@ -406,7 +470,16 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
 
     private fun lowerCall(expression: CallExpr, env: Map<String, Local>): CExpr {
         val builder = Builder(env)
-        val callee = builder.atom(expression.callee)
+        val callee = expression.callee
+        val method = (callee as? VariableExpr)?.let { env[it.name] as? Local.Method }
+        val target = if (callee is VariableExpr && method != null) {
+            builder.atom(CSelect(CSelfAtom(method.receiver, callee.span),
+                                 callee.name,
+                                 typeOf(callee),
+                                 callee.span))
+        } else {
+            builder.atom(callee)
+        }
         val flags = byNameFlags(expression.callee, env)
         val arguments = expression.arguments.mapIndexed { index, argument ->
             if (flags == null || flags.getOrNull(index) == true) {
@@ -415,7 +488,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 CStrictArgument(builder.atom(argument.value))
             }
         }
-        return builder.finish(CApply(callee, arguments, typeOf(expression), expression.span))
+        return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
     }
 
     private fun lowerString(expression: StringLiteralExpr, env: Map<String, Local>): CExpr {
@@ -490,6 +563,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 CAtomExpr(CVarAtom(local.name, type, expression.span))
             }
             is Local.Function -> CAtomExpr(CVarAtom(local.name, type, expression.span))
+            is Local.Method   -> throw unsupported(expression, "method used as a value")
             null              -> CAtomExpr(CVarAtom(globalValue(expression.name), type, expression.span))
         }
     }
@@ -533,7 +607,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         is ObjectDecl   -> {
             val name = freshName(declaration.name)
             val (fields, fieldEnv) = lowerFields(declaration.members, env)
-            val methods = lowerMethods(declaration.members, fieldEnv)
+            val methods = lowerMethods(declaration, fieldEnv)
             var parent: CParentClass? = null
             declaration.parents.forEach { reference ->
                 val parentName = reference.name.text.substringAfterLast('.')
@@ -698,6 +772,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             is Local.Function -> local.byName
             is Local.Plain    -> null
             is Local.State    -> null
+            is Local.Method   -> null
             null              -> moduleFunctions[expression.name] ?: universe.byNameParameters[globalValue(expression.name)]
         }
         is FieldAccessExpr -> resolved.moduleScope.qualifiedAccess[expression]?.let { qualified ->
@@ -729,13 +804,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private inner class Builder(private val env: Map<String, Local>) {
         private val bindings = arrayListOf<CBinding>()
 
-        fun atom(expression: Expr): CAtom {
-            val lowered = lower(expression, env)
-            if (lowered is CAtomExpr)
-                return lowered.atom
+        fun atom(expression: Expr): CAtom = atom(lower(expression, env))
+
+        fun atom(expression: CExpr): CAtom {
+            if (expression is CAtomExpr)
+                return expression.atom
             val name = freshName("tmp")
-            bindings.add(CBinding(name, lowered))
-            return CVarAtom(name, lowered.type, lowered.span)
+            bindings.add(CBinding(name, expression))
+            return CVarAtom(name, expression.type, expression.span)
         }
 
         fun finish(expression: CExpr): CExpr = bindings.foldRight(expression) { binding, body ->

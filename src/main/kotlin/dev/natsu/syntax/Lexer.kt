@@ -9,8 +9,7 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
     private val tokens = arrayListOf<Token>()
     private val modes = arrayListOf<Mode>().apply { add(Mode.NORMAL) }
     private val interpolationDepths = ArrayList<Int>()
-    private var parenDepth: Int = 0
-    private var bracketDepth: Int = 0
+    private val delimiters = ArrayList<Char>()
 
     fun lex(): List<Token> {
         while (offset < text.length) {
@@ -57,8 +56,21 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
         } else {
             offset++
         }
-        if (parenDepth == 0 && bracketDepth == 0) {
+        if (!newlinesSuppressed()) {
             emit(TokenKind.NEWLINE, start, offset, "\n")
+        }
+    }
+
+    // Braces keep newlines alive so match/handle/block bodies stay line separated inside call arguments.
+    private fun newlinesSuppressed(): Boolean = delimiters.lastOrNull() == '(' || delimiters.lastOrNull() == '['
+
+    private fun openDelimiter(char: Char) {
+        delimiters.add(char)
+    }
+
+    private fun closeDelimiter(char: Char) {
+        if (delimiters.isNotEmpty() && delimiters.last() == char) {
+            delimiters.removeAt(delimiters.lastIndex)
         }
     }
 
@@ -93,7 +105,7 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
         if (depth > 0) {
             diagnostics.error("Unclosed block comment", Span(start, text.length), listOf("Block comments must end with */; nesting is allowed."))
         }
-        if (crossedNewline && parenDepth == 0 && bracketDepth == 0 &&
+        if (crossedNewline && !newlinesSuppressed() &&
             text.getOrNull(offset) != '\n' && text.getOrNull(offset) != '\r') {
             emit(TokenKind.NEWLINE, offset, offset, "\n")
         }
@@ -109,6 +121,7 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
             modes.removeAt(modes.lastIndex)
         } else {
             interpolationDepths[interpolationDepths.lastIndex] = depth - 1
+            closeDelimiter('{')
             val start = offset
             offset++
             emit(TokenKind.RBRACE, start, offset)
@@ -365,23 +378,27 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
                 if (modes.last() == Mode.INTERPOLATION) {
                     interpolationDepths[interpolationDepths.lastIndex] = interpolationDepths.last() + 1
                 }
+                openDelimiter('{')
                 TokenKind.LBRACE
             }
-            '}' -> TokenKind.RBRACE
+            '}' -> {
+                closeDelimiter('{')
+                TokenKind.RBRACE
+            }
             '(' -> {
-                parenDepth++
+                openDelimiter('(')
                 TokenKind.LPAREN
             }
             ')' -> {
-                parenDepth = (parenDepth - 1).coerceAtLeast(0)
+                closeDelimiter('(')
                 TokenKind.RPAREN
             }
             '[' -> {
-                bracketDepth++
+                openDelimiter('[')
                 TokenKind.LBRACKET
             }
             ']' -> {
-                bracketDepth = (bracketDepth - 1).coerceAtLeast(0)
+                closeDelimiter('[')
                 TokenKind.RBRACKET
             }
             ',' -> TokenKind.COMMA

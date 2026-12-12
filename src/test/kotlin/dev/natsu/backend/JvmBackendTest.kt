@@ -1114,4 +1114,58 @@ class JvmBackendTest {
             """.trimIndent(),
         )
     }
+
+    @Test
+    fun `calls sibling methods without a receiver`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            class Counter(let start: Int) {
+              def base(): Int = start
+              def doubled(): Int = base() + base()
+            }
+
+            enum Level { self =>
+              case Low
+              case High
+
+              def weight(): Int =
+                match (self) {
+                  case Low -> 1
+                  case High -> 10
+                }
+
+              def twice(): Int = weight() + weight()
+            }
+
+            trait Sized[F[_]] {
+              def size(fa: F[Int]): Int @pure
+              def isEmpty(fa: F[Int]): Bool @pure = size(fa) == 0
+              def describe(fa: F[Int]): String @pure = if (isEmpty(fa)) "empty" else "size ${'$'}{size(fa)}"
+            }
+
+            enum Counted[A] {
+              case Value(inner: A)
+              case Zero
+            }
+
+            object CountedSized :: Sized[Counted] {
+              override def size(fa: Counted[Int]): Int @pure =
+                match (fa) {
+                  case Value(inner) -> inner
+                  case Zero -> 0
+                }
+            }
+
+            def main(): Unit @io = {
+              println("${'$'}{Counter(4).doubled()}")
+              let low: Level = Low
+              let high: Level = High
+              println("${'$'}{low.twice()} ${'$'}{high.twice()}")
+              println("${'$'}{CountedSized.describe(Value(3))} ${'$'}{CountedSized.describe(Zero)}")
+            }
+            """.trimIndent(),
+        )
+    }
 }

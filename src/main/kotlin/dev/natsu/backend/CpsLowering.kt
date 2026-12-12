@@ -253,7 +253,8 @@ class CpsLowering(private val program: CoreProgram) {
         is CApply           -> (expression.callee is CVarAtom && expression.callee.name == name) ||
             mentions(expression.callee, name) || expression.arguments.any { argument -> mentions(argument, name) }
         is CTuple           -> expression.elements.any { mentions(it, name) }
-        is CSelect          -> mentions(expression.receiver, name)
+        is CSelect          -> (expression.receiver is CSelfAtom && expression.name == name) ||
+            mentions(expression.receiver, name)
         is CIndex           -> mentions(expression.receiver, name)
         is CUnary           -> mentions(expression.operand, name)
         is CBinary          -> mentions(expression.left, name) || mentions(expression.right, name)

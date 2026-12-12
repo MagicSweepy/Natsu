@@ -294,10 +294,10 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun checkClassMembers(decl: ClassDecl) {
         val info = universe.classes[decl.name] ?: return
         val memberEnv = env.child()
-        defineInheritedMembers(info.parents, memberEnv, level)
+        defineInheritedMembers(info.parents, memberEnv)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
+            memberEnv.define(name, ValueInfo(memberScheme(method)))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
@@ -338,10 +338,10 @@ class TypeChecker(private val universe: TypeUniverse,
         val info = universe.objects[decl.name] ?: return
         checkObjectParents(decl, info)
         val memberEnv = env.child()
-        defineInheritedMembers(info.parents, memberEnv, level)
+        defineInheritedMembers(info.parents, memberEnv)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
+            memberEnv.define(name, ValueInfo(memberScheme(method)))
         }
         val previousClass = currentClass
         currentClass = decl.name
@@ -389,7 +389,7 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-    private fun defineInheritedMembers(parents: List<Type>, memberEnv: TypeEnv, level: Int) {
+    private fun defineInheritedMembers(parents: List<Type>, memberEnv: TypeEnv) {
         parents.forEach { parent ->
             val pruned = TypeOps.prune(parent)
             val name = ownerName(pruned) ?: return@forEach
@@ -406,22 +406,36 @@ class TypeChecker(private val universe: TypeUniverse,
                 }
                 info.methods.forEach { (methodName, method) ->
                     if (method.visibility != Visibility.PRIVATE) {
-                        memberEnv.define(methodName, ValueInfo(mono(instantiateMethod(method, arguments, level))))
+                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments)))
                     }
                 }
                 defineInheritedMembers(
                     info.parents.map { TypeOps.substitute(it, parameterMap(info.typeParams, arguments), emptyMap()) },
-                    memberEnv,
-                    level)
+                    memberEnv)
             }
             universe.traits[name]?.let { info ->
                 info.methods.forEach { (methodName, method) ->
                     if (method.visibility != Visibility.PRIVATE) {
-                        memberEnv.define(methodName, ValueInfo(mono(instantiateMethod(method, arguments, level))))
+                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments)))
                     }
                 }
+                defineInheritedMembers(
+                    info.parents.map { TypeOps.substitute(it, parameterMap(info.typeParams, arguments), emptyMap()) },
+                    memberEnv)
             }
         }
+    }
+
+    // Sibling calls must instantiate method type parameters; only owner parameters stay rigid.
+    private fun memberScheme(info: MethodInfo): Scheme {
+        val variables = info.scheme.typeVars - info.classParams.toSet()
+        return Scheme(variables, info.scheme.rowVars, info.scheme.type)
+    }
+
+    private fun inheritedScheme(info: MethodInfo, arguments: List<Type>): Scheme {
+        val substituted = TypeOps.substitute(info.scheme.type, parameterMap(info.classParams, arguments), emptyMap())
+        val variables = info.scheme.typeVars - info.classParams.toSet()
+        return Scheme(variables, info.scheme.rowVars, substituted)
     }
 
     private fun checkObjectAbstractImplementations(decl: ObjectDecl, info: ObjectInfo) {
@@ -469,7 +483,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 diagnostics.error("Class '${classInfo.name}' is not open and cannot be inherited", reference.span)
             checkParentArguments(reference, parents, env)
         }
-        defineInheritedMembers(parents, memberEnv, level)
+        defineInheritedMembers(parents, memberEnv)
         val fields = linkedMapOf<String, FieldInfo>()
         decl.members.forEach { member ->
             if (member is LetDecl && member.pattern == null) {
@@ -522,7 +536,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val info = universe.traits[decl.name] ?: return
         val memberEnv = env.child()
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
+            memberEnv.define(name, ValueInfo(memberScheme(method)))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
@@ -545,7 +559,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val info = universe.enums[decl.name] ?: return
         val memberEnv = env.child()
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(mono(method.scheme.type)))
+            memberEnv.define(name, ValueInfo(memberScheme(method)))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
