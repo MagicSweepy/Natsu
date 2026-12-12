@@ -749,8 +749,11 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun inheritedMethodForOverride(owner: String, memberName: String): InheritedMethod? {
         val visited = hashSetOf<String>()
-        var current: String? = owner
-        while (current != null && visited.add(current)) {
+        val queue = ArrayDeque<String>()
+        queue.add(owner)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current)) continue
             val parents = parentsOf(current)
             parents.forEach { parent ->
                 val name = ownerName(parent) ?: return@forEach
@@ -764,9 +767,7 @@ class TypeChecker(private val universe: TypeUniverse,
                     ?.takeIf { it.visibility != Visibility.PRIVATE }
                     ?.let { return InheritedMethod(it, name, true) }
             }
-            current = parents.firstNotNullOfOrNull { parent ->
-                ownerName(parent)?.takeIf { universe.classes[it] != null }
-            }
+            parents.forEach { parent -> ownerName(parent)?.let { queue.add(it) } }
         }
         return null
     }

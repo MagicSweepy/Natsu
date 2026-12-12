@@ -160,12 +160,11 @@ class TypeResolver(private val fresh: Fresh,
         val kind = variable.kind
         if (kind is Arrow) {
             val resolved = arguments.map { resolve(it, scope, Star) }
-            if (arguments.size != kind.arity) {
+            if (arguments.isNotEmpty() && arguments.size != kind.arity) {
                 diagnostics.error("Type constructor '${variable.name}' expects ${kind.arity} type argument(s), found ${arguments.size}", span)
             }
             if (arguments.isEmpty()) {
                 if (expected == Star) {
-                    diagnostics.error("Type constructor '${variable.name}' expects ${kind.arity} type argument(s)", span)
                     return variable
                 }
                 checkKind(kind, expected, span)

@@ -213,7 +213,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val abstractMethods = declaration.members.mapNotNull { member ->
             if (member is FunctionDecl && member.body == null) lowerSignature(member) else null
         }
-        return CTrait(globalType(declaration.name), info?.typeParams.orEmpty(), methods, declaration.span, abstractMethods, declaration.parents.map { it.name.text })
+        return CTrait(globalType(declaration.name), info?.typeParams.orEmpty(), methods, declaration.span, abstractMethods, declaration.parents.map { globalType(it.name.text) })
     }
 
     private fun lowerEnum(declaration: EnumDecl): CEnum {
