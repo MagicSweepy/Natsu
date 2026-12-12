@@ -5,6 +5,15 @@ import java.io.InputStream
 import java.io.InputStreamReader
 
 object NatsuRuntime {
+    /**
+     * Runtime verification switches. Enabled by default; disable with `-Dnatsu.checks=false` or
+     * `NATSU_RUNTIME_CHECKS=0` to measure or ship the unchecked fast path.
+     */
+    @JvmField
+    var checks: Boolean =
+        System.getProperty("natsu.checks")?.lowercase() != "false" &&
+            System.getenv("NATSU_RUNTIME_CHECKS")?.lowercase() != "0"
+
     private var reader: BufferedReader? = null
 
     @JvmStatic
@@ -270,7 +279,8 @@ object NatsuRuntime {
             throw NatsuRuntimeException("Unhandled effect operation '$operation'", module, start, end)
         }
         val clause = frame.clauses.getValue(operation)
-        val resumer = if (states.isEmpty()) resume else SnapshotCont(resume, snapshotStates())
+        var resumer: Cont = if (states.isEmpty()) resume else SnapshotCont(resume, snapshotStates())
+        if (checks && frame.singleShot) resumer = SingleShotResumer(resumer, module, start, end)
         val saved = handlers
         handlers = frame.outer
         try {
@@ -280,13 +290,13 @@ object NatsuRuntime {
         }
     }
 
-    class StateEntry(val key: String, var value: Any?)
+    class StateEntry(val key: String, @JvmField val value: Any?)
 
-    fun snapshotStates(): List<StateEntry> = states.map { StateEntry(it.key, it.value) }
+    fun snapshotStates(): List<StateEntry> = ArrayList(states)
 
     fun restoreStates(snapshot: List<StateEntry>) {
         states.clear()
-        snapshot.forEach { states.add(StateEntry(it.key, it.value)) }
+        states.addAll(snapshot)
     }
 
     private val states = ArrayList<StateEntry>()
@@ -326,7 +336,8 @@ object NatsuRuntime {
     fun stateSet(key: String, value: Any?, module: String?, start: Int, end: Int) {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) {
-                states[index].value = value
+                // Replace instead of mutate so older snapshots keep their observed value.
+                states[index] = StateEntry(key, value)
                 return
             }
         }

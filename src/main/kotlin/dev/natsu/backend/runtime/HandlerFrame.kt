@@ -3,7 +3,7 @@ package dev.natsu.backend.runtime
 class HandlerFrame(val clauses: Map<String, HandlerClause>,
                    @JvmField val outer: HandlerFrame?,
                    @JvmField val continuation: Cont,
-                   private val singleShot: Boolean = false) {
+                   @JvmField val singleShot: Boolean = false) {
     private var pending: Cont? = null
     private var activations: ArrayDeque<Cont>? = null
 

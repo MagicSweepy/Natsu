@@ -2,6 +2,7 @@ package dev.natsu.command
 
 import dev.natsu.backend.JvmBackend
 import dev.natsu.backend.JvmBackendException
+import dev.natsu.backend.runtime.NatsuRuntime
 import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
@@ -45,6 +46,7 @@ fun main(args: Array<String>) {
         }
         "run" -> {
             val options = runOptions(args)
+            NatsuRuntime.checks = options.checks
             val path = options.path
             val source = readSource(path) ?: exitProcess(2)
             val result = moduleLoader(path).load(source)
@@ -140,16 +142,18 @@ fun main(args: Array<String>) {
     }
 }
 
-private data class RunOptions(val path: String, val backend: String, val dumpClasses: String?)
+private data class RunOptions(val path: String, val backend: String, val dumpClasses: String?, val checks: Boolean)
 
 private fun runOptions(args: Array<String>): RunOptions {
     var path: String? = null
     var backend = "interp"
     var dumpClasses: String? = null
+    var checks = true
     args.drop(1).forEach { argument ->
         when {
             argument.startsWith("--backend=")      -> backend = argument.substringAfter('=')
             argument.startsWith("--dump-classes=") -> dumpClasses = argument.substringAfter('=')
+            argument == "--no-runtime-checks"      -> checks = false
             argument.startsWith("--")              -> {
                 System.err.println("Unknown option: $argument")
                 exitProcess(2)
@@ -165,7 +169,7 @@ private fun runOptions(args: Array<String>): RunOptions {
         System.err.println("run requires a .nat file path")
         exitProcess(2)
     }
-    return RunOptions(path, backend, dumpClasses)
+    return RunOptions(path, backend, dumpClasses, checks)
 }
 
 private data class BuildOptions(val path: String, val output: File?)
@@ -287,7 +291,7 @@ private fun printUsage() {
 
         Usage:
           natsu check <file.nat>   lex, parse, resolve and type check
-          natsu run [--backend=interp|jvm] [--dump-classes=<dir>] <file.nat>
+          natsu run [--backend=interp|jvm] [--no-runtime-checks] [--dump-classes=<dir>] <file.nat>
                                    check and run main
           natsu repl               interactive expressions and declarations
           natsu build [--output=<jar>] <file.nat>
