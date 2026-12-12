@@ -1056,6 +1056,26 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `passes chars through direct calls and raw slots`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def echo(value: Char): Char = value
+
+            def same(left: Char, right: Char): Bool = left == right
+
+            def main(): Unit @io = {
+              let letter = echo('n')
+              println("${'$'}{letter}")
+              println("${'$'}{same(letter, 'n')}")
+              println("${'$'}{same('a', 'b')}")
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `recovers the direct recursion depth after a deep call`() {
         assertBackendsAgree(
             """

@@ -377,6 +377,20 @@ class JvmCodegen(private val program: CpsProgram) {
         }
     }
 
+    // Primitive kind of a direct call result, or null when the call is emitted with an erased/boxed descriptor.
+    private fun callResultKind(target: CallTarget): PrimitiveKind? = when (target) {
+        is StaticCall -> functions[target.name]?.resultType?.let(::primitiveKind)
+        is MethodCall -> {
+            val owner = target.traitOwner ?: target.owner
+            if (isErased(owner, target.name)) null else methodSignature(owner, target.name)?.resultType?.let(::primitiveKind)
+        }
+        is SuperCall -> {
+            val owner = target.traitOwner ?: target.enclosing
+            if (isErased(owner, target.name)) null else methodSignature(owner, target.name)?.resultType?.let(::primitiveKind)
+        }
+        else -> null
+    }
+
     private fun methodSignature(owner: String, name: String): CpsMethodSignature? {
         methodSignatures[methodKey(owner, name)]?.let { return it }
         var current = classes[owner]?.parent?.name ?: objectDeclaration(owner)?.parent?.name
@@ -1227,9 +1241,11 @@ class JvmCodegen(private val program: CpsProgram) {
         val namespace: String? = JvmNames.namespaceOf(className)
         val primitiveSlots = mutableMapOf<String, Int>()
         val primitiveKinds = mutableMapOf<String, PrimitiveKind>()
+        val boxedNames = mutableSetOf<String>()
         fun bindParameters(params: List<CpsParam>) {
             params.forEachIndexed { index, parameter ->
                 slots[parameter.name] = if (instance) index + 1 else index
+                boxedNames.add(parameter.name)
             }
             nextSlot = params.size + if (instance) 1 else 0
         }
@@ -1280,14 +1296,14 @@ class JvmCodegen(private val program: CpsProgram) {
                 val atomKind = primitiveKind(term.atom.type)
                 if (kind != null && atomKind == kind) {
                     val primitive = context.primitiveSlots.getValue(term.name)
+                    context.allocate(term.name)
                     emitRaw(visitor, term.atom, kind, context)
                     emitPrimitiveStore(visitor, kind, primitive)
-                    emitPrimitiveSlotLoad(visitor, kind, primitive)
-                    boxPrimitive(visitor, kind)
-                    visitor.store(context.allocate(term.name), TypeDescriptor.Object)
+                    context.boxedNames.remove(term.name)
                 } else {
                     emitBoxed(visitor, term.atom, context)
                     visitor.store(context.allocate(term.name), TypeDescriptor.Object)
+                    context.boxedNames.add(term.name)
                     context.primitiveSlots.remove(term.name)
                     context.primitiveKinds.remove(term.name)
                 }
@@ -1303,8 +1319,18 @@ class JvmCodegen(private val program: CpsProgram) {
                 } else if (!valueMode && isSelfTailCall(term, context)) {
                     emitTailCall(visitor, term, context)
                 } else {
-                    emitDirectInvocation(visitor, term.target, term.arguments, context, term.span)
-                    emitContinuation(visitor, term.continuation, context, valueMode)
+                    val rawKind = if (term.continuation is ContLam && targetAbi(term.target) == Abi.DIRECT) {
+                        callResultKind(term.target)
+                    } else {
+                        null
+                    }
+                    if (rawKind != null) {
+                        emitDirectInvocation(visitor, term.target, term.arguments, context, term.span, rawResult = true)
+                        emitContinuation(visitor, term.continuation, context, valueMode, rawKind)
+                    } else {
+                        emitDirectInvocation(visitor, term.target, term.arguments, context, term.span)
+                        emitContinuation(visitor, term.continuation, context, valueMode)
+                    }
                 }
             }
             is HandleTerm -> {
@@ -2026,7 +2052,7 @@ class JvmCodegen(private val program: CpsProgram) {
             if (source != null) {
                 visitor.dup()
                 pushInt(visitor, slot - base)
-                visitor.load(source, TypeDescriptor.Object)
+                loadBoxed(visitor, name, current)
                 visitor.arrayStore(TypeDescriptor.Object)
             } else if (name == "\$self" && current.instance) {
                 visitor.dup()
@@ -2305,6 +2331,9 @@ class JvmCodegen(private val program: CpsProgram) {
         PrimitiveKind.INT -> TypeDescriptor.Long
         PrimitiveKind.DOUBLE -> TypeDescriptor.Double
         PrimitiveKind.BOOLEAN -> TypeDescriptor.Boolean
+        PrimitiveKind.CHAR -> TypeDescriptor.Char
+        PrimitiveKind.BYTE -> TypeDescriptor.Byte
+        PrimitiveKind.SHORT -> TypeDescriptor.Short
     }
 
     private fun emitSelf(visitor: CodeEmitter, context: Context) {
@@ -2411,6 +2440,7 @@ class JvmCodegen(private val program: CpsProgram) {
         arguments: List<Atom>,
         context: Context,
         span: Span? = null,
+        rawResult: Boolean = false,
     ) {
         if (targetAbi(target) == Abi.CPS) {
             emitDirectCpsInvocation(visitor, target, arguments, context)
@@ -2423,7 +2453,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 val descriptor = signature?.let { directDescriptor(it.params, it.resultType) }
                     ?: methodDescriptor(arguments.size)
                 visitor.invokeStatic(InternalName(JvmNames.module(namespace(target.name))), local(target.name), descriptor)
-                boxReturn(visitor, signature?.resultType)
+                if (!rawResult) boxReturn(visitor, signature?.resultType)
             }
             is BuiltinCall -> emitBuiltin(visitor, target, arguments, context, span)
             is ClassConstruction -> {
@@ -2466,7 +2496,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 } else {
                     visitor.invokeVirtual(InternalName(internal(owner)), target.name, descriptor)
                 }
-                if (!erased) boxReturn(visitor, signature?.resultType)
+                if (!erased && !rawResult) boxReturn(visitor, signature?.resultType)
             }
             is SuperCall -> {
                 val owner = superOwner(target)
@@ -2477,7 +2507,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArguments(visitor, arguments, signature?.params, erased, context)
                 val descriptor = callDescriptor(signatureOwner, target.name, signature, arguments.size)
                 visitor.invokeSpecial(InternalName(internal(owner)), target.name, descriptor, isInterface = target.traitOwner != null)
-                if (!erased) boxReturn(visitor, signature?.resultType)
+                if (!erased && !rawResult) boxReturn(visitor, signature?.resultType)
             }
             is FunctionCall -> {
                 emitBoxed(visitor, target.callee, context)
@@ -2524,10 +2554,26 @@ class JvmCodegen(private val program: CpsProgram) {
         boxPrimitive(visitor, kind)
     }
 
-    private fun emitContinuation(visitor: CodeEmitter, continuation: Cont, context: Context, valueMode: Boolean) {
+    private fun emitContinuation(
+        visitor: CodeEmitter,
+        continuation: Cont,
+        context: Context,
+        valueMode: Boolean,
+        rawKind: PrimitiveKind? = null,
+    ) {
         when (continuation) {
             is ContLam -> {
-                visitor.store(context.allocate(continuation.param), TypeDescriptor.Object)
+                if (rawKind != null) {
+                    val slot = context.primitiveTemporary(rawKind)
+                    context.slots[continuation.param] = context.temporary()
+                    context.primitiveSlots[continuation.param] = slot
+                    context.primitiveKinds[continuation.param] = rawKind
+                    emitPrimitiveStore(visitor, rawKind, slot)
+                    context.boxedNames.remove(continuation.param)
+                } else {
+                    visitor.store(context.allocate(continuation.param), TypeDescriptor.Object)
+                    context.boxedNames.add(continuation.param)
+                }
                 emitTerm(visitor, continuation.body, context, valueMode)
             }
             is ContVar ->
@@ -2572,10 +2618,7 @@ class JvmCodegen(private val program: CpsProgram) {
             is IntAtom -> pushLong(visitor, atom.value)
             is DoubleAtom -> visitor.push(atom.value)
             is BoolAtom -> visitor.push(if (atom.value) 1 else 0)
-            is CharAtom -> {
-                pushInt(visitor, atom.value.code)
-                visitor.invokeStatic(InternalName("java/lang/Character"), "valueOf", MethodDescriptor.of(Types.BoxedCharacter, Types.Char))
-            }
+            is CharAtom -> pushInt(visitor, atom.value.code)
             is StringAtom -> emitString(visitor, atom, context)
             is VarAtom -> emitVariable(visitor, atom, context)
             is GlobalAtom -> {
@@ -2692,18 +2735,34 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun emitVariable(visitor: CodeEmitter, atom: VarAtom, context: Context) {
         val kind = primitiveKind(atom.type)
         val slot = context.primitiveSlots[atom.name]
-        if (kind != null && slot != null && context.primitiveKinds[atom.name] == kind) {
+        if (kind != null && slot != null && context.primitiveKinds[atom.name] == kind && atom.name !in context.boxedNames) {
             emitPrimitiveSlotLoad(visitor, kind, slot)
             return
         }
-        visitor.load(context.slot(atom.name), TypeDescriptor.Object)
+        loadBoxed(visitor, atom.name, context)
         if (kind != null) emitUnbox(visitor, kind)
+    }
+
+    // Loads a variable as a boxed object, materializing and caching the box when only a raw slot is current.
+    private fun loadBoxed(visitor: CodeEmitter, name: String, context: Context) {
+        val kind = context.primitiveKinds[name]
+        val rawSlot = context.primitiveSlots[name]
+        val slot = context.slots[name] ?: throw JvmBackendException("Unknown local '$name' (TODO)")
+        if (kind != null && rawSlot != null && name !in context.boxedNames) {
+            emitPrimitiveSlotLoad(visitor, kind, rawSlot)
+            boxPrimitive(visitor, kind)
+            visitor.dup()
+            visitor.store(slot, TypeDescriptor.Object)
+            context.boxedNames.add(name)
+            return
+        }
+        visitor.load(slot, TypeDescriptor.Object)
     }
 
     private fun emitBoxed(visitor: CodeEmitter, atom: Atom, context: Context) {
         if (atom is VarAtom || atom is BoxAtom) {
             if (atom is VarAtom) {
-                visitor.load(context.slot(atom.name), TypeDescriptor.Object)
+                loadBoxed(visitor, atom.name, context)
             } else {
                 emitAtom(visitor, atom, context)
             }
@@ -2831,12 +2890,15 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.invokeVirtual(InternalName("java/lang/StringBuilder"), "toString", MethodDescriptor.of(Types.String))
     }
 
-    private enum class PrimitiveKind { INT, DOUBLE, BOOLEAN }
+    private enum class PrimitiveKind { INT, DOUBLE, BOOLEAN, CHAR, BYTE, SHORT }
 
     private fun primitiveKind(type: Type): PrimitiveKind? = when (typeName(type)) {
         "Int", "Long" -> PrimitiveKind.INT
         "Double", "Float" -> PrimitiveKind.DOUBLE
         "Bool" -> PrimitiveKind.BOOLEAN
+        "Char" -> PrimitiveKind.CHAR
+        "Byte" -> PrimitiveKind.BYTE
+        "Short" -> PrimitiveKind.SHORT
         else -> null
     }
 
@@ -2854,23 +2916,27 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.checkCastInternal("java/lang/Boolean")
                 visitor.invokeVirtual(InternalName("java/lang/Boolean"), "booleanValue", MethodDescriptor.of(Types.Boolean))
             }
+            PrimitiveKind.CHAR -> {
+                visitor.checkCastInternal("java/lang/Character")
+                visitor.invokeVirtual(Refs.characterCharValue)
+            }
+            PrimitiveKind.BYTE -> {
+                visitor.checkCastInternal("java/lang/Byte")
+                visitor.invokeVirtual(Refs.byteValue)
+            }
+            PrimitiveKind.SHORT -> {
+                visitor.checkCastInternal("java/lang/Short")
+                visitor.invokeVirtual(Refs.shortValue)
+            }
         }
     }
 
     private fun emitPrimitiveStore(visitor: CodeEmitter, kind: PrimitiveKind, slot: Int) {
-        when (kind) {
-            PrimitiveKind.INT -> visitor.store(slot, TypeDescriptor.Long)
-            PrimitiveKind.DOUBLE -> visitor.store(slot, TypeDescriptor.Double)
-            PrimitiveKind.BOOLEAN -> visitor.store(slot, TypeDescriptor.Boolean)
-        }
+        visitor.store(slot, primitiveType(kind))
     }
 
     private fun emitPrimitiveSlotLoad(visitor: CodeEmitter, kind: PrimitiveKind, slot: Int) {
-        when (kind) {
-            PrimitiveKind.INT -> visitor.load(slot, TypeDescriptor.Long)
-            PrimitiveKind.DOUBLE -> visitor.load(slot, TypeDescriptor.Double)
-            PrimitiveKind.BOOLEAN -> visitor.load(slot, TypeDescriptor.Boolean)
-        }
+        visitor.load(slot, primitiveType(kind))
     }
 
     private fun preparePrimitiveLocals(visitor: CodeEmitter, term: Term, context: Context) {
@@ -2884,7 +2950,7 @@ class JvmCodegen(private val program: CpsProgram) {
             when (kind) {
                 PrimitiveKind.INT -> visitor.push(0L)
                 PrimitiveKind.DOUBLE -> visitor.push(0.0)
-                PrimitiveKind.BOOLEAN -> visitor.push(0)
+                else -> visitor.push(0)
             }
             emitPrimitiveStore(visitor, kind, slot)
             context.primitiveSlots[name] = slot
@@ -2953,6 +3019,7 @@ class JvmCodegen(private val program: CpsProgram) {
             emitPrimitiveStore(visitor, kind, slot)
             context.primitiveSlots[parameter.name] = slot
             context.primitiveKinds[parameter.name] = kind
+            context.boxedNames.add(parameter.name)
         }
     }
 
@@ -2978,12 +3045,13 @@ class JvmCodegen(private val program: CpsProgram) {
             boxPrimitive(visitor, kind)
             visitor.store(objectSlot, TypeDescriptor.Object)
             context.slots[parameter.name] = objectSlot
+            context.boxedNames.add(parameter.name)
         }
     }
 
     private fun primitiveWords(kind: PrimitiveKind): Int = when (kind) {
         PrimitiveKind.INT, PrimitiveKind.DOUBLE -> 2
-        PrimitiveKind.BOOLEAN -> 1
+        PrimitiveKind.BOOLEAN, PrimitiveKind.CHAR, PrimitiveKind.BYTE, PrimitiveKind.SHORT -> 1
     }
 
     private fun directDescriptor(params: List<CpsParam>, resultType: Type): MethodDescriptor =
@@ -2992,10 +3060,13 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun parameterDescriptor(parameter: CpsParam): TypeDescriptor =
         if (parameter.byName) Types.Object else typeDescriptor(parameter.type)
 
-    private fun typeDescriptor(type: Type): TypeDescriptor = when (primitiveKind(type)) {
+    private fun typeDescriptor(type: Type): TypeDescriptor = when (val kind = primitiveKind(type)) {
         PrimitiveKind.INT -> Types.Long
         PrimitiveKind.DOUBLE -> Types.Double
         PrimitiveKind.BOOLEAN -> Types.Boolean
+        PrimitiveKind.CHAR -> Types.Char
+        PrimitiveKind.BYTE -> Types.Byte
+        PrimitiveKind.SHORT -> Types.Short
         null -> Types.Object
     }
 
@@ -3007,6 +3078,9 @@ class JvmCodegen(private val program: CpsProgram) {
             PrimitiveKind.INT -> visitor.invokeStatic(InternalName("java/lang/Long"), "valueOf", MethodDescriptor.of(Types.BoxedLong, Types.Long))
             PrimitiveKind.DOUBLE -> visitor.invokeStatic(InternalName("java/lang/Double"), "valueOf", MethodDescriptor.of(Types.BoxedDouble, Types.Double))
             PrimitiveKind.BOOLEAN -> visitor.invokeStatic(InternalName("java/lang/Boolean"), "valueOf", MethodDescriptor.of(Types.BoxedBoolean, Types.Boolean))
+            PrimitiveKind.CHAR -> visitor.invokeStatic(Refs.characterValueOf)
+            PrimitiveKind.BYTE -> visitor.invokeStatic(Refs.byteValueOf)
+            PrimitiveKind.SHORT -> visitor.invokeStatic(Refs.shortValueOf)
         }
     }
 
@@ -3038,6 +3112,9 @@ class JvmCodegen(private val program: CpsProgram) {
         val right = atom.arguments[1]
         val kind = primitiveKind(left.type) ?: return false
         if (primitiveKind(right.type) != kind) {
+            return false
+        }
+        if (kind == PrimitiveKind.CHAR || kind == PrimitiveKind.BYTE || kind == PrimitiveKind.SHORT) {
             return false
         }
         if (operator == BinaryOperator.DIVIDE || operator == BinaryOperator.REMAINDER) {
@@ -3103,6 +3180,7 @@ class JvmCodegen(private val program: CpsProgram) {
                     else -> return false
                 }
             }
+            else -> return false
         }
         return true
     }
@@ -3112,6 +3190,7 @@ class JvmCodegen(private val program: CpsProgram) {
         if (atom.arguments.size != 1) return false
         val value = atom.arguments[0]
         val kind = primitiveKind(value.type) ?: return false
+        if (kind == PrimitiveKind.CHAR || kind == PrimitiveKind.BYTE || kind == PrimitiveKind.SHORT) return false
         when (operator) {
             UnaryOperator.NEGATE -> {
                 if (kind == PrimitiveKind.BOOLEAN || primitiveKind(atom.type) != kind) return false
@@ -3202,12 +3281,16 @@ private object Types {
     val Long: TypeDescriptor = TypeDescriptor.Long
     val Double: TypeDescriptor = TypeDescriptor.Double
     val Char: TypeDescriptor = TypeDescriptor.Char
+    val Byte: TypeDescriptor = TypeDescriptor.Byte
+    val Short: TypeDescriptor = TypeDescriptor.Short
     val Objects: TypeDescriptor = TypeDescriptor.Object.arrayOf()
     val Strings: TypeDescriptor = TypeDescriptor.String.arrayOf()
     val Map: TypeDescriptor = TypeDescriptor("Ljava/util/Map;")
     val BoxedBoolean: TypeDescriptor = TypeDescriptor("Ljava/lang/Boolean;")
     val BoxedLong: TypeDescriptor = TypeDescriptor("Ljava/lang/Long;")
     val BoxedDouble: TypeDescriptor = TypeDescriptor("Ljava/lang/Double;")
+    val BoxedByte: TypeDescriptor = TypeDescriptor("Ljava/lang/Byte;")
+    val BoxedShort: TypeDescriptor = TypeDescriptor("Ljava/lang/Short;")
     val BoxedCharacter: TypeDescriptor = TypeDescriptor("Ljava/lang/Character;")
     val StringBuilder: TypeDescriptor = TypeDescriptor("Ljava/lang/StringBuilder;")
     val Step: TypeDescriptor = TypeDescriptor("Ldev/natsu/backend/runtime/Step;")
@@ -3349,6 +3432,31 @@ private object Refs {
         InternalName("java/lang/Character"),
         "valueOf",
         MethodDescriptor.of(Types.BoxedCharacter, Types.Char),
+    )
+    val characterCharValue: MethodRef = MethodRef(
+        InternalName("java/lang/Character"),
+        "charValue",
+        MethodDescriptor.of(Types.Char),
+    )
+    val byteValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Byte"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedByte, Types.Byte),
+    )
+    val byteValue: MethodRef = MethodRef(
+        InternalName("java/lang/Byte"),
+        "byteValue",
+        MethodDescriptor.of(Types.Byte),
+    )
+    val shortValueOf: MethodRef = MethodRef(
+        InternalName("java/lang/Short"),
+        "valueOf",
+        MethodDescriptor.of(Types.BoxedShort, Types.Short),
+    )
+    val shortValue: MethodRef = MethodRef(
+        InternalName("java/lang/Short"),
+        "shortValue",
+        MethodDescriptor.of(Types.Short),
     )
     val linkedHashMapInit: MethodRef = MethodRef(
         InternalName("java/util/LinkedHashMap"),
