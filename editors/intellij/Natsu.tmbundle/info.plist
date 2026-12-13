@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>Natsu</string>
+  <key>uuid</key>
+  <string>6D2F5C0A-1F7E-4B2C-9A31-7C4F0D5E8B12</string>
+  <key>ordering</key>
+  <array>
+    <string>Syntaxes/Natsu.tmLanguage.json</string>
+  </array>
+</dict>
+</plist>

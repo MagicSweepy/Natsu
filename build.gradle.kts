@@ -1,4 +1,5 @@
 import java.util.zip.ZipFile
+import org.gradle.api.tasks.PathSensitivity
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
@@ -51,6 +52,8 @@ application {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     jvmArgs("-Dfile.encoding=UTF-8")
+    // TextMateGrammarTest reads the editor grammars directly, so rerun tests when they change.
+    inputs.dir(layout.projectDirectory.dir("editors")).withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

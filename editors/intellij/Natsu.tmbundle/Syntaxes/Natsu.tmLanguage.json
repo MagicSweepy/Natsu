@@ -1,0 +1,170 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Natsu",
+  "scopeName": "source.natsu",
+  "fileTypes": ["nat"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#annotations" },
+    { "include": "#declarations" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#constants" },
+    { "include": "#keywords" },
+    { "include": "#modifiers" },
+    { "include": "#selfReference" },
+    { "include": "#types" },
+    { "include": "#operators" },
+    { "include": "#accessor" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "match": "//.*$", "name": "comment.line.double-slash.natsu" },
+        { "begin": "/\\*", "end": "\\*/", "name": "comment.block.natsu" }
+      ]
+    },
+    "annotations": {
+      "match": "@[A-Za-z_][A-Za-z0-9_]*(?:\\[[^\\]\\n]*\\])?",
+      "name": "storage.type.annotation.natsu"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(namespace)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.other.natsu" },
+            "2": { "name": "entity.name.type.natsu" }
+          }
+        },
+        {
+          "match": "\\b(using)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.other.natsu" },
+            "2": { "name": "entity.name.type.natsu" }
+          }
+        },
+        {
+          "match": "\\b(enum|trait|class|object|effect|expose)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.natsu" },
+            "2": { "name": "entity.name.type.natsu" }
+          }
+        },
+        {
+          "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.natsu" },
+            "2": { "name": "entity.name.function.natsu" }
+          }
+        },
+        {
+          "match": "\\b(case)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.natsu" },
+            "2": { "name": "entity.name.type.natsu" }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.natsu",
+          "patterns": [
+            { "include": "#interpolation" },
+            { "include": "#simpleInterpolation" },
+            { "include": "#stringEscapes" }
+          ]
+        }
+      ]
+    },
+    "stringEscapes": {
+      "match": "\\\\[ntr\"\\\\$]|\\\\u[0-9A-Fa-f]{4}",
+      "name": "constant.character.escape.natsu"
+    },
+    "interpolation": {
+      "begin": "\\$\\{",
+      "end": "\\}",
+      "name": "meta.interpolation.natsu",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.interpolation.begin.natsu" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.interpolation.end.natsu" }
+      },
+      "patterns": [{ "include": "#interpolationBody" }]
+    },
+    "simpleInterpolation": {
+      "match": "\\$[A-Za-z_][A-Za-z0-9_]*",
+      "name": "meta.interpolation.natsu"
+    },
+    "interpolationBody": {
+      "patterns": [
+        { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#interpolationBody" }] },
+        { "include": "#strings" },
+        { "include": "#chars" },
+        { "include": "#numbers" },
+        { "include": "#constants" },
+        { "include": "#keywords" },
+        { "include": "#modifiers" },
+        { "include": "#selfReference" },
+        { "include": "#types" },
+        { "include": "#operators" },
+        { "include": "#accessor" }
+      ]
+    },
+    "chars": {
+      "match": "'(?:[^'\\\\]|\\\\.)'",
+      "name": "string.quoted.single.natsu"
+    },
+    "numbers": {
+      "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?\\b",
+      "name": "constant.numeric.natsu"
+    },
+    "constants": {
+      "match": "\\b(?:true|false)\\b",
+      "name": "constant.language.natsu"
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(?:if|else|match|case|default|handle|with|throw|catch)\\b",
+          "name": "keyword.control.natsu"
+        },
+        {
+          "match": "\\b(?:namespace|using|def|let|var|by|effect|enum|trait|class|object|expose|super|lazy|tailrec|pure|extern)\\b",
+          "name": "keyword.other.natsu"
+        }
+      ]
+    },
+    "modifiers": {
+      "match": "\\b(?:private|protected|public|package|internal|abstract|open|override)\\b",
+      "name": "storage.modifier.natsu"
+    },
+    "selfReference": {
+      "match": "\\bself\\b",
+      "name": "variable.language.natsu"
+    },
+    "types": {
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "name": "entity.name.type.natsu"
+    },
+    "operators": {
+      "match": "=>>|=>|->|::|==|!=|<=|>=|&&|\\|\\||[+\\-*/%<>=!|&]",
+      "name": "keyword.operator.natsu"
+    },
+    "accessor": {
+      "match": "\\.",
+      "name": "punctuation.accessor.natsu"
+    },
+    "punctuation": {
+      "match": "[{}\\[\\](),;:]",
+      "name": "punctuation.natsu"
+    }
+  }
+}
