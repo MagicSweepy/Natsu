@@ -64,6 +64,6 @@ jobs:
       - name: Smoke test CLI, generated jar and class file version
         run: |
           ./gradlew smokeTest \
-            -Pjdk8="${{ steps.jdk8.outputs.java-home }}" \
-            -Pjdk21="${{ steps.jdk21.outputs.java-home }}" \
-            -Pjdk25="${{ steps.jdk25.outputs.java-home }}"
+            -Pjdk8="${{ steps.jdk8.outputs.path }}" \
+            -Pjdk21="${{ steps.jdk21.outputs.path }}" \
+            -Pjdk25="${{ steps.jdk25.outputs.path }}"
