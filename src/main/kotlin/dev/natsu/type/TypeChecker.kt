@@ -1890,9 +1890,23 @@ class TypeChecker(private val universe: TypeUniverse,
         return null
     }
 
+    // [X] =>> Box[X] and Box are the same constructor.
+    private fun etaReduce(type: Type): Type = when (val pruned = TypeOps.prune(type)) {
+        is TLambda -> {
+            val body = TypeOps.prune(pruned.body)
+            if (body is TApp && body.args.size == pruned.params.size &&
+                body.args.zip(pruned.params).all { (arg, parameter) -> TypeOps.prune(arg) === parameter }) {
+                etaReduce(body.const)
+            } else {
+                pruned
+            }
+        }
+        else       -> pruned
+    }
+
     private fun sameTypeArguments(left: Type, right: Type): Boolean {
-        val leftType = TypeOps.prune(left)
-        val rightType = TypeOps.prune(right)
+        val leftType = etaReduce(left)
+        val rightType = etaReduce(right)
         if (leftType === rightType)
             return true
         if (leftType is TVar || rightType is TVar)

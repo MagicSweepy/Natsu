@@ -1,5 +1,6 @@
 package dev.natsu.type
 
+import dev.natsu.diagnostic.WarningLevel
 import dev.natsu.test.TestPlatform
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -1667,6 +1668,70 @@ class TypeCheckTest {
         )
 
         assertNoErrors(result)
+    }
+
+    @Test
+    fun `infers a type constructor from a value argument`() {
+        val result = check(
+            """
+            trait Functor[F[_]] {
+              def map[A, B](fa: F[A], f: (A) -> B): F[B] @pure
+            }
+
+            enum Box[A] {
+              case Empty
+              case Full(value: A)
+            }
+
+            object BoxFunctor :: Functor[Box] {
+              override def map[A, B](fa: Box[A], f: (A) -> B): Box[B] @pure =
+                match (fa) {
+                  case Empty -> Empty
+                  case Full(value) -> Full(f(value))
+                }
+            }
+
+            def widen[F[_]](value: F[Int], dict: Functor[F]): F[Int] @pure = dict.map(value, (x) => x + 1)
+
+            def use(value: Box[Int]): Box[Int] @pure = widen(value, BoxFunctor)
+
+            def etaToDict(dict: Functor[[X] =>> Box[X]]): Functor[Box] @pure = dict
+
+            def etaFromDict(dict: Functor[Box]): Functor[[X] =>> Box[X]] @pure = dict
+            """.trimIndent(),
+        )
+
+        assertNoErrors(result)
+    }
+
+    @Test
+    fun `rejects value arguments that disagree with the inferred constructor`() {
+        val result = check(
+            """
+            trait Functor[F[_]] {
+              def map[A, B](fa: F[A], f: (A) -> B): F[B] @pure
+            }
+
+            enum Box[A] {
+              case Empty
+              case Full(value: A)
+            }
+
+            object BoxFunctor :: Functor[Box] {
+              override def map[A, B](fa: Box[A], f: (A) -> B): Box[B] @pure =
+                match (fa) {
+                  case Empty -> Empty
+                  case Full(value) -> Full(f(value))
+                }
+            }
+
+            def widen[F[_]](value: F[Int], dict: Functor[F]): F[Int] @pure = dict.map(value, (x) => x + 1)
+
+            def wrong(text: String): Box[Int] @pure = widen(text, BoxFunctor)
+            """.trimIndent(),
+        )
+
+        assertTrue(result.diagnostics.any { it.warningLevel == WarningLevel.ERROR })
     }
 
     @Test

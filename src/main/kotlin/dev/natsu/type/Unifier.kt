@@ -59,6 +59,19 @@ class Unifier(private val fresh: Fresh) {
             }
         }
 
+        val leftApplication = flexibleApplication(left)
+        val rightApplication = flexibleApplication(right)
+        when {
+            leftApplication != null && rightApplication == null -> {
+                solveApplication(leftApplication, right)
+                return
+            }
+            rightApplication != null && leftApplication == null -> {
+                solveApplication(rightApplication, left)
+                return
+            }
+        }
+
         when {
             left is TConst && right is TConst  -> {
                 if (left.name != right.name) {
@@ -94,6 +107,14 @@ class Unifier(private val fresh: Fresh) {
                 }
                 val typeMap = left.params.zip(right.params.map { it as Type }).toMap()
                 unify(TypeOps.substitute(left.body, typeMap, emptyMap()), right.body)
+            }
+            left is TLambda && right !is TLambda -> {
+                val expanded = etaExpand(right, left.params.size) ?: throw TypeMismatchException(left, right)
+                unify(left, expanded)
+            }
+            right is TLambda && left !is TLambda -> {
+                val expanded = etaExpand(left, right.params.size) ?: throw TypeMismatchException(left, right)
+                unify(expanded, right)
             }
             else                                -> throw TypeMismatchException(left, right)
         }
@@ -296,6 +317,75 @@ class Unifier(private val fresh: Fresh) {
             is OpenRow   -> OpenRow(pruned.labels - labels, pruned.tail)
             is RowVar    -> pruned
         }
+
+    // F a = t implies F := [x] =>> t[a := x]: the pattern solution for a higher-kinded variable.
+    private fun flexibleApplication(type: Type): Pair<TVar, List<Type>>? {
+        val pruned = TypeOps.prune(type)
+        if (pruned !is TApp) return null
+        val head = TypeOps.prune(pruned.const)
+        if (head !is TVar || head.rigid || head.binding != null) return null
+        if (head.kind != Unknown && head.kind != Arrow(pruned.args.size)) return null
+        return head to pruned.args
+    }
+
+    private fun solveApplication(application: Pair<TVar, List<Type>>, other: Type) {
+        val (variable, args) = application
+        val binders = args.map { fresh.typeVar(variable.level, Star, null, rigid = true) }
+        bind(variable, TLambda(binders, abstractOver(other, args.zip(binders))))
+    }
+
+    private fun abstractOver(type: Type, replacements: List<Pair<Type, TVar>>): Type {
+        val pruned = TypeOps.prune(type)
+        replacements.firstOrNull { (target, _) -> sameShape(target, pruned) }?.let { (_, binder) -> return binder }
+        return when (pruned) {
+            is TVar    -> pruned
+            is TConst  -> pruned
+            is TApp    -> TApp(abstractOver(pruned.const, replacements), pruned.args.map { abstractOver(it, replacements) })
+            is TFun    -> TFun(pruned.params.map { abstractOver(it, replacements) },
+                               abstractOver(pruned.result, replacements),
+                               abstractRow(pruned.row, replacements))
+            is TTuple  -> TTuple(pruned.elements.map { abstractOver(it, replacements) })
+            is TLambda -> TLambda(pruned.params, abstractOver(pruned.body, replacements))
+        }
+    }
+
+    private fun abstractRow(row: Row, replacements: List<Pair<Type, TVar>>): Row = when (val pruned = TypeOps.pruneRow(row)) {
+        is ClosedRow -> ClosedRow(abstractLabels(pruned.labels, replacements))
+        is OpenRow   -> OpenRow(abstractLabels(pruned.labels, replacements), abstractRow(pruned.tail, replacements))
+        is RowVar    -> pruned
+    }
+
+    private fun abstractLabels(labels: Set<RowLabel>, replacements: List<Pair<Type, TVar>>): Set<RowLabel>
+        = labels.map { label -> label.copy(arguments = label.arguments.map { abstractOver(it, replacements) }) }.toSet()
+
+    // [X] =>> Box[X] and Box denote the same constructor; expand the bare form before comparing.
+    private fun etaExpand(type: Type, arity: Int): Type? {
+        val kind = TypeOps.kindOf(type)
+        if (kind != Unknown && kind != Arrow(arity)) return null
+        val binders = (0 until arity).map { fresh.typeVar(0, Star, null, rigid = true) }
+        return TLambda(binders, if (arity == 0) type else TApp(type, binders))
+    }
+
+    private fun sameShape(left: Type, right: Type): Boolean {
+        val first = TypeOps.prune(left)
+        val second = TypeOps.prune(right)
+        if (first === second) return true
+        return when {
+            first is TVar && second is TVar       -> false
+            first is TConst && second is TConst   -> first.name == second.name
+            first is TApp && second is TApp       -> first.args.size == second.args.size &&
+                sameShape(first.const, second.const) &&
+                first.args.zip(second.args).all { (leftArg, rightArg) -> sameShape(leftArg, rightArg) }
+            first is TFun && second is TFun       -> first.params.size == second.params.size &&
+                first.params.zip(second.params).all { (leftParam, rightParam) -> sameShape(leftParam, rightParam) } &&
+                sameShape(first.result, second.result)
+            first is TTuple && second is TTuple   -> first.elements.size == second.elements.size &&
+                first.elements.zip(second.elements).all { (leftElement, rightElement) -> sameShape(leftElement, rightElement) }
+            first is TLambda && second is TLambda -> first.params.size == second.params.size &&
+                sameShape(first.body, second.body)
+            else                                  -> false
+        }
+    }
 
     private fun bind(variable: TVar, type: Type) {
         val pruned = TypeOps.prune(type)
