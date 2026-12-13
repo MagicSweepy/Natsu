@@ -276,6 +276,42 @@ class StdlibTest {
     }
 
     @Test
+    fun `string utilities`() {
+        assertAgree(
+            """
+            namespace app
+
+            using natsu.{None, Option, Some}
+            using natsu.collection.{List, Nil}
+            using natsu.text.{charAt, chars, contains, drop, indexOf, isEmpty, length, lines, padEnd, padStart, repeat, replace, reverse, slice, split, substring, take, toInt, toUpperCase, trim}
+
+            def main(): Unit @io = {
+              println("${'$'}{length("natsu")} ${'$'}{isEmpty("")} ${'$'}{isEmpty("x")}")
+              println("${'$'}{charAt("abc", 1)} ${'$'}{charAt("abc", 5)} ${'$'}{substring("abc", 1, 3)} ${'$'}{substring("abc", 1, 9)}")
+              println("${'$'}{slice("hello", 1, 3)} ${'$'}{take("hello", 2)} ${'$'}{drop("hello", 2)} ${'$'}{indexOf("hello", "ll")}")
+              println("${'$'}{reverse("abc")} ${'$'}{repeat("ab", 3)} ${'$'}{padStart("7", 3, '0')} ${'$'}{padEnd("7", 3, '.')}")
+              println("${'$'}{toUpperCase("aBc")} ${'$'}{trim("  x  ")} ${'$'}{contains("hello", "ell")} ${'$'}{replace("a-b-c", "-", "+")}")
+              println("${'$'}{split("a,b,c", ",")}")
+              println("${'$'}{lines("one\ntwo")}")
+              println("${'$'}{chars("ab")}")
+              println("${'$'}{toInt("42")} ${'$'}{toInt("-42")} ${'$'}{toInt("+7")} ${'$'}{toInt("")} ${'$'}{toInt("4x")} ${'$'}{toInt("-")}")
+            }
+            """.trimIndent(),
+            """
+            5 true false
+            Some(b) None Some(bc) None
+            el he llo Some(2)
+            cba ababab 007 7..
+            ABC x true a+b+c
+            Cons(a, Cons(b, Cons(c, Nil)))
+            Cons(one, Cons(two, Nil))
+            Cons(a, Cons(b, Nil))
+            Some(42) Some(-42) Some(7) None None None
+            """.trimIndent() + "\n",
+        )
+    }
+
+    @Test
     fun `result methods`() {
         assertAgree(
             """

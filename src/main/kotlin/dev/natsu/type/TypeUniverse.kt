@@ -1,5 +1,6 @@
 package dev.natsu.type
 
+import dev.natsu.builtin.Builtins
 import dev.natsu.diagnostic.DiagnosticPool
 import dev.natsu.scope.ModuleScope
 import dev.natsu.scope.ModuleTable
@@ -639,12 +640,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     private fun defineBuiltins() {
-        val io = ClosedRow(labelsOf("io"))
-        globalEnv.define("println", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
-        globalEnv.define("print", ValueInfo(Scheme(emptyList(), emptyList(), TFun(listOf(TConst("String")), TConst("Unit"), io))))
-        globalEnv.define("readln", ValueInfo(Scheme(emptyList(), emptyList(), TFun(emptyList(), TConst("String"), io))))
-        val panicPayload = fresh.typeVar(0)
-        globalEnv.define("panic", ValueInfo(Scheme(listOf(panicPayload), emptyList(), TFun(listOf(panicPayload), TConst("Nothing"), ClosedRow(emptySet())))))
+        Builtins.all.forEach { builtin -> globalEnv.define(builtin.name, ValueInfo(builtin.scheme(fresh))) }
     }
 
     private fun defineImportedValues() {

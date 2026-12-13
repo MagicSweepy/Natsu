@@ -1116,6 +1116,59 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `boxes primitive locals read from sibling branches`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def clamp(value: Int, limit: Int): Int @pure =
+              if (value < 0) 0 else if (value > limit) limit else value
+
+            def sliceText(value: String, begin: Int, end: Int): String @pure = {
+              let size = stringLength(value)
+              let from = if (begin < 0) 0 else if (begin > size) size else begin
+              let to = if (end < from) from else if (end > size) size else end
+              stringSubstring(value, from, to)
+            }
+
+            def main(): Unit @io = {
+              println(show(clamp(-5, 10)))
+              println(show(clamp(50, 10)))
+              println(show(clamp(5, 10)))
+              println(sliceText("natsu", 1, 3))
+              println(sliceText("natsu", -2, 3))
+              println(sliceText("natsu", 2, 99))
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun `runs string and char builtins`() {
+        assertBackendsAgree(
+            """
+            namespace demo
+
+            def main(): Unit @io = {
+              println(show(stringLength("natsu")))
+              println(show(stringCharAt("natsu", 0)))
+              println(stringSubstring("natsu", 1, 4))
+              println(show(stringIndexOf("natsu", "tsu")))
+              println(show(stringIndexOf("natsu", "xyz")))
+              println(show(stringStartsWith("natsu", "na")))
+              println(show(stringEndsWith("natsu", "su")))
+              println(stringUpperCase("Natsu") + stringLowerCase("NATSU"))
+              println("[" + stringTrim("  natsu  ") + "]")
+              println(show(stringCompare("a", "b")))
+              println(show(charCode('A')))
+              println(show(charFromCode(97)))
+              println("count " + show(3))
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test
     fun `calls sibling methods without a receiver`() {
         assertBackendsAgree(
             """

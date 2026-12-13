@@ -1,0 +1,66 @@
+package dev.natsu.builtin
+
+import dev.natsu.type.ClosedRow
+import dev.natsu.type.Fresh
+import dev.natsu.type.RowLabel
+import dev.natsu.type.Scheme
+import dev.natsu.type.TConst
+import dev.natsu.type.TFun
+import dev.natsu.type.TVar
+import dev.natsu.type.Type
+
+/**
+ * A compiler builtin. The same [name] is the runtime method on both backends: `NatsuRuntime.<name>` on the
+ * JVM (Object arguments in, Object result out) and an entry in the interpreter's builtin table.
+ */
+class Builtin(
+    val name: String,
+    val arity: Int,
+    val withSpan: Boolean = false,
+    val scheme: (Fresh) -> Scheme,
+)
+
+object Builtins {
+    private val pure = ClosedRow(emptySet())
+    private val io = ClosedRow(setOf(RowLabel("io")))
+
+    private fun monomorphic(params: List<Type>, result: Type, row: ClosedRow): (Fresh) -> Scheme = { fresh ->
+        Scheme(emptyList(), emptyList(), TFun(params, result, row))
+    }
+
+    private fun polymorphic(build: (TVar) -> TFun): (Fresh) -> Scheme = { fresh ->
+        val variable = fresh.typeVar(0)
+        Scheme(listOf(variable), emptyList(), build(variable))
+    }
+
+    private fun string(name: String, arity: Int, result: Type, params: List<Type> = List(arity) { TConst("String") }) =
+        Builtin(name, arity, scheme = monomorphic(params, result, pure))
+
+    val all: List<Builtin> = listOf(
+        Builtin("println", 1, scheme = monomorphic(listOf(TConst("String")), TConst("Unit"), io)),
+        Builtin("print", 1, scheme = monomorphic(listOf(TConst("String")), TConst("Unit"), io)),
+        Builtin("readln", 0, scheme = monomorphic(emptyList(), TConst("String"), io)),
+        Builtin("panic", 1, withSpan = true, scheme = polymorphic { payload ->
+            TFun(listOf(payload), TConst("Nothing"), pure)
+        }),
+        Builtin("show", 1, scheme = polymorphic { value ->
+            TFun(listOf(value), TConst("String"), pure)
+        }),
+        string("stringLength", 1, TConst("Int")),
+        string("stringCharAt", 2, TConst("Char"), listOf(TConst("String"), TConst("Int"))),
+        string("stringSubstring", 3, TConst("String"), listOf(TConst("String"), TConst("Int"), TConst("Int"))),
+        string("stringIndexOf", 2, TConst("Int")),
+        string("stringStartsWith", 2, TConst("Bool")),
+        string("stringEndsWith", 2, TConst("Bool")),
+        string("stringUpperCase", 1, TConst("String")),
+        string("stringLowerCase", 1, TConst("String")),
+        string("stringTrim", 1, TConst("String")),
+        string("stringCompare", 2, TConst("Int")),
+        Builtin("charCode", 1, scheme = monomorphic(listOf(TConst("Char")), TConst("Int"), pure)),
+        Builtin("charFromCode", 1, scheme = monomorphic(listOf(TConst("Int")), TConst("Char"), pure)),
+    )
+
+    val byName: Map<String, Builtin> = all.associateBy { it.name }
+
+    val names: Set<String> = byName.keys
+}

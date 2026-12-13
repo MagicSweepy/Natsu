@@ -1,0 +1,138 @@
+namespace natsu.text
+
+using natsu.{None, Option, Some}
+using natsu.collection.{Cons, List, Nil}
+
+def length(value: String): Int @pure = stringLength(value)
+
+def isEmpty(value: String): Bool @pure = stringLength(value) == 0
+
+def isNotEmpty(value: String): Bool @pure = stringLength(value) != 0
+
+def charAt(value: String, index: Int): Option[Char] @pure =
+  if (index < 0 || index >= stringLength(value)) None else Some(stringCharAt(value, index))
+
+def charAtOr(value: String, index: Int, fallback: Char): Char @pure =
+  match (charAt(value, index)) {
+    case Some(found) -> found
+    case None -> fallback
+  }
+
+def substring(value: String, begin: Int, end: Int): Option[String] @pure =
+  if (begin < 0 || end < begin || end > stringLength(value)) None
+  else Some(stringSubstring(value, begin, end))
+
+def slice(value: String, begin: Int, end: Int): String @pure = {
+  let size = stringLength(value)
+  let from = if (begin < 0) 0 else if (begin > size) size else begin
+  let to = if (end < from) from else if (end > size) size else end
+  stringSubstring(value, from, to)
+}
+
+def take(value: String, count: Int): String @pure = slice(value, 0, count)
+
+def drop(value: String, count: Int): String @pure = slice(value, count, stringLength(value))
+
+def indexOf(value: String, needle: String): Option[Int] @pure = {
+  let found = stringIndexOf(value, needle)
+  if (found < 0) None else Some(found)
+}
+
+def indexOfFrom(value: String, needle: String, from: Int): Option[Int] @pure =
+  if (from < 0 || from > stringLength(value)) None
+  else match (indexOf(slice(value, from, stringLength(value)), needle)) {
+    case Some(found) -> Some(found + from)
+    case None -> None
+  }
+
+def contains(value: String, needle: String): Bool @pure = stringIndexOf(value, needle) >= 0
+
+def startsWith(value: String, prefix: String): Bool @pure = stringStartsWith(value, prefix)
+
+def endsWith(value: String, suffix: String): Bool @pure = stringEndsWith(value, suffix)
+
+def toUpperCase(value: String): String @pure = stringUpperCase(value)
+
+def toLowerCase(value: String): String @pure = stringLowerCase(value)
+
+def trim(value: String): String @pure = stringTrim(value)
+
+def compareTo(value: String, other: String): Int @pure = stringCompare(value, other)
+
+def reverse(value: String): String @pure = {
+  tailrec def loop(index: Int, acc: String): String =
+    if (index < 0) acc else loop(index - 1, acc + show(stringCharAt(value, index)))
+  loop(stringLength(value) - 1, "")
+}
+
+def repeat(value: String, count: Int): String @pure = {
+  tailrec def loop(remaining: Int, acc: String): String =
+    if (remaining <= 0) acc else loop(remaining - 1, acc + value)
+  loop(count, "")
+}
+
+def padStart(value: String, width: Int, filler: Char): String @pure =
+  repeat(show(filler), width - stringLength(value)) + value
+
+def padEnd(value: String, width: Int, filler: Char): String @pure =
+  value + repeat(show(filler), width - stringLength(value))
+
+def replace(value: String, target: String, replacement: String): String @pure =
+  if (isEmpty(target)) value else replaceFrom(value, target, replacement, 0, "")
+
+def replaceFrom(value: String, target: String, replacement: String, from: Int, acc: String): String @pure =
+  match (indexOfFrom(value, target, from)) {
+    case Some(found) ->
+      replaceFrom(value,
+                  target,
+                  replacement,
+                  found + stringLength(target),
+                  acc + slice(value, from, found) + replacement)
+    case None -> acc + slice(value, from, stringLength(value))
+  }
+
+def split(value: String, separator: String): List[String] @pure =
+  if (isEmpty(separator)) Cons(value, Nil) else splitFrom(value, separator, 0, Nil)
+
+def splitFrom(value: String, separator: String, from: Int, acc: List[String]): List[String] @pure =
+  match (indexOfFrom(value, separator, from)) {
+    case Some(found) ->
+      splitFrom(value, separator, found + stringLength(separator), Cons(slice(value, from, found), acc))
+    case None -> Cons(slice(value, from, stringLength(value)), acc).reverse()
+  }
+
+def lines(value: String): List[String] @pure = split(value, "\n")
+
+def chars(value: String): List[Char] @pure = charsFrom(value, 0, Nil)
+
+def charsFrom(value: String, index: Int, acc: List[Char]): List[Char] @pure =
+  if (index >= stringLength(value)) acc.reverse()
+  else charsFrom(value, index + 1, Cons(stringCharAt(value, index), acc))
+
+def isDigit(value: Char): Bool @pure = {
+  let code = charCode(value)
+  code >= 48 && code <= 57
+}
+
+def digitOf(value: Char): Option[Int] @pure = {
+  let code = charCode(value)
+  if (code < 48 || code > 57) None else Some(code - 48)
+}
+
+def parseDigits(value: String, position: Int, size: Int, sign: Int, acc: Int): Option[Int] @pure =
+  if (position >= size) Some(acc * sign)
+  else match (digitOf(stringCharAt(value, position))) {
+    case Some(digit) -> parseDigits(value, position + 1, size, sign, acc * 10 + digit)
+    case None -> None
+  }
+
+def toInt(value: String): Option[Int] @pure = {
+  let size = stringLength(value)
+  if (size == 0) None
+  else {
+    let first = stringCharAt(value, 0)
+    let start = if (first == '-' || first == '+') 1 else 0
+    let sign = if (first == '-') -1 else 1
+    if (start >= size) None else parseDigits(value, start, size, sign, 0)
+  }
+}

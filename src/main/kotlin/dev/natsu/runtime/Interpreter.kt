@@ -1,5 +1,6 @@
 package dev.natsu.runtime
 
+import dev.natsu.builtin.Builtins
 import dev.natsu.core.CSelfAtom
 import dev.natsu.core.CArgument
 import dev.natsu.core.CApply
@@ -168,20 +169,44 @@ class Interpreter(private var program: CoreProgram,
         if (builtinsReady)
             return
         builtinsReady = true
-        globals["println"] = VBuiltin("println", 1) { values ->
-            out.println(render(values.first()))
-            VUnit
+        Builtins.all.forEach { builtin ->
+            globals[builtin.name] = VBuiltin(builtin.name, builtin.arity, builtinImplementation(builtin.name))
         }
-        globals["print"] = VBuiltin("print", 1) { values ->
-            out.print(render(values.first()))
-            VUnit
+    }
+
+    private fun builtinImplementation(name: String): (List<Value>) -> Value = when (name) {
+        "println"          -> { values -> out.println(render(values.first())); VUnit }
+        "print"            -> { values -> out.print(render(values.first())); VUnit }
+        "readln"           -> { _ -> VString(input.readLine() ?: "") }
+        "panic"            -> { values -> throw RuntimeError("panic: ${render(values.first())}") }
+        "show"             -> { values -> VString(render(values.first())) }
+        "stringLength"     -> { values -> VInt(string(values[0]).length.toLong()) }
+        "stringCharAt"     -> { values -> VChar(string(values[0])[index(values[1], string(values[0]).length)]) }
+        "stringSubstring"  -> { values ->
+            val text = string(values[0])
+            VString(text.substring(index(values[1], text.length), index(values[2], text.length)))
         }
-        globals["readln"] = VBuiltin("readln", 0) {
-            VString(input.readLine() ?: "")
+        "stringIndexOf"    -> { values -> VInt(string(values[0]).indexOf(string(values[1])).toLong()) }
+        "stringStartsWith" -> { values -> VBool(string(values[0]).startsWith(string(values[1]))) }
+        "stringEndsWith"   -> { values -> VBool(string(values[0]).endsWith(string(values[1]))) }
+        "stringUpperCase"  -> { values -> VString(string(values[0]).uppercase()) }
+        "stringLowerCase"  -> { values -> VString(string(values[0]).lowercase()) }
+        "stringTrim"       -> { values -> VString(string(values[0]).trim()) }
+        "stringCompare"    -> { values -> VInt(string(values[0]).compareTo(string(values[1])).toLong()) }
+        "charCode"         -> { values -> VInt((values[0] as VChar).value.code.toLong()) }
+        "charFromCode"     -> { values -> VChar(((values[0] as VInt).value.toInt()).toChar()) }
+        else               -> throw IllegalStateException("Builtin '$name' has no interpreter implementation")
+    }
+
+    private fun string(value: Value): String = (value as? VString)?.value
+        ?: throw RuntimeError("Expected a string, found ${render(value)}")
+
+    private fun index(value: Value, length: Int): Int {
+        val index = (value as VInt).value.toInt()
+        if (index < 0 || index > length) {
+            throw RuntimeError("String index $index is out of bounds (length $length)")
         }
-        globals["panic"] = VBuiltin("panic", 1) { values ->
-            throw RuntimeError("panic: ${render(values.first())}")
-        }
+        return index
     }
 
     private fun prepareEffects() {

@@ -77,7 +77,7 @@ import dev.natsu.backend.ir.UnitAtom
 import dev.natsu.backend.ir.VarAtom
 import dev.natsu.backend.ir.VariablePatternTerm
 import dev.natsu.backend.ir.WildcardPatternTerm
-import dev.natsu.core.CSelfAtom
+import dev.natsu.builtin.Builtins
 import dev.natsu.core.CApply
 import dev.natsu.core.CArgument
 import dev.natsu.core.CAtom
@@ -112,6 +112,7 @@ import dev.natsu.core.CObjectLiteral
 import dev.natsu.core.CPattern
 import dev.natsu.core.CSeq
 import dev.natsu.core.CSelect
+import dev.natsu.core.CSelfAtom
 import dev.natsu.core.CStateGet
 import dev.natsu.core.CStateLet
 import dev.natsu.core.CStateSet
@@ -190,7 +191,7 @@ class CpsLowering(private val program: CoreProgram) {
         }
     }
 
-    private val builtins = setOf("println", "print", "readln", "panic")
+    private val builtins = Builtins.names
     private val effectOperations: Set<String> = linkedSetOf<String>().also { operations ->
         program.effects.forEach { effect -> effect.operations.forEach { operations.add(it.name) } }
     }

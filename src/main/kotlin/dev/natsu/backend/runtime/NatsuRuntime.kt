@@ -22,20 +22,66 @@ object NatsuRuntime {
     }
 
     @JvmStatic
-    fun readln(): String {
+    fun readln(): Any? {
         val current = reader ?: BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8)).also { reader = it }
         return current.readLine() ?: ""
     }
 
     @JvmStatic
-    fun print(value: Any?) {
+    fun print(value: Any?): Any? {
         System.out.print(render(value))
+        return null
     }
 
     @JvmStatic
-    fun println(value: Any?) {
+    fun println(value: Any?): Any? {
         System.out.println(render(value))
+        return null
     }
+
+    @JvmStatic
+    fun show(value: Any?): Any? = render(value)
+
+    @JvmStatic
+    fun stringLength(value: Any?): Any? = string(value).length.toLong()
+
+    @JvmStatic
+    fun stringCharAt(value: Any?, index: Any?): Any? = string(value)[index(index, string(value).length)]
+
+    @JvmStatic
+    fun stringSubstring(value: Any?, begin: Any?, end: Any?): Any? {
+        val text = string(value)
+        val from = index(begin, text.length)
+        val to = index(end, text.length)
+        return text.substring(from, to)
+    }
+
+    @JvmStatic
+    fun stringIndexOf(value: Any?, needle: Any?): Any? = string(value).indexOf(string(needle)).toLong()
+
+    @JvmStatic
+    fun stringStartsWith(value: Any?, prefix: Any?): Any? = string(value).startsWith(string(prefix))
+
+    @JvmStatic
+    fun stringEndsWith(value: Any?, suffix: Any?): Any? = string(value).endsWith(string(suffix))
+
+    @JvmStatic
+    fun stringUpperCase(value: Any?): Any? = string(value).uppercase()
+
+    @JvmStatic
+    fun stringLowerCase(value: Any?): Any? = string(value).lowercase()
+
+    @JvmStatic
+    fun stringTrim(value: Any?): Any? = string(value).trim()
+
+    @JvmStatic
+    fun stringCompare(value: Any?, other: Any?): Any? = string(value).compareTo(string(other)).toLong()
+
+    @JvmStatic
+    fun charCode(value: Any?): Any? = (value as Char).code.toLong()
+
+    @JvmStatic
+    fun charFromCode(value: Any?): Any? = (value as Number).toInt().toChar()
 
     @JvmStatic
     fun noMatch(): Any? = noMatch(null, 0, 0)
@@ -160,6 +206,17 @@ object NatsuRuntime {
 
     private fun asBool(value: Any?): Boolean = value as? Boolean
         ?: throw IllegalStateException("Expected a boolean, found $value")
+
+    private fun string(value: Any?): String = value as? String
+        ?: throw IllegalStateException("Expected a string, found $value")
+
+    private fun index(value: Any?, length: Int): Int {
+        val index = asLong(value).toInt()
+        if (index < 0 || index > length) {
+            throw NatsuRuntimeException("String index $index is out of bounds (length $length)", null, 0, 0)
+        }
+        return index
+    }
 
     private fun compare(left: Any?, right: Any?): Int = when {
         left is Long && right is Long       -> left.compareTo(right)

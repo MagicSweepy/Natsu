@@ -1,5 +1,6 @@
 package dev.natsu.scope
 
+import dev.natsu.builtin.Builtins
 import dev.natsu.diagnostic.DiagnosticPool
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.AssignExpr
@@ -86,7 +87,7 @@ class Resolver(private val source: SourceFile,
     private companion object {
         const val RESUME = "resume"
 
-        val BUILTIN_VALUES = setOf("println", "print", "readln", "panic")
+        val BUILTIN_VALUES = Builtins.names
         val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
         val PRELUDE_TYPES = setOf("List")
         val BUILTIN_EFFECTS = setOf("io", "exn")

@@ -24,6 +24,8 @@ import dev.natsu.backend.ir.BinaryOperatorPrim
 import dev.natsu.backend.ir.BoolAtom
 import dev.natsu.backend.ir.BoxAtom
 import dev.natsu.backend.ir.BuiltinCall
+import dev.natsu.builtin.Builtin
+import dev.natsu.builtin.Builtins
 import dev.natsu.backend.ir.CallTarget
 import dev.natsu.backend.ir.CallTerm
 import dev.natsu.backend.ir.CastAtom
@@ -2596,24 +2598,20 @@ class JvmCodegen(private val program: CpsProgram) {
         context: Context,
         span: Span?,
     ) {
-        when (target.name) {
-            "println" -> {
-                arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeStatic(Refs.println)
-                visitor.pushNull()
-            }
-            "print" -> {
-                arguments.forEach { emitBoxed(visitor, it, context) }
-                visitor.invokeStatic(Refs.print)
-                visitor.pushNull()
-            }
-            "readln" -> visitor.invokeStatic(Refs.readln)
-            "panic" -> {
-                arguments.forEach { emitBoxed(visitor, it, context) }
-                emitSpan(visitor, span, context.namespace)
-                visitor.invokeStatic(Refs.panic)
-            }
+        val builtin = Builtins.byName[target.name]
+            ?: throw JvmBackendException("Unknown builtin '${target.name}'", span)
+        if (arguments.size != builtin.arity) {
+            throw JvmBackendException("Builtin '${target.name}' expects ${builtin.arity} argument(s)", span)
         }
+        arguments.forEach { emitBoxed(visitor, it, context) }
+        if (builtin.withSpan) emitSpan(visitor, span, context.namespace)
+        visitor.invokeStatic(builtinRef(builtin))
+    }
+
+    private fun builtinRef(builtin: Builtin): MethodRef {
+        val params = List(builtin.arity) { Types.Object } +
+            if (builtin.withSpan) listOf(Types.String, Types.Int, Types.Int) else emptyList()
+        return MethodRef(InternalName(RUNTIME), builtin.name, MethodDescriptor.of(Types.Object, params))
     }
 
     private fun emitAtom(visitor: CodeEmitter, atom: Atom, context: Context) {
@@ -2747,7 +2745,8 @@ class JvmCodegen(private val program: CpsProgram) {
         if (kind != null) emitUnbox(visitor, kind)
     }
 
-    // Loads a variable as a boxed object, materializing and caching the box when only a raw slot is current.
+    // Loads a variable as a boxed object, boxing the raw slot on demand. The box is never cached: a
+    // cached box stored inside a branch would be read by a sibling branch that never stored it.
     private fun loadBoxed(visitor: CodeEmitter, name: String, context: Context) {
         val kind = context.primitiveKinds[name]
         val rawSlot = context.primitiveSlots[name]
@@ -2755,9 +2754,6 @@ class JvmCodegen(private val program: CpsProgram) {
         if (kind != null && rawSlot != null && name !in context.boxedNames) {
             emitPrimitiveSlotLoad(visitor, kind, rawSlot)
             boxPrimitive(visitor, kind)
-            visitor.dup()
-            visitor.store(slot, TypeDescriptor.Object)
-            context.boxedNames.add(name)
             return
         }
         visitor.load(slot, TypeDescriptor.Object)
@@ -3340,10 +3336,6 @@ private object Refs {
     val equal: MethodRef = runtime("equal", MethodDescriptor.of(Types.Object, Types.Object, Types.Object))
     val valuesEqual: MethodRef = runtime("valuesEqual", MethodDescriptor.of(Types.Boolean, Types.Object, Types.Object))
     val render: MethodRef = runtime("render", MethodDescriptor.of(Types.String, Types.Object))
-    val println: MethodRef = runtime("println", MethodDescriptor.void(Types.Object))
-    val print: MethodRef = runtime("print", MethodDescriptor.void(Types.Object))
-    val readln: MethodRef = runtime("readln", MethodDescriptor.of(Types.String))
-    val panic: MethodRef = runtime("panic", MethodDescriptor.of(Types.Object, Types.Object, Types.String, Types.Int, Types.Int))
 
     val contInit: MethodRef = MethodRef(InternalName("dev/natsu/backend/runtime/Cont"), "<init>", MethodDescriptor.void(Types.Frame, Types.Cont))
     val contNext: FieldRef = FieldRef(InternalName("dev/natsu/backend/runtime/Cont"), "next", Types.Cont)
