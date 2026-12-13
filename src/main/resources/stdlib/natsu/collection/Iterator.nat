@@ -1,0 +1,51 @@
+namespace natsu.collection
+
+using natsu.{None, Option, Some}
+
+enum Iterator[A] { self =>
+  case Done
+  case Next(value: A, rest: Iterator[A])
+
+  def isEmpty(): Bool @pure =
+    match (self) {
+      case Done -> true
+      case Next(value, rest) -> false
+    }
+
+  def next(): Option[(A, Iterator[A])] @pure =
+    match (self) {
+      case Done -> None
+      case Next(value, rest) -> Some((value, rest))
+    }
+
+  def size(): Int @pure =
+    match (self) {
+      case Done -> 0
+      case Next(value, rest) -> 1 + rest.size()
+    }
+
+  def toList(): List[A] @pure =
+    match (self) {
+      case Done -> Nil
+      case Next(value, rest) -> Cons(value, rest.toList())
+    }
+
+  def map[B](f: (A) -> B): Iterator[B] @pure =
+    match (self) {
+      case Done -> Done
+      case Next(value, rest) -> Next(f(value), rest.map(f))
+    }
+
+  def filter(p: (A) -> Bool): Iterator[A] @pure =
+    match (self) {
+      case Done -> Done
+      case Next(value, rest) -> if (p(value)) Next(value, rest.filter(p)) else rest.filter(p)
+    }
+
+  def take(count: Int): Iterator[A] @pure =
+    if (count <= 0) Done
+    else match (self) {
+      case Done -> Done
+      case Next(value, rest) -> Next(value, rest.take(count - 1))
+    }
+}

@@ -1,0 +1,172 @@
+namespace natsu.collection
+
+using natsu.{Applicative, Foldable, Functor, Monad, None, Option, Some}
+
+enum List[A] { self =>
+  case Nil
+  case Cons(head: A, tail: List[A])
+
+  def isEmpty(): Bool @pure =
+    match (self) {
+      case Nil -> true
+      case Cons(value, rest) -> false
+    }
+
+  def length(): Int @pure =
+    match (self) {
+      case Nil -> 0
+      case Cons(value, rest) -> 1 + rest.length()
+    }
+
+  def head(): Option[A] @pure =
+    match (self) {
+      case Nil -> None
+      case Cons(value, rest) -> Some(value)
+    }
+
+  def tail(): List[A] @pure =
+    match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> rest
+    }
+
+  def getOrElse(index: Int, fallback: A): A @pure =
+    if (index < 0) fallback
+    else match (self) {
+      case Nil -> fallback
+      case Cons(value, rest) -> if (index == 0) value else rest.getOrElse(index - 1, fallback)
+    }
+
+  def concat(right: List[A]): List[A] @pure =
+    match (self) {
+      case Nil -> right
+      case Cons(value, rest) -> Cons(value, rest.concat(right))
+    }
+
+  def map[B](f: (A) -> B): List[B] @pure =
+    match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> Cons(f(value), rest.map(f))
+    }
+
+  def filter(p: (A) -> Bool): List[A] @pure =
+    match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> if (p(value)) Cons(value, rest.filter(p)) else rest.filter(p)
+    }
+
+  def find(p: (A) -> Bool): Option[A] @pure =
+    match (self) {
+      case Nil -> None
+      case Cons(value, rest) -> if (p(value)) Some(value) else rest.find(p)
+    }
+
+  def exists(p: (A) -> Bool): Bool @pure =
+    match (self) {
+      case Nil -> false
+      case Cons(value, rest) -> p(value) || rest.exists(p)
+    }
+
+  def forAll(p: (A) -> Bool): Bool @pure =
+    match (self) {
+      case Nil -> true
+      case Cons(value, rest) -> p(value) && rest.forAll(p)
+    }
+
+  def count(p: (A) -> Bool): Int @pure =
+    match (self) {
+      case Nil -> 0
+      case Cons(value, rest) -> (if (p(value)) 1 else 0) + rest.count(p)
+    }
+
+  def foldLeft[B](init: B, f: (B, A) -> B): B @pure =
+    match (self) {
+      case Nil -> init
+      case Cons(value, rest) -> rest.foldLeft(f(init, value), f)
+    }
+
+  def foldRight[B](init: B, f: (A, B) -> B): B @pure =
+    match (self) {
+      case Nil -> init
+      case Cons(value, rest) -> f(value, rest.foldRight(init, f))
+    }
+
+  def reverse(): List[A] @pure = self.reverseOnto(Nil)
+
+  private def reverseOnto(acc: List[A]): List[A] @pure =
+    match (self) {
+      case Nil -> acc
+      case Cons(value, rest) -> rest.reverseOnto(Cons(value, acc))
+    }
+
+  def take(count: Int): List[A] @pure =
+    if (count <= 0) Nil
+    else match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> Cons(value, rest.take(count - 1))
+    }
+
+  def drop(count: Int): List[A] @pure =
+    if (count <= 0) self
+    else match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> rest.drop(count - 1)
+    }
+
+  def iterator(): Iterator[A] @pure =
+    match (self) {
+      case Nil -> Done
+      case Cons(value, rest) -> Next(value, rest.iterator())
+    }
+}
+
+object ListFunctor :: Functor[List] {
+  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+}
+
+object ListFoldable :: Foldable[List] {
+  override def foldLeft[A, B](fa: List[A], init: B, f: (B, A) -> B): B @pure = fa.foldLeft(init, f)
+}
+
+object ListApplicative :: Applicative[List] {
+  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+
+  override def point[A](value: A): List[A] @pure = Cons(value, Nil)
+
+  override def ap[A, B](ff: List[(A) -> B], fa: List[A]): List[B] @pure =
+    match (ff) {
+      case Nil -> Nil
+      case Cons(f, rest) -> fa.map(f).concat(ListApplicative.ap(rest, fa))
+    }
+}
+
+object ListMonad :: Monad[List] {
+  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+
+  override def point[A](value: A): List[A] @pure = Cons(value, Nil)
+
+  override def ap[A, B](ff: List[(A) -> B], fa: List[A]): List[B] @pure =
+    match (ff) {
+      case Nil -> Nil
+      case Cons(f, rest) -> fa.map(f).concat(ListMonad.ap(rest, fa))
+    }
+
+  override def flatMap[A, B](fa: List[A], f: (A) -> List[B]): List[B] @pure =
+    match (fa) {
+      case Nil -> Nil
+      case Cons(value, rest) -> f(value).concat(ListMonad.flatMap(rest, f))
+    }
+}
+
+def of1[A](value: A): List[A] = Cons(value, Nil)
+
+def of2[A](first: A, second: A): List[A] = Cons(first, Cons(second, Nil))
+
+def of3[A](first: A, second: A, third: A): List[A] = Cons(first, Cons(second, Cons(third, Nil)))
+
+def range(from: Int, to: Int): List[Int] = {
+  tailrec def go(index: Int, acc: List[Int]): List[Int] =
+    if (index >= to) acc.reverse()
+    else go(index + 1, Cons(index, acc))
+  go(from, Nil)
+}

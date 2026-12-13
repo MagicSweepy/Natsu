@@ -1,0 +1,70 @@
+namespace natsu
+
+enum Result[A, E] { self =>
+  case Success(value: A)
+  case Failure(error: E)
+
+  def isSuccess(): Bool @pure =
+    match (self) {
+      case Success(value) -> true
+      case Failure(error) -> false
+    }
+
+  def isFailure(): Bool @pure = !isSuccess()
+
+  def getOrElse(fallback: A): A @pure =
+    match (self) {
+      case Success(value) -> value
+      case Failure(error) -> fallback
+    }
+
+  def toOption(): Option[A] @pure =
+    match (self) {
+      case Success(value) -> Some(value)
+      case Failure(error) -> None
+    }
+
+  def getError(): Option[E] @pure =
+    match (self) {
+      case Success(value) -> None
+      case Failure(error) -> Some(error)
+    }
+
+  def map[B](f: (A) -> B): Result[B, E] @pure =
+    match (self) {
+      case Success(value) -> Success(f(value))
+      case Failure(error) -> Failure(error)
+    }
+
+  def mapError[F](f: (E) -> F): Result[A, F] @pure =
+    match (self) {
+      case Success(value) -> Success(value)
+      case Failure(error) -> Failure(f(error))
+    }
+
+  def flatMap[B](f: (A) -> Result[B, E]): Result[B, E] @pure =
+    match (self) {
+      case Success(value) -> f(value)
+      case Failure(error) -> Failure(error)
+    }
+
+  def orElse(alternative: Result[A, E]): Result[A, E] @pure =
+    match (self) {
+      case Success(value) -> Success(value)
+      case Failure(error) -> alternative
+    }
+}
+
+expose ResultMonad[E]: Monad[[X] =>> Result[X, E]] {
+  def map[A, B](fa: Result[A, E], f: (A) -> B): Result[B, E] @pure = fa.map(f)
+
+  def point[A](value: A): Result[A, E] @pure = Success(value)
+
+  def ap[A, B](ff: Result[(A) -> B, E], fa: Result[A, E]): Result[B, E] @pure =
+    match (ff) {
+      case Success(f) -> fa.map(f)
+      case Failure(error) -> Failure(error)
+    }
+
+  def flatMap[A, B](fa: Result[A, E], f: (A) -> Result[B, E]): Result[B, E] @pure = fa.flatMap(f)
+}

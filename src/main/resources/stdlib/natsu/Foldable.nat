@@ -1,0 +1,30 @@
+namespace natsu
+
+trait Foldable[F[_]] {
+  def foldLeft[A, B](fa: F[A], init: B, f: (B, A) -> B): B @pure
+
+  def foldMap[A, B](fa: F[A], init: B, f: (A) -> B, combine: (B, B) -> B): B @pure =
+    foldLeft(fa, init, (acc, item) => combine(acc, f(item)))
+
+  def length[A](fa: F[A]): Int @pure = foldLeft(fa, 0, (acc, item) => acc + 1)
+
+  def isEmpty[A](fa: F[A]): Bool @pure = length(fa) == 0
+
+  def nonEmpty[A](fa: F[A]): Bool @pure = !isEmpty(fa)
+
+  def exists[A](fa: F[A], p: (A) -> Bool): Bool @pure =
+    foldLeft(fa, false, (found, item) => found || p(item))
+
+  def forAll[A](fa: F[A], p: (A) -> Bool): Bool @pure =
+    foldLeft(fa, true, (holds, item) => holds && p(item))
+
+  def count[A](fa: F[A], p: (A) -> Bool): Int @pure =
+    foldLeft(fa, 0, (acc, item) => if (p(item)) acc + 1 else acc)
+
+  def find[A](fa: F[A], p: (A) -> Bool): Option[A] @pure =
+    foldLeft(fa, None, (found, item) =>
+      match (found) {
+        case Some(value) -> Some(value)
+        case None -> if (p(item)) Some(item) else None
+      })
+}

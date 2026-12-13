@@ -1,0 +1,78 @@
+namespace natsu
+
+enum Option[A] { self =>
+  case Some(value: A)
+  case None
+
+  def isDefined(): Bool @pure =
+    match (self) {
+      case Some(value) -> true
+      case None -> false
+    }
+
+  def getOrElse(fallback: A): A @pure =
+    match (self) {
+      case Some(value) -> value
+      case None -> fallback
+    }
+
+  def orElse(alternative: Option[A]): Option[A] @pure =
+    match (self) {
+      case Some(value) -> Some(value)
+      case None -> alternative
+    }
+}
+
+object OptionFunctor :: Functor[Option] {
+  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
+    match (fa) {
+      case Some(value) -> Some(f(value))
+      case None -> None
+    }
+}
+
+object OptionFoldable :: Foldable[Option] {
+  override def foldLeft[A, B](fa: Option[A], init: B, f: (B, A) -> B): B @pure =
+    match (fa) {
+      case Some(value) -> f(init, value)
+      case None -> init
+    }
+}
+
+object OptionApplicative :: Applicative[Option] {
+  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
+    match (fa) {
+      case Some(value) -> Some(f(value))
+      case None -> None
+    }
+
+  override def point[A](value: A): Option[A] @pure = Some(value)
+
+  override def ap[A, B](ff: Option[(A) -> B], fa: Option[A]): Option[B] @pure =
+    match (ff) {
+      case Some(f) -> OptionFunctor.map(fa, f)
+      case None -> None
+    }
+}
+
+object OptionMonad :: Monad[Option] {
+  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
+    match (fa) {
+      case Some(value) -> Some(f(value))
+      case None -> None
+    }
+
+  override def point[A](value: A): Option[A] @pure = Some(value)
+
+  override def ap[A, B](ff: Option[(A) -> B], fa: Option[A]): Option[B] @pure =
+    match (ff) {
+      case Some(f) -> OptionFunctor.map(fa, f)
+      case None -> None
+    }
+
+  override def flatMap[A, B](fa: Option[A], f: (A) -> Option[B]): Option[B] @pure =
+    match (fa) {
+      case Some(value) -> f(value)
+      case None -> None
+    }
+}
