@@ -1670,6 +1670,43 @@ class TypeCheckTest {
     }
 
     @Test
+    fun `infers type constructor arguments from a supertrait dictionary`() {
+        val result = check(
+            """
+            trait Functor[F[_]] {
+              def map[A, B](fa: F[A], f: (A) -> B): F[B] @pure
+            }
+
+            trait Monad[F[_]] :: Functor[F] {
+              override def map[A, B](fa: F[A], f: (A) -> B): F[B] @pure
+              def point[A](value: A): F[A] @pure
+            }
+
+            enum Box[A] {
+              case Empty
+              case Full(value: A)
+            }
+
+            object BoxMonad :: Monad[Box] {
+              override def map[A, B](fa: Box[A], f: (A) -> B): Box[B] @pure =
+                match (fa) {
+                  case Empty -> Empty
+                  case Full(value) -> Full(f(value))
+                }
+
+              override def point[A](value: A): Box[A] @pure = Full(value)
+            }
+
+            def widen[F[_]](dict: Functor[F], value: F[Int]): F[Int] @pure = dict.map(value, (x) => x + 1)
+
+            def viaMonad(value: Box[Int]): Box[Int] @pure = widen(BoxMonad, value)
+            """.trimIndent(),
+        )
+
+        assertNoErrors(result)
+    }
+
+    @Test
     fun `accepts trait default methods`() {
         val result = check(
             """

@@ -1871,6 +1871,25 @@ class TypeChecker(private val universe: TypeUniverse,
         return false
     }
 
+    private fun parentInstantiation(actual: Type, expectedName: String): Type? =
+        parentInstantiation(actual, expectedName, hashSetOf())
+
+    private fun parentInstantiation(actual: Type, expectedName: String, visited: MutableSet<String>): Type? {
+        val actualType = TypeOps.prune(actual)
+        val actualName = typeNameOf(actualType) ?: return null
+        if (actualName == expectedName)
+            return actualType
+        if (!visited.add(actualName))
+            return null
+        val arguments = argumentsOf(actualType)
+        val parameters = typeParametersOf(actualName)
+        parentsOf(actualName).forEach { parent ->
+            val substituted = TypeOps.substitute(parent, parameterMap(parameters, arguments), emptyMap())
+            parentInstantiation(substituted, expectedName, visited)?.let { return it }
+        }
+        return null
+    }
+
     private fun sameTypeArguments(left: Type, right: Type): Boolean {
         val leftType = TypeOps.prune(left)
         val rightType = TypeOps.prune(right)
@@ -1925,6 +1944,10 @@ class TypeChecker(private val universe: TypeUniverse,
                 val expectedName = typeNameOf(expectedType)
                 if (actualName != null && expectedName != null &&
                     actualName != expectedName && isSubtype(actualType, expectedType)) {
+                    // Bind type variables from the matching supertype, e.g. Functor[F] <- Monad[[X] =>> Result[X, E]].
+                    parentInstantiation(actualType, expectedName)?.let { instantiation ->
+                        unifyAt(expectedType, instantiation, span)
+                    }
                     return
                 }
                 unifyAt(expectedType, actualType, span)
