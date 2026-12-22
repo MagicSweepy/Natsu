@@ -8,13 +8,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class StdlibTest {
-    private fun assertAgree(name: String) {
+    private fun assertAgree(name: String, input: String = "") {
         val driver = TestPlatform.fixture("stdlib/$name.nat")
         val expected = TestPlatform.fixture("stdlib/$name.out").replace("\r\n", "\n")
         val loaded = Frontend(ModuleLoader()::read).load(SourceFile("$name.nat", driver))
         TestPlatform.assertNoErrors(loaded)
-        val interpreted = TestPlatform.runLoaded(loaded)
-        val compiled = TestPlatform.runJvmProgram(loaded.program, loaded.rootMain)
+        val interpreted = TestPlatform.runLoaded(loaded, input)
+        val compiled = TestPlatform.runJvmProgram(loaded.program, loaded.rootMain, input)
         assertEquals(interpreted.output, compiled.output, "backend mismatch in $name")
         assertEquals(expected, compiled.output, "output mismatch in $name")
     }
@@ -51,6 +51,9 @@ class StdlibTest {
 
     @Test
     fun `result functor and foldable`() = assertAgree("result_functor_foldable")
+
+    @Test
+    fun `console input and output`() = assertAgree("console", "Alice\n")
 
     @Test
     fun `string utilities`() = assertAgree("string_utilities")

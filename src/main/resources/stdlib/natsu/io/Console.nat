@@ -1,0 +1,15 @@
+namespace natsu.io
+
+private def writeText(value: String): Unit @io = print(value)
+
+private def writeLine(value: String): Unit @io = println(value)
+
+private def readLineText(): String @io = readln()
+
+object Console {
+  def print[A](value: A): Unit @io = writeText(show(value))
+
+  def println[A](value: A): Unit @io = writeLine(show(value))
+
+  def readln(): String @io = readLineText()
+}

@@ -1,0 +1,11 @@
+namespace app
+
+using natsu.io.Console
+
+def main(): Unit @io = {
+  Console.print("hello ")
+  Console.println("natsu")
+  Console.println(42)
+  let name = Console.readln()
+  Console.println(name)
+}
