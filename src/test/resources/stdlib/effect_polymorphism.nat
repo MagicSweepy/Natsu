@@ -1,0 +1,47 @@
+namespace app
+
+using natsu.{Option, OptionFunctor, OptionMonad, Some}
+using natsu.collection.{List, ListFoldable, ListFunctor, ListMonad, of2}
+
+effect tick {
+  def tick(): Unit
+}
+
+def bump(x: Int): Int @tick = {
+  tick()
+  x + 1
+}
+
+def listMapping(): List[Int] = handle {
+  ListFunctor.map(of2(1, 2), (x) => bump(x))
+} with {
+  tick() -> resume(())
+}
+
+def optionMapping(): Option[Int] = handle {
+  OptionFunctor.map(Some(10), (x) => bump(x))
+} with {
+  tick() -> resume(())
+}
+
+def listFlatMapping(): List[Int] = handle {
+  ListMonad.flatMap(of2(1, 2), (x) => {
+    tick()
+    of2(x, x * 10)
+  })
+} with {
+  tick() -> resume(())
+}
+
+def folding(): Int = handle {
+  ListFoldable.foldLeft(of2(1, 2), 0, (acc, x) => {
+    tick()
+    acc + x
+  })
+} with {
+  tick() -> resume(())
+}
+
+def main(): Unit @io = {
+  println("${listMapping()} ${optionMapping()} ${listFlatMapping()} ${folding()}")
+}

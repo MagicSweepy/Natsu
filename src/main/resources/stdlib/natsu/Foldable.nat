@@ -1,9 +1,9 @@
 namespace natsu
 
 trait Foldable[F[_]] {
-  def foldLeft[A, B](fa: F[A], init: B, f: (B, A) -> B): B @pure
+  def foldLeft[A, B, E](fa: F[A], init: B, f: (B, A) -> B @E): B @E
 
-  def foldMap[A, B](fa: F[A], init: B, f: (A) -> B, combine: (B, B) -> B): B @pure =
+  def foldMap[A, B, E](fa: F[A], init: B, f: (A) -> B @E, combine: (B, B) -> B @E): B @E =
     foldLeft(fa, init, (acc, item) => combine(acc, f(item)))
 
   def length[A](fa: F[A]): Int @pure = foldLeft(fa, 0, (acc, item) => acc + 1)
@@ -12,16 +12,16 @@ trait Foldable[F[_]] {
 
   def nonEmpty[A](fa: F[A]): Bool @pure = !isEmpty(fa)
 
-  def exists[A](fa: F[A], p: (A) -> Bool): Bool @pure =
+  def exists[A, E](fa: F[A], p: (A) -> Bool @E): Bool @E =
     foldLeft(fa, false, (found, item) => found || p(item))
 
-  def forAll[A](fa: F[A], p: (A) -> Bool): Bool @pure =
+  def forAll[A, E](fa: F[A], p: (A) -> Bool @E): Bool @E =
     foldLeft(fa, true, (holds, item) => holds && p(item))
 
-  def count[A](fa: F[A], p: (A) -> Bool): Int @pure =
+  def count[A, E](fa: F[A], p: (A) -> Bool @E): Int @E =
     foldLeft(fa, 0, (acc, item) => if (p(item)) acc + 1 else acc)
 
-  def find[A](fa: F[A], p: (A) -> Bool): Option[A] @pure =
+  def find[A, E](fa: F[A], p: (A) -> Bool @E): Option[A] @E =
     foldLeft(fa, None, (found, item) =>
       match (found) {
         case Some(value) -> Some(value)

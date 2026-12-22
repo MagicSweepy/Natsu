@@ -43,55 +43,55 @@ enum List[A] { self =>
       case Cons(value, rest) -> Cons(value, rest.concat(right))
     }
 
-  def map[B](f: (A) -> B): List[B] @pure =
+  def map[B, E](f: (A) -> B @E): List[B] @E =
     match (self) {
       case Nil -> Nil
       case Cons(value, rest) -> Cons(f(value), rest.map(f))
     }
 
-  def flatMap[B](f: (A) -> List[B]): List[B] @pure =
+  def flatMap[B, E](f: (A) -> List[B] @E): List[B] @E =
     match (self) {
       case Nil -> Nil
       case Cons(value, rest) -> f(value).concat(rest.flatMap(f))
     }
 
-  def filter(p: (A) -> Bool): List[A] @pure =
+  def filter(p: (A) -> Bool @E): List[A] @E =
     match (self) {
       case Nil -> Nil
       case Cons(value, rest) -> if (p(value)) Cons(value, rest.filter(p)) else rest.filter(p)
     }
 
-  def find(p: (A) -> Bool): Option[A] @pure =
+  def find(p: (A) -> Bool @E): Option[A] @E =
     match (self) {
       case Nil -> None
       case Cons(value, rest) -> if (p(value)) Some(value) else rest.find(p)
     }
 
-  def exists(p: (A) -> Bool): Bool @pure =
+  def exists(p: (A) -> Bool @E): Bool @E =
     match (self) {
       case Nil -> false
       case Cons(value, rest) -> p(value) || rest.exists(p)
     }
 
-  def forAll(p: (A) -> Bool): Bool @pure =
+  def forAll(p: (A) -> Bool @E): Bool @E =
     match (self) {
       case Nil -> true
       case Cons(value, rest) -> p(value) && rest.forAll(p)
     }
 
-  def count(p: (A) -> Bool): Int @pure =
+  def count(p: (A) -> Bool @E): Int @E =
     match (self) {
       case Nil -> 0
       case Cons(value, rest) -> (if (p(value)) 1 else 0) + rest.count(p)
     }
 
-  def foldLeft[B](init: B, f: (B, A) -> B): B @pure =
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
     match (self) {
       case Nil -> init
       case Cons(value, rest) -> rest.foldLeft(f(init, value), f)
     }
 
-  def foldRight[B](init: B, f: (A, B) -> B): B @pure =
+  def foldRight[B, E](init: B, f: (A, B) -> B @E): B @E =
     match (self) {
       case Nil -> init
       case Cons(value, rest) -> f(value, rest.foldRight(init, f))
@@ -127,15 +127,15 @@ enum List[A] { self =>
 }
 
 object ListFunctor :: Functor[List] {
-  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+  override def map[A, B, E](fa: List[A], f: (A) -> B @E): List[B] @E = fa.map(f)
 }
 
 object ListFoldable :: Foldable[List] {
-  override def foldLeft[A, B](fa: List[A], init: B, f: (B, A) -> B): B @pure = fa.foldLeft(init, f)
+  override def foldLeft[A, B, E](fa: List[A], init: B, f: (B, A) -> B @E): B @E = fa.foldLeft(init, f)
 }
 
 object ListApplicative :: Applicative[List] {
-  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+  override def map[A, B, E](fa: List[A], f: (A) -> B @E): List[B] @E = fa.map(f)
 
   override def point[A](value: A): List[A] @pure = Cons(value, Nil)
 
@@ -147,7 +147,7 @@ object ListApplicative :: Applicative[List] {
 }
 
 object ListMonad :: Monad[List] {
-  override def map[A, B](fa: List[A], f: (A) -> B): List[B] @pure = fa.map(f)
+  override def map[A, B, E](fa: List[A], f: (A) -> B @E): List[B] @E = fa.map(f)
 
   override def point[A](value: A): List[A] @pure = Cons(value, Nil)
 
@@ -157,7 +157,7 @@ object ListMonad :: Monad[List] {
       case Cons(f, rest) -> fa.map(f).concat(ListMonad.ap(rest, fa))
     }
 
-  override def flatMap[A, B](fa: List[A], f: (A) -> List[B]): List[B] @pure =
+  override def flatMap[A, B, E](fa: List[A], f: (A) -> List[B] @E): List[B] @E =
     fa.flatMap(f)
 }
 

@@ -744,55 +744,78 @@ class CpsLowering(private val program: CoreProgram) {
             }
         }
         val target = callTarget(expression.callee, expression.type, context, expression.span)
-        val byName = targetByName(target)
-        return lowerArguments(expression.arguments, byName, 0, context, emptyList()) { arguments ->
+        val parameters = targetParameters(target)
+        return lowerArguments(expression.arguments, parameters, 0, context, emptyList()) { arguments ->
             val result = freshName()
             CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))), expression.span)
         }
     }
 
-    private fun targetByName(target: CallTarget): List<Boolean>? = when (target) {
-        is StaticCall        -> functions[target.name]?.params?.map { it.byName }
-        is MethodCall        -> methodParameters(target.owner, target.name)?.map { it.byName }
-        is SuperCall         -> (target.traitOwner?.let { owner ->
-            traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
-        } ?: methodParameters(target.enclosing, target.name))?.map { it.byName }
-        is ClassConstruction -> classes[target.name]?.params?.map { it.byName }
-        is ExposeCall        -> exposes[target.name]?.params?.map { it.byName }
-        is ExposeLiteralCall -> target.literal.params.map { false }
+    private fun targetParameters(target: CallTarget): List<CpsParam>? = when (target) {
+        is StaticCall        -> functions[target.name]?.params?.map { CpsParam(it.name, it.type, it.byName) }
+        is MethodCall        -> methodParameters(target.owner, target.name)?.map { CpsParam(it.name, it.type, it.byName) }
+        is SuperCall         -> {
+            val traitParams = target.traitOwner?.let { owner ->
+                traits[owner]?.methods?.firstOrNull { it.name == target.name }?.params
+            }
+            traitParams?.map { CpsParam(it.name, it.type, it.byName) }
+                ?: methodParameters(target.enclosing, target.name)?.map { CpsParam(it.name, it.type, it.byName) }
+        }
+        is ClassConstruction -> classes[target.name]?.params?.map { CpsParam(it.name, it.type, it.byName) }
+        is ExposeCall        -> exposes[target.name]?.params?.map { CpsParam(it.name, it.type, it.byName) }
+        is ExposeLiteralCall -> target.literal.params.map { CpsParam(it.name, it.type, it.byName) }
         is EnumConstruction  -> enumCases.values
             .firstOrNull { it.enumName == target.enumName && it.tag == target.tag }
-            ?.case?.fields?.map { it.byName }
-        is FunctionCall      -> null
+            ?.case?.fields?.map { CpsParam(it.name, it.type, it.byName) }
+        is FunctionCall      -> (TypeOps.prune(target.callee.type) as? dev.natsu.type.TFun)
+            ?.params?.mapIndexed { index, type -> CpsParam("p$index", type) }
         is BuiltinCall       -> null
     }
 
     private fun lowerArguments(arguments: List<CArgument>,
-                               byName: List<Boolean>?,
+                               parameters: List<CpsParam>?,
                                index: Int,
                                context: Context,
                                values: List<Atom>,
                                cont: (List<Atom>) -> Term): Term {
         if (index == arguments.size) return cont(values)
         val next = index + 1
-        val deferred = byName?.getOrNull(index) == true
+        val parameter = parameters?.getOrNull(index)
+        val deferred = parameter?.byName == true
         return when (val argument = arguments[index]) {
             is CStrictArgument   -> {
                 val atom = lowerAtom(argument.atom, context)
-                val value = if (deferred) thunk(ReturnTerm(atom), argument.atom.type, context) else atom
-                lowerArguments(arguments, byName, next, context, values + value, cont)
+                val value = if (deferred) thunk(ReturnTerm(atom), argument.atom.type, context)
+                            else coerceArgument(atom, parameter?.type)
+                lowerArguments(arguments, parameters, next, context, values + value, cont)
             }
             is CDeferredArgument -> {
                 if (deferred) {
                     val value = thunk(lowerExpr(argument.expression, context), argument.expression.type, context)
-                    lowerArguments(arguments, byName, next, context, values + value, cont)
+                    lowerArguments(arguments, parameters, next, context, values + value, cont)
                 } else {
                     lower(argument.expression, context) { atom ->
-                        lowerArguments(arguments, byName, next, context, values + atom, cont)
+                        coerceArgument(atom, parameter?.type).let { coerced ->
+                            lowerArguments(arguments, parameters, next, context, values + coerced, cont)
+                        }
                     }
                 }
             }
         }
+    }
+
+    // Generic effect-polymorphic parameters compile as CPS; lift a direct function argument at the call site.
+    private fun coerceArgument(atom: Atom, expected: Type?): Atom {
+        val expectedType = expected?.let { TypeOps.prune(it) } as? dev.natsu.type.TFun ?: return atom
+        if (AbiAnalysis.of(expectedType.row) != Abi.CPS) return atom
+        val actualType = TypeOps.prune(atom.type) as? dev.natsu.type.TFun ?: return atom
+        if (AbiAnalysis.of(actualType.row) != Abi.DIRECT) return atom
+        val parameters = actualType.params.mapIndexed { index, type -> CpsParam("c$index", type) }
+        val result = freshName()
+        val body = CallTerm(FunctionCall(atom, Abi.DIRECT, actualType.result),
+                            parameters.map { VarAtom(it.name, it.type) },
+                            ContLam(result, ReturnTerm(VarAtom(result, actualType.result))))
+        return ClosureAtom(CpsClosure(freshName(), Abi.CPS, parameters, body, expectedType), expectedType)
     }
 
     private fun thunk(body: Term, type: Type, context: Context): Atom {

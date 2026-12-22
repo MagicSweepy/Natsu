@@ -347,6 +347,10 @@ class JvmCodegen(private val program: CpsProgram) {
             if (methodSignatures.containsKey(parentKey)) return parentKey
             current = classes[current]?.parent?.name
         }
+        traitWithMethod(owner, name)?.let { trait ->
+            val traitKey = methodKey(trait, name)
+            if (methodSignatures.containsKey(traitKey)) return traitKey
+        }
         return null
     }
 
@@ -400,6 +404,9 @@ class JvmCodegen(private val program: CpsProgram) {
             methodSignatures[methodKey(current, name)]?.let { return it }
             current = classes[current]?.parent?.name
         }
+        traitWithMethod(owner, name)?.let { trait ->
+            methodSignatures[methodKey(trait, name)]?.let { return it }
+        }
         return null
     }
 
@@ -416,9 +423,29 @@ class JvmCodegen(private val program: CpsProgram) {
             methodAbis[methodKey(current, name)]?.let { return it }
             current = classes[current]?.parent?.name
         }
-        traits[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.abi }
+        traitWithMethod(owner, name)?.let { trait ->
+            methodAbis[methodKey(trait, name)]?.let { return it }
+        }
         enums[owner]?.methods?.firstOrNull { it.name == name }?.let { return it.abi }
         return Abi.DIRECT
+    }
+
+    private fun traitWithMethod(owner: String, name: String): String? {
+        val starts = when {
+            owner in traits -> listOf(owner)
+            owner.endsWith("\$Object") -> objectDeclaration(owner)?.traits.orEmpty()
+            else -> classes[owner]?.traits ?: enums[owner]?.traits ?: emptyList()
+        }
+        val visited = hashSetOf<String>()
+        fun search(traitName: String): String? {
+            if (!visited.add(traitName)) return null
+            val trait = traits[traitName] ?: return null
+            if (trait.methods.any { it.name == name } || trait.abstractMethods.any { it.name == name }) return traitName
+            trait.parents.forEach { parent -> search(parent)?.let { return it } }
+            return null
+        }
+        starts.forEach { search(it)?.let { return it } }
+        return null
     }
 
     private fun moduleDeclarations(): List<ModuleDecl> {
@@ -1279,7 +1306,29 @@ class JvmCodegen(private val program: CpsProgram) {
             nextSlot += if (kind == PrimitiveKind.INT || kind == PrimitiveKind.DOUBLE) 2 else 1
             return slot
         }
+
+        fun snapshotScope(): ScopeSnapshot =
+            ScopeSnapshot(LinkedHashMap(slots), LinkedHashMap(primitiveSlots), LinkedHashMap(primitiveKinds),
+                          LinkedHashSet(boxedNames), nextSlot)
+
+        fun restoreScope(snapshot: ScopeSnapshot) {
+            slots.clear()
+            slots.putAll(snapshot.slots)
+            primitiveSlots.clear()
+            primitiveSlots.putAll(snapshot.primitiveSlots)
+            primitiveKinds.clear()
+            primitiveKinds.putAll(snapshot.primitiveKinds)
+            boxedNames.clear()
+            boxedNames.addAll(snapshot.boxedNames)
+            nextSlot = snapshot.nextSlot
+        }
     }
+
+    private data class ScopeSnapshot(val slots: Map<String, Int>,
+                                     val primitiveSlots: Map<String, Int>,
+                                     val primitiveKinds: Map<String, PrimitiveKind>,
+                                     val boxedNames: Set<String>,
+                                     val nextSlot: Int)
 
     private fun emitTerm(visitor: CodeEmitter, term: Term, context: Context, valueMode: Boolean) {
         when (term) {
@@ -1420,6 +1469,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val end = Label()
         term.branches.forEach { branch ->
             val next = Label()
+            val scope = context.snapshotScope()
             branch.pattern?.let { emitPattern(visitor, it, context, scrutinee, next) }
             branch.guard?.let { guard ->
                 emitTerm(visitor, guard, context, valueMode = true)
@@ -1429,6 +1479,7 @@ class JvmCodegen(private val program: CpsProgram) {
             emitTerm(visitor, branch.body, context, valueMode)
             if (valueMode) visitor.goto(end)
             visitor.markLabel(next)
+            context.restoreScope(scope)
         }
         emitSpan(visitor, term.span, context.namespace)
         visitor.invokeStatic(Refs.noMatch)
@@ -1620,6 +1671,7 @@ class JvmCodegen(private val program: CpsProgram) {
         visitor.store(scrutinee, TypeDescriptor.Object)
         term.branches.forEach { branch ->
             val next = Label()
+            val scope = context.snapshotScope()
             branch.pattern?.let { emitPattern(visitor, it, context, scrutinee, next) }
             branch.guard?.let { guard ->
                 emitCpsValueTerm(visitor, guard, context)
@@ -1628,6 +1680,7 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             emitCpsTerm(visitor, branch.body, context)
             visitor.markLabel(next)
+            context.restoreScope(scope)
         }
         emitSpan(visitor, term.span, context.namespace)
         visitor.invokeStatic(Refs.noMatchStep)
@@ -1724,7 +1777,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun thunkClass(target: CallTarget, count: Int, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing thunk owner (TODO)")
+        val owner = internal(enclosing.className ?: throw JvmBackendException("Missing thunk owner (TODO)"))
         val name = "$owner\$thunk${generatedCounter++}"
         val small = count <= 2
         generated[name] = classFile(
@@ -1901,7 +1954,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun continuationClass(body: Term, param: String, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing continuation owner (TODO)")
+        val owner = internal(enclosing.className ?: throw JvmBackendException("Missing continuation owner (TODO)"))
         val name = "$owner\$cont${generatedCounter++}"
         val context = nestedContext(name, enclosing, 2)
         val captured = LinkedHashMap(context.slots)
@@ -1947,7 +2000,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun actionClass(term: Term, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing action owner (TODO)")
+        val owner = internal(enclosing.className ?: throw JvmBackendException("Missing action owner (TODO)"))
         val name = "$owner\$action${generatedCounter++}"
         val context = nestedContext(name, enclosing, 2)
         val captured = LinkedHashMap(context.slots)
@@ -1988,7 +2041,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun clauseClass(clause: ClauseTerm, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing clause owner (TODO)")
+        val owner = internal(enclosing.className ?: throw JvmBackendException("Missing clause owner (TODO)"))
         val name = "$owner\$clause${generatedCounter++}"
         val context = nestedContext(name, enclosing, 4)
         val captured = LinkedHashMap(context.slots)
@@ -2116,7 +2169,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun closureClass(closure: CpsClosure, enclosing: Context): Context {
-        val owner = enclosing.className ?: throw JvmBackendException("Missing closure owner (TODO)")
+        val owner = internal(enclosing.className ?: throw JvmBackendException("Missing closure owner (TODO)"))
         val name = "$owner\$fn${generatedCounter++}"
         val direct = closure.abi == Abi.DIRECT
         val context = nestedContext(name, enclosing, if (direct) 2 else 3)

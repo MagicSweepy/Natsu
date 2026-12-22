@@ -1,0 +1,1 @@
+Cons(2, Cons(3, Nil)) Some(11) Cons(1, Cons(10, Cons(2, Cons(20, Nil)))) 3

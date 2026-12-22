@@ -1181,6 +1181,30 @@ class TypeCheckTest {
     }
 
     @Test
+    fun `checks effect polymorphic methods sharing a row variable`() {
+        val result = check(
+            """
+            trait Fold[F[_]] {
+              def foldMap[A, B, E](fa: F[A], init: B, f: (A) -> B @E, combine: (B, B) -> B @E): B @E
+            }
+
+            enum Box[A] {
+              case Wrap(value: A)
+            }
+
+            object BoxFold :: Fold[Box] {
+              override def foldMap[A, B, E](fa: Box[A], init: B, f: (A) -> B @E, combine: (B, B) -> B @E): B @E =
+                match (fa) {
+                  case Wrap(value) -> combine(init, f(value))
+                }
+            }
+            """.trimIndent(),
+        )
+
+        assertNoErrors(result)
+    }
+
+    @Test
     fun `checks handlers with several effects`() {
         val result = check(
             """

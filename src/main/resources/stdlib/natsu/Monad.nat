@@ -1,11 +1,11 @@
 namespace natsu
 
 trait Monad[F[_]] :: Applicative[F] {
-  override def map[A, B](fa: F[A], f: (A) -> B): F[B] @pure
+  override def map[A, B, E](fa: F[A], f: (A) -> B @E): F[B] @E
 
   override def point[A](value: A): F[A] @pure
 
   override def ap[A, B](ff: F[(A) -> B], fa: F[A]): F[B] @pure
 
-  def flatMap[A, B](fa: F[A], f: (A) -> F[B]): F[B] @pure
+  def flatMap[A, B, E](fa: F[A], f: (A) -> F[B] @E): F[B] @E
 }

@@ -30,13 +30,13 @@ enum Iterator[A] { self =>
       case Next(value, rest) -> Cons(value, rest.toList())
     }
 
-  def map[B](f: (A) -> B): Iterator[B] @pure =
+  def map[B, E](f: (A) -> B @E): Iterator[B] @E =
     match (self) {
       case Done -> Done
       case Next(value, rest) -> Next(f(value), rest.map(f))
     }
 
-  def filter(p: (A) -> Bool): Iterator[A] @pure =
+  def filter(p: (A) -> Bool @E): Iterator[A] @E =
     match (self) {
       case Done -> Done
       case Next(value, rest) -> if (p(value)) Next(value, rest.filter(p)) else rest.filter(p)
@@ -67,13 +67,13 @@ enum Iterator[A] { self =>
       case Next(value, rest) -> Next(value, rest.concat(other))
     }
 
-  def flatMap[B](f: (A) -> Iterator[B]): Iterator[B] @pure =
+  def flatMap[B, E](f: (A) -> Iterator[B] @E): Iterator[B] @E =
     match (self) {
       case Done -> Done
       case Next(value, rest) -> f(value).concat(rest.flatMap(f))
     }
 
-  def foldLeft[B](init: B, f: (B, A) -> B): B @pure =
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
     match (self) {
       case Done -> init
       case Next(value, rest) -> rest.foldLeft(f(init, value), f)

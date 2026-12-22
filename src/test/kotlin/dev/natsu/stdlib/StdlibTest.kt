@@ -53,6 +53,9 @@ class StdlibTest {
     fun `result functor and foldable`() = assertAgree("result_functor_foldable")
 
     @Test
+    fun `typeclass methods accept effectful functions`() = assertAgree("effect_polymorphism")
+
+    @Test
     fun `console input and output`() = assertAgree("console", "Alice\n")
 
     @Test

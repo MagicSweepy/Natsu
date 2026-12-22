@@ -16,6 +16,18 @@ enum Option[A] { self =>
       case None -> fallback
     }
 
+  def map[B, R](f: (A) -> B @R): Option[B] @R =
+    match (self) {
+      case Some(value) -> Some(f(value))
+      case None -> None
+    }
+
+  def flatMap[B, R](f: (A) -> Option[B] @R): Option[B] @R =
+    match (self) {
+      case Some(value) -> f(value)
+      case None -> None
+    }
+
   def orElse(alternative: Option[A]): Option[A] @pure =
     match (self) {
       case Some(value) -> Some(value)
@@ -24,15 +36,11 @@ enum Option[A] { self =>
 }
 
 object OptionFunctor :: Functor[Option] {
-  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
-    match (fa) {
-      case Some(value) -> Some(f(value))
-      case None -> None
-    }
+  override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
 }
 
 object OptionFoldable :: Foldable[Option] {
-  override def foldLeft[A, B](fa: Option[A], init: B, f: (B, A) -> B): B @pure =
+  override def foldLeft[A, B, E](fa: Option[A], init: B, f: (B, A) -> B @E): B @E =
     match (fa) {
       case Some(value) -> f(init, value)
       case None -> init
@@ -40,11 +48,7 @@ object OptionFoldable :: Foldable[Option] {
 }
 
 object OptionApplicative :: Applicative[Option] {
-  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
-    match (fa) {
-      case Some(value) -> Some(f(value))
-      case None -> None
-    }
+  override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
 
   override def point[A](value: A): Option[A] @pure = Some(value)
 
@@ -56,11 +60,7 @@ object OptionApplicative :: Applicative[Option] {
 }
 
 object OptionMonad :: Monad[Option] {
-  override def map[A, B](fa: Option[A], f: (A) -> B): Option[B] @pure =
-    match (fa) {
-      case Some(value) -> Some(f(value))
-      case None -> None
-    }
+  override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
 
   override def point[A](value: A): Option[A] @pure = Some(value)
 
@@ -70,9 +70,5 @@ object OptionMonad :: Monad[Option] {
       case None -> None
     }
 
-  override def flatMap[A, B](fa: Option[A], f: (A) -> Option[B]): Option[B] @pure =
-    match (fa) {
-      case Some(value) -> f(value)
-      case None -> None
-    }
+  override def flatMap[A, B, E](fa: Option[A], f: (A) -> Option[B] @E): Option[B] @E = fa.flatMap(f)
 }

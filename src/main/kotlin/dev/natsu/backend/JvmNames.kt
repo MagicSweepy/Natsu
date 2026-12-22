@@ -11,6 +11,7 @@ object JvmNames {
         = if (namespace.isEmpty()) "${PREFIX}Module" else PREFIX + namespace.replace('.', '/') + "/Module"
 
     fun type(qualified: String): String {
+        if (qualified.startsWith(PREFIX)) return qualified
         val (namespace, name) = split(qualified)
         return if (namespace.isEmpty()) PREFIX + name else PREFIX + namespace.replace('.', '/') + "/" + name
     }

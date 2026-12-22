@@ -30,19 +30,19 @@ enum Result[A, E] { self =>
       case Failure(error) -> Some(error)
     }
 
-  def map[B](f: (A) -> B): Result[B, E] @pure =
+  def map[B, R](f: (A) -> B @R): Result[B, E] @R =
     match (self) {
       case Success(value) -> Success(f(value))
       case Failure(error) -> Failure(error)
     }
 
-  def mapError[F](f: (E) -> F): Result[A, F] @pure =
+  def mapError[F, R](f: (E) -> F @R): Result[A, F] @R =
     match (self) {
       case Success(value) -> Success(value)
       case Failure(error) -> Failure(f(error))
     }
 
-  def flatMap[B](f: (A) -> Result[B, E]): Result[B, E] @pure =
+  def flatMap[B, R](f: (A) -> Result[B, E] @R): Result[B, E] @R =
     match (self) {
       case Success(value) -> f(value)
       case Failure(error) -> Failure(error)
@@ -56,17 +56,17 @@ enum Result[A, E] { self =>
 }
 
 expose ResultFunctor[E]: Functor[[X] =>> Result[X, E]] {
-  def map[A, B](fa: Result[A, E], f: (A) -> B): Result[B, E] @pure = fa.map(f)
+  def map[A, B, R](fa: Result[A, E], f: (A) -> B @R): Result[B, E] @R = fa.map(f)
 }
 
 expose ResultFoldable[E]: Foldable[[X] =>> Result[X, E]] {
-  def foldLeft[A, B](fa: Result[A, E], init: B, f: (B, A) -> B): B @pure =
+  def foldLeft[A, B, R](fa: Result[A, E], init: B, f: (B, A) -> B @R): B @R =
     match (fa) {
       case Success(value) -> f(init, value)
       case Failure(error) -> init
     }
 
-  def foldMap[A, B](fa: Result[A, E], init: B, f: (A) -> B, combine: (B, B) -> B): B @pure =
+  def foldMap[A, B, R](fa: Result[A, E], init: B, f: (A) -> B @R, combine: (B, B) -> B @R): B @R =
     match (fa) {
       case Success(value) -> combine(init, f(value))
       case Failure(error) -> init
@@ -90,25 +90,25 @@ expose ResultFoldable[E]: Foldable[[X] =>> Result[X, E]] {
       case Failure(error) -> false
     }
 
-  def exists[A](fa: Result[A, E], p: (A) -> Bool): Bool @pure =
+  def exists[A, R](fa: Result[A, E], p: (A) -> Bool @R): Bool @R =
     match (fa) {
       case Success(value) -> p(value)
       case Failure(error) -> false
     }
 
-  def forAll[A](fa: Result[A, E], p: (A) -> Bool): Bool @pure =
+  def forAll[A, R](fa: Result[A, E], p: (A) -> Bool @R): Bool @R =
     match (fa) {
       case Success(value) -> p(value)
       case Failure(error) -> true
     }
 
-  def count[A](fa: Result[A, E], p: (A) -> Bool): Int @pure =
+  def count[A, R](fa: Result[A, E], p: (A) -> Bool @R): Int @R =
     match (fa) {
       case Success(value) -> if (p(value)) 1 else 0
       case Failure(error) -> 0
     }
 
-  def find[A](fa: Result[A, E], p: (A) -> Bool): Option[A] @pure =
+  def find[A, R](fa: Result[A, E], p: (A) -> Bool @R): Option[A] @R =
     match (fa) {
       case Success(value) -> if (p(value)) Some(value) else None
       case Failure(error) -> None
@@ -116,7 +116,7 @@ expose ResultFoldable[E]: Foldable[[X] =>> Result[X, E]] {
 }
 
 expose ResultMonad[E]: Monad[[X] =>> Result[X, E]] {
-  def map[A, B](fa: Result[A, E], f: (A) -> B): Result[B, E] @pure = fa.map(f)
+  def map[A, B, R](fa: Result[A, E], f: (A) -> B @R): Result[B, E] @R = fa.map(f)
 
   def point[A](value: A): Result[A, E] @pure = Success(value)
 
@@ -126,5 +126,5 @@ expose ResultMonad[E]: Monad[[X] =>> Result[X, E]] {
       case Failure(error) -> Failure(error)
     }
 
-  def flatMap[A, B](fa: Result[A, E], f: (A) -> Result[B, E]): Result[B, E] @pure = fa.flatMap(f)
+  def flatMap[A, B, R](fa: Result[A, E], f: (A) -> Result[B, E] @R): Result[B, E] @R = fa.flatMap(f)
 }

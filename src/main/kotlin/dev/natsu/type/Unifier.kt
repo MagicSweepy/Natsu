@@ -161,6 +161,12 @@ class Unifier(private val fresh: Fresh) {
             return
         if (right is RowVar && left is OpenRow && left.labels.isEmpty() && TypeOps.pruneRow(left.tail) === right)
             return
+        if (left is OpenRow && right is OpenRow &&
+            left.labels == right.labels &&
+            TypeOps.pruneRow(left.tail) === TypeOps.pruneRow(right.tail)
+        ) {
+            return
+        }
 
         when {
             left is RowVar && right is RowVar -> {
