@@ -1,0 +1,4 @@
+42
+(3, Cons(1, Cons(2, Nil)))
+Cons(10, Cons(20, Nil))
+Cons(42, Nil)

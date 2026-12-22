@@ -304,11 +304,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private fun importedEffectInfo(decl: EffectDecl): EffectInfo {
         val (params, scope) = typeParameters(decl.typeParams)
         val rows = RowScope(fresh, null)
+        val label = RowLabel(decl.name, params)
         val operations = linkedMapOf<String, OperationInfo>()
         decl.operations.forEach { operation ->
             val paramTypes = operation.params.map { resolve(it.type, scope, rows) }
             val resultType = resolve(operation.returnType, scope, rows)
-            val type = TFun(paramTypes, resultType, ClosedRow(labelsOf(decl.name)))
+            val type = TFun(paramTypes, resultType, ClosedRow(setOf(label)))
             val scheme = Scheme(params, emptyList(), type)
             operations[operation.name] = OperationInfo(operation.name, scheme, paramTypes, resultType, decl.name)
         }
@@ -442,11 +443,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private fun buildEffect(decl: EffectDecl) {
         val (params, scope) = typeParameters(decl.typeParams)
         val rows = RowScope(fresh, null)
+        val label = RowLabel(decl.name, params)
         val operations = linkedMapOf<String, OperationInfo>()
         decl.operations.forEach { operation ->
             val paramTypes = operation.params.map { resolve(it.type, scope, rows) }
             val resultType = resolve(operation.returnType, scope, rows)
-            val type = TFun(paramTypes, resultType, ClosedRow(labelsOf(decl.name)))
+            val type = TFun(paramTypes, resultType, ClosedRow(setOf(label)))
             val scheme = Scheme(params, emptyList(), type)
             operations[operation.name] = OperationInfo(operation.name, scheme, paramTypes, resultType, decl.name)
         }

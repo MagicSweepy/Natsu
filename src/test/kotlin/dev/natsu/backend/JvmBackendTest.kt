@@ -323,6 +323,34 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `threads state writes from handler clauses`() {
+        val source = """
+            namespace demo
+
+            effect ping {
+              def ping(): Unit
+            }
+
+            def run(): String = {
+              let log by state(initial = "")
+              handle { ping() } with {
+                ping() -> {
+                  log = log + "hi"
+                  resume(())
+                }
+              }
+              log
+            }
+
+            def main(): Unit @io = println(run())
+            """.trimIndent()
+        val interpreted = TestPlatform.run(source)
+        val compiled = TestPlatform.runJvm(source)
+        assertEquals("hi\n", interpreted.output)
+        assertEquals(interpreted.output, compiled.output)
+    }
+
+    @Test
     fun `catches throws and resumes effectful actions`() {
         assertBackendsAgree(
             """

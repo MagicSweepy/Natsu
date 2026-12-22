@@ -639,7 +639,7 @@ class Interpreter(private var program: CoreProgram,
 
     private fun evalArguments(arguments: List<CArgument>,
                               index: Int,
-                              values: MutableList<Value>,
+                              values: List<Value>,
                               env: Env,
                               handlers: HandlerStack,
                               cont: (List<Value>, HandlerStack) -> Step): Step {
@@ -647,27 +647,24 @@ class Interpreter(private var program: CoreProgram,
             return cont(values, handlers)
         return when (val argument = arguments[index]) {
             is CStrictArgument   -> evalAtom(argument.atom, env, handlers) { value, hs ->
-                values.add(value)
-                evalArguments(arguments, index + 1, values, env, hs, cont)
+                evalArguments(arguments, index + 1, values + value, env, hs, cont)
             }
             is CDeferredArgument -> {
-                values.add(VByName(argument.expression, env))
-                evalArguments(arguments, index + 1, values, env, handlers, cont)
+                evalArguments(arguments, index + 1, values + VByName(argument.expression, env), env, handlers, cont)
             }
         }
     }
 
     private fun evalAtoms(atoms: List<CAtom>,
                           index: Int,
-                          values: MutableList<Value>,
+                          values: List<Value>,
                           env: Env,
                           handlers: HandlerStack,
                           cont: (List<Value>, HandlerStack) -> Step): Step {
         if (index == atoms.size)
             return cont(values, handlers)
         return evalAtom(atoms[index], env, handlers) { value, hs ->
-            values.add(value)
-            evalAtoms(atoms, index + 1, values, env, hs, cont)
+            evalAtoms(atoms, index + 1, values + value, env, hs, cont)
         }
     }
 
@@ -760,16 +757,14 @@ class Interpreter(private var program: CoreProgram,
     private fun forceAll(arguments: List<Value>,
                          handlers: HandlerStack,
                          cont: (List<Value>, HandlerStack) -> Step): Step {
-        val values = arrayListOf<Value>()
-        fun loop(index: Int, stack: HandlerStack): Step {
+        fun loop(index: Int, stack: HandlerStack, values: List<Value>): Step {
             if (index == arguments.size)
                 return cont(values, stack)
             return forceArgument(arguments[index], stack) { value, hs ->
-                values.add(value)
-                loop(index + 1, hs)
+                loop(index + 1, hs, values + value)
             }
         }
-        return loop(0, handlers)
+        return loop(0, handlers, emptyList())
     }
 
     private fun clauseHandlers(frame: HandlerFrame, current: HandlerStack): HandlerStack {

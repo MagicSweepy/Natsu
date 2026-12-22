@@ -1205,6 +1205,75 @@ class TypeCheckTest {
     }
 
     @Test
+    fun `checks parameterized effects and handler type arguments`() {
+        val result = check(
+            """
+            effect reader[R] {
+              def ask(): R
+            }
+
+            effect emit[E] {
+              def emit(value: E): Unit
+            }
+
+            def read(): Int @reader[Int] = ask()
+
+            def say(): Unit @emit[String] = emit("hi")
+
+            def runRead(): Int = handle { read() } with {
+              ask() -> resume(42)
+            }
+
+            def runEmit(): Unit = handle { say() } with {
+              emit(value) -> {
+                let text: String = value
+                resume(())
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertNoErrors(result)
+    }
+
+    @Test
+    fun `binds handler parameters from the action effect arguments`() {
+        val result = check(
+            """
+            effect emit[E] {
+              def emit(value: E): Unit
+            }
+
+            def say(): Unit @emit[Int] = emit(1)
+
+            def bad(): Unit = handle { say() } with {
+              emit(value) -> {
+                let text: String = value
+                resume(())
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertDiagnostic(result, "Expected String, found Int")
+    }
+
+    @Test
+    fun `checks parameterized effect argument arity`() {
+        val result = check(
+            """
+            effect reader[R] {
+              def ask(): R
+            }
+
+            def bad(): Int @reader = 1
+            """.trimIndent(),
+        )
+
+        assertDiagnostic(result, "Effect 'reader' expects 1 type argument(s), found 0")
+    }
+
+    @Test
     fun `checks handlers with several effects`() {
         val result = check(
             """

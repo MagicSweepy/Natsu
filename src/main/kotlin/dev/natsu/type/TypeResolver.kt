@@ -64,21 +64,34 @@ class TypeResolver(private val fresh: Fresh,
     }
 
     private fun resolveEffectLabel(label: EffectLabel, scope: TypeScope): RowLabel {
-        if (label.name != "exn") {
+        if (label.name == "exn") {
+            val payload = when (label.arguments.size) {
+                0    -> fresh.typeVar(0).also { it.inferred = true }
+                1    -> resolve(label.arguments[0], scope, Star)
+                else -> {
+                    diagnostics.error("Exception effect takes one payload type", label.span)
+                    TConst("String")
+                }
+            }
+            return RowLabel("exn", listOf(payload))
+        }
+        val header = environment.find(label.name)
+        if (header == null) {
             if (label.arguments.isNotEmpty()) {
                 diagnostics.error("Effect '${label.name}' does not take type parameters", label.span)
             }
             return RowLabel(label.name)
         }
-        val payload = when (label.arguments.size) {
-            0    -> fresh.typeVar(0).also { it.inferred = true }
-            1    -> resolve(label.arguments[0], scope, Star)
-            else -> {
-                diagnostics.error("Exception effect takes one payload type", label.span)
-                TConst("String")
-            }
+        if (label.arguments.size != header.paramKinds.size) {
+            diagnostics.error(
+                "Effect '${label.name}' expects ${header.paramKinds.size} type argument(s), found ${label.arguments.size}",
+                label.span,
+            )
         }
-        return RowLabel("exn", listOf(payload))
+        val arguments = label.arguments.mapIndexed { index, argument ->
+            resolve(argument, scope, header.paramKinds.getOrElse(index) { Star })
+        }
+        return RowLabel(label.name, arguments)
     }
 
     private fun resolveNamed(type: NamedTypeAST, scope: TypeScope, expected: Kind): Type {

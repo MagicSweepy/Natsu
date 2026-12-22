@@ -7,5 +7,8 @@ natsu/Option.nat
 natsu/Result.nat
 natsu/collection/Iterator.nat
 natsu/collection/List.nat
+natsu/effects/Nondet.nat
+natsu/effects/Reader.nat
+natsu/effects/Writer.nat
 natsu/io/Console.nat
 natsu/text/String.nat

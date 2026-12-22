@@ -1,0 +1,12 @@
+﻿namespace natsu.effects
+
+effect reader[R] {
+  def ask(): R
+}
+
+def runReader[A, R](environment: R, action: () -> A @reader[R]): A @pure =
+  handle {
+    action()
+  } with {
+    ask() -> resume(environment)
+  }

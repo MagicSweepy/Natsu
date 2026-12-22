@@ -1,0 +1,16 @@
+﻿namespace natsu.effects
+
+using natsu.collection.{Cons, List, Nil}
+
+effect writer[W] {
+  def tell(value: W): Unit
+}
+
+def runWriter[A, W](action: () -> A @writer[W]): (A, List[W]) @pure =
+  handle {
+    (action(), Nil)
+  } with {
+    tell(value) -> match (resume(())) {
+      case (result, logs) -> (result, Cons(value, logs))
+    }
+  }

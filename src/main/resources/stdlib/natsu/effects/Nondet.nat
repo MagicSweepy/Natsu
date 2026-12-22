@@ -1,0 +1,16 @@
+namespace natsu.effects
+
+using natsu.collection.{Cons, List, Nil}
+
+effect nondet {
+  def choose(): Bool
+  def fail(): Nothing
+}
+
+def collect[A](action: () -> A @nondet): List[A] @pure =
+  handle {
+    Cons(action(), Nil)
+  } with {
+    choose() -> resume(true).concat(resume(false))
+    fail() -> Nil
+  }

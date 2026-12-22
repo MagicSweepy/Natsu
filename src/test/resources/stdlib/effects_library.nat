@@ -1,0 +1,30 @@
+namespace app
+
+using natsu.collection.{List, Nil}
+using natsu.effects.{ask, choose, collect, fail, runReader, runWriter, tell}
+
+def readerComputation(): Int = runReader(40, () => {
+  let base = ask()
+  base + 2
+})
+
+def writerComputation(): (Int, List[Int]) = runWriter(() => {
+  tell(1)
+  tell(2)
+  3
+})
+
+def chooseValue(): List[Int] = collect(() => {
+  if (choose()) 10 else 20
+})
+
+def failValue(): List[Int] = collect(() => {
+  if (choose()) fail() else 42
+})
+
+def main(): Unit @io = {
+  println("${readerComputation()}")
+  println("${writerComputation()}")
+  println("${chooseValue()}")
+  println("${failValue()}")
+}

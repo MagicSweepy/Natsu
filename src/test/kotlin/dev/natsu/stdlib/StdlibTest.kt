@@ -56,6 +56,9 @@ class StdlibTest {
     fun `typeclass methods accept effectful functions`() = assertAgree("effect_polymorphism")
 
     @Test
+    fun `standard effect handlers`() = assertAgree("effects_library")
+
+    @Test
     fun `console input and output`() = assertAgree("console", "Alice\n")
 
     @Test

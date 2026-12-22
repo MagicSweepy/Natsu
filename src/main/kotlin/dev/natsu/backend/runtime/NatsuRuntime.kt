@@ -369,7 +369,8 @@ object NatsuRuntime {
             throw NatsuRuntimeException("Unhandled effect operation '$operation'", module, start, end)
         }
         val clause = frame.clauses.getValue(operation)
-        var resumer: Cont = if (states.isEmpty()) resume else SnapshotCont(resume, snapshotStates())
+        val snapshot = if (states.isEmpty()) emptyList() else snapshotStates(frame.outer)
+        var resumer: Cont = if (snapshot.isEmpty()) resume else SnapshotCont(resume, snapshot)
         if (checks && frame.singleShot) resumer = SingleShotResumer(resumer, module, start, end)
         val saved = handlers
         handlers = frame.outer
@@ -380,20 +381,34 @@ object NatsuRuntime {
         }
     }
 
-    class StateEntry(val key: String, @JvmField val value: Any?)
+    class StateEntry(val key: String, @JvmField val value: Any?, @JvmField val owner: HandlerFrame? = null)
 
-    fun snapshotStates(): List<StateEntry> = ArrayList(states)
+    fun snapshotStates(outer: HandlerFrame?): List<StateEntry> =
+        states.filter { entry -> !isOuterState(entry.owner, outer) }
 
     fun restoreStates(snapshot: List<StateEntry>) {
-        states.clear()
-        states.addAll(snapshot)
+        snapshot.forEach { entry ->
+            val index = states.indexOfLast { it.key == entry.key }
+            if (index >= 0) states[index] = StateEntry(entry.key, entry.value, entry.owner)
+            else states.add(entry)
+        }
+    }
+
+    private fun isOuterState(owner: HandlerFrame?, outer: HandlerFrame?): Boolean {
+        if (owner == null) return true
+        var current = outer
+        while (current != null) {
+            if (current === owner) return true
+            current = current.outer
+        }
+        return false
     }
 
     private val states = ArrayList<StateEntry>()
 
     @JvmStatic
     fun statePush(key: String, initial: Any?) {
-        states.add(StateEntry(key, initial))
+        states.add(StateEntry(key, initial, handlers))
     }
 
     @JvmStatic
@@ -427,7 +442,7 @@ object NatsuRuntime {
         for (index in states.indices.reversed()) {
             if (states[index].key == key) {
                 // Replace instead of mutate so older snapshots keep their observed value.
-                states[index] = StateEntry(key, value)
+                states[index] = StateEntry(key, value, states[index].owner)
                 return
             }
         }

@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class StdlibCommandTest {
     @Test
     fun `lists bundled modules`() {
-        assertEquals("natsu\nnatsu.collection\nnatsu.io\nnatsu.text\n", stdlibListText())
+        assertEquals("natsu\nnatsu.collection\nnatsu.effects\nnatsu.io\nnatsu.text\n", stdlibListText())
     }
 
     @Test

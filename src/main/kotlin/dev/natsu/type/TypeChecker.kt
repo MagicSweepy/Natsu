@@ -1448,6 +1448,9 @@ class TypeChecker(private val universe: TypeUniverse,
         val clauseRows = arrayListOf<Row>()
         val actionNothing = isNothing(action.type)
         var resultConstrained = false
+        if (!actionNothing && !isNothing(resultType)) {
+            unifyAt(action.type, resultType, expression.span)
+        }
 
         expression.clauses.forEach { clause ->
             val operation = operations[clause.operation] ?: return@forEach
@@ -1457,6 +1460,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 diagnostics.error("Effect operation '${clause.operation}' is not a function", clause.span)
                 return@forEach
             }
+            bindOperationEffectArguments(function, operation.effect, actionRow, clause.span)
             if (clause.params.size != function.params.size) {
                 diagnostics.error(
                     "Expected ${function.params.size} parameter(s), found ${clause.params.size}",
@@ -1491,10 +1495,27 @@ class TypeChecker(private val universe: TypeUniverse,
         if (actionNothing) {
             if (!resultConstrained)
                 unifyAt(resultType, TConst("Nothing"), expression.span)
-        } else {
-            unifyAt(action.type, resultType, expression.span)
         }
         return Inferred(resultType, combineRows(listOf(remaining) + clauseRows))
+    }
+
+    private fun bindOperationEffectArguments(function: TFun, effect: String, actionRow: Row, span: Span) {
+        val operationArguments = TypeOps.rowLabels(function.row)
+            .firstOrNull { it.name == effect }?.arguments ?: return
+        if (operationArguments.isEmpty()) return
+        val actionLabels = TypeOps.rowLabels(actionRow).filter { it.name == effect }
+        actionLabels.forEach { label ->
+            if (label.arguments.size != operationArguments.size) {
+                diagnostics.error(
+                    "Effect '$effect' expects ${operationArguments.size} type argument(s), found ${label.arguments.size}",
+                    span,
+                )
+            } else {
+                operationArguments.zip(label.arguments).forEach { (operationArg, actionArg) ->
+                    unifyAt(operationArg, actionArg, span)
+                }
+            }
+        }
     }
 
     private fun inferThrow(expression: ThrowExpr, env: TypeEnv, level: Int): Inferred {
