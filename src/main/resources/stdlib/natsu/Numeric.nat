@@ -1,0 +1,19 @@
+namespace natsu
+
+def abs(value: Int): Int @pure = intAbs(value)
+
+def min(left: Int, right: Int): Int @pure = intMin(left, right)
+
+def max(left: Int, right: Int): Int @pure = intMax(left, right)
+
+def absDouble(value: Double): Double @pure = doubleAbs(value)
+
+def minDouble(left: Double, right: Double): Double @pure = doubleMin(left, right)
+
+def maxDouble(left: Double, right: Double): Double @pure = doubleMax(left, right)
+
+def toDouble(value: Int): Double @pure = intToDouble(value)
+
+def toInt(value: Double): Int @pure = doubleToInt(value)
+
+def toRadixString(value: Int, radix: Int): String @pure = intToString(value, radix)

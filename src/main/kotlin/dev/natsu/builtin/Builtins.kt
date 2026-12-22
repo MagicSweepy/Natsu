@@ -58,6 +58,15 @@ object Builtins {
         string("stringCompare", 2, TConst("Int")),
         Builtin("charCode", 1, scheme = monomorphic(listOf(TConst("Char")), TConst("Int"), pure)),
         Builtin("charFromCode", 1, scheme = monomorphic(listOf(TConst("Int")), TConst("Char"), pure)),
+        Builtin("intAbs", 1, scheme = monomorphic(listOf(TConst("Int")), TConst("Int"), pure)),
+        Builtin("intMin", 2, scheme = monomorphic(listOf(TConst("Int"), TConst("Int")), TConst("Int"), pure)),
+        Builtin("intMax", 2, scheme = monomorphic(listOf(TConst("Int"), TConst("Int")), TConst("Int"), pure)),
+        Builtin("doubleAbs", 1, scheme = monomorphic(listOf(TConst("Double")), TConst("Double"), pure)),
+        Builtin("doubleMin", 2, scheme = monomorphic(listOf(TConst("Double"), TConst("Double")), TConst("Double"), pure)),
+        Builtin("doubleMax", 2, scheme = monomorphic(listOf(TConst("Double"), TConst("Double")), TConst("Double"), pure)),
+        Builtin("intToDouble", 1, scheme = monomorphic(listOf(TConst("Int")), TConst("Double"), pure)),
+        Builtin("doubleToInt", 1, scheme = monomorphic(listOf(TConst("Double")), TConst("Int"), pure)),
+        Builtin("intToString", 2, scheme = monomorphic(listOf(TConst("Int"), TConst("Int")), TConst("String"), pure)),
     )
 
     val byName: Map<String, Builtin> = all.associateBy { it.name }

@@ -6,6 +6,8 @@ import dev.natsu.backend.runtime.NatsuRuntime
 import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.compiler.DiagnosticJson
 import dev.natsu.compiler.Frontend
+import dev.natsu.compiler.ModuleLoader
+import dev.natsu.compiler.readSourceFile
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.diagnostic.Diagnostic
@@ -231,44 +233,11 @@ private fun readSource(path: String): SourceFile? {
     return readFile(file)
 }
 
-private fun readFile(file: File): SourceFile {
-    val text = file.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
-    return SourceFile(file.path, text)
-}
+private fun readFile(file: File): SourceFile = readSourceFile(file)
 
 private fun frontend(path: String): Frontend {
     val rootDir = File(path).absoluteFile.parentFile ?: File(".")
-    return Frontend { namespace ->
-        moduleFiles(rootDir, namespace).map { file -> readFile(file) }
-    }
-}
-
-private fun moduleFiles(rootDir: File, namespace: String): List<File> {
-    val segments = namespace.split('.').filter { it.isNotEmpty() }
-    if (segments.isEmpty()) {
-        return emptyList()
-    }
-    val directory = File(rootDir, segments.joinToString(File.separator))
-    if (directory.isDirectory) {
-        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".nat") }
-            ?.sortedBy { it.name }
-            ?.toList()
-        if (!files.isNullOrEmpty()) {
-            return files
-        }
-    }
-    return moduleFile(rootDir, namespace)?.let { listOf(it) } ?: emptyList()
-}
-
-private fun moduleFile(rootDir: File, namespace: String): File? {
-    val segments = namespace.split('.').filter { it.isNotEmpty() }
-    if (segments.isEmpty()) {
-        return null
-    }
-    val candidates = listOf(File(rootDir, segments.joinToString(File.separator) + ".nat"),
-                            File(rootDir, namespace.replace('.', '-') + ".nat"),
-                            File(rootDir, segments.last() + ".nat"))
-    return candidates.firstOrNull { it.isFile }
+    return Frontend(ModuleLoader.directory(rootDir)::read)
 }
 
 private fun printDiagnostics(source: SourceFile, diagnostics: List<Diagnostic>) {

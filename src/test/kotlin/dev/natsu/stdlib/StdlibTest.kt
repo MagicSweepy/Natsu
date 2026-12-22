@@ -1,30 +1,15 @@
 package dev.natsu.stdlib
 
 import dev.natsu.compiler.Frontend
+import dev.natsu.compiler.ModuleLoader
 import dev.natsu.source.SourceFile
 import dev.natsu.test.TestPlatform
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class StdlibTest {
-    private val root = File("src/main/resources/stdlib").absoluteFile
-
-    private fun filesFor(namespace: String): List<SourceFile> {
-        val directory = File(root, namespace.replace('.', '/'))
-        if (directory.isDirectory) {
-            val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".nat") }
-                ?.sortedBy { it.name }
-            if (!files.isNullOrEmpty()) {
-                return files.map { file -> SourceFile(file.path, file.readText(Charsets.UTF_8)) }
-            }
-        }
-        val single = File(root, namespace.replace('.', '/') + ".nat")
-        return if (single.isFile) listOf(SourceFile(single.path, single.readText(Charsets.UTF_8))) else emptyList()
-    }
-
     private fun assertAgree(driver: String, expected: String) {
-        val loaded = Frontend { namespace -> filesFor(namespace) }.load(SourceFile("app.nat", driver))
+        val loaded = Frontend(ModuleLoader()::read).load(SourceFile("app.nat", driver))
         TestPlatform.assertNoErrors(loaded)
         val interpreted = TestPlatform.runLoaded(loaded)
         val compiled = TestPlatform.runJvmProgram(loaded.program, loaded.rootMain)
@@ -307,6 +292,32 @@ class StdlibTest {
             Cons(one, Cons(two, Nil))
             Cons(a, Cons(b, Nil))
             Some(42) Some(-42) Some(7) None None None
+            """.trimIndent() + "\n",
+        )
+    }
+
+    @Test
+    fun `numeric utilities and conversions`() {
+        assertAgree(
+            """
+            namespace app
+
+            using natsu.{abs, absDouble, max, maxDouble, min, minDouble, toDouble, toInt, toRadixString}
+
+            def main(): Unit @io = {
+              println("${'$'}{abs(-5)} ${'$'}{abs(5)} ${'$'}{min(-2, 3)} ${'$'}{max(-2, 3)}")
+              println("${'$'}{absDouble(-1.5)} ${'$'}{minDouble(2.5, -1.0)} ${'$'}{maxDouble(2.5, -1.0)}")
+              println("${'$'}{toDouble(3)} ${'$'}{toDouble(-2)}")
+              println("${'$'}{toInt(3.9)} ${'$'}{toInt(-3.9)} ${'$'}{toInt(2.0)}")
+              println("${'$'}{toRadixString(255, 16)} ${'$'}{toRadixString(-10, 2)} ${'$'}{toRadixString(0, 36)}")
+            }
+            """.trimIndent(),
+            """
+            5 5 -2 3
+            1.5 -1.0 2.5
+            3.0 -2.0
+            3 -3 2
+            ff -1010 0
             """.trimIndent() + "\n",
         )
     }

@@ -84,6 +84,39 @@ object NatsuRuntime {
     fun charFromCode(value: Any?): Any? = (value as Number).toInt().toChar()
 
     @JvmStatic
+    fun intAbs(value: Any?): Any? = Math.abs(asLong(value))
+
+    @JvmStatic
+    fun intMin(left: Any?, right: Any?): Any? = minOf(asLong(left), asLong(right))
+
+    @JvmStatic
+    fun intMax(left: Any?, right: Any?): Any? = maxOf(asLong(left), asLong(right))
+
+    @JvmStatic
+    fun doubleAbs(value: Any?): Any? = Math.abs(asDouble(value))
+
+    @JvmStatic
+    fun doubleMin(left: Any?, right: Any?): Any? = Math.min(asDouble(left), asDouble(right))
+
+    @JvmStatic
+    fun doubleMax(left: Any?, right: Any?): Any? = Math.max(asDouble(left), asDouble(right))
+
+    @JvmStatic
+    fun intToDouble(value: Any?): Any? = asLong(value).toDouble()
+
+    @JvmStatic
+    fun doubleToInt(value: Any?): Any? = asDouble(value).toLong()
+
+    @JvmStatic
+    fun intToString(value: Any?, radix: Any?): Any? {
+        val base = asLong(radix).toInt()
+        if (base < 2 || base > 36) {
+            throw NatsuRuntimeException("Radix must be between 2 and 36, got $base", null, 0, 0)
+        }
+        return java.lang.Long.toString(asLong(value), base)
+    }
+
+    @JvmStatic
     fun noMatch(): Any? = noMatch(null, 0, 0)
 
     @JvmStatic

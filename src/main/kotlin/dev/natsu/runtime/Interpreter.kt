@@ -195,6 +195,21 @@ class Interpreter(private var program: CoreProgram,
         "stringCompare"    -> { values -> VInt(string(values[0]).compareTo(string(values[1])).toLong()) }
         "charCode"         -> { values -> VInt((values[0] as VChar).value.code.toLong()) }
         "charFromCode"     -> { values -> VChar(((values[0] as VInt).value.toInt()).toChar()) }
+        "intAbs"           -> { values -> VInt(Math.abs(asLong(values[0], Span.NONE))) }
+        "intMin"           -> { values -> VInt(minOf(asLong(values[0], Span.NONE), asLong(values[1], Span.NONE))) }
+        "intMax"           -> { values -> VInt(maxOf(asLong(values[0], Span.NONE), asLong(values[1], Span.NONE))) }
+        "doubleAbs"        -> { values -> VDouble(Math.abs(asDouble(values[0], Span.NONE))) }
+        "doubleMin"        -> { values -> VDouble(Math.min(asDouble(values[0], Span.NONE), asDouble(values[1], Span.NONE))) }
+        "doubleMax"        -> { values -> VDouble(Math.max(asDouble(values[0], Span.NONE), asDouble(values[1], Span.NONE))) }
+        "intToDouble"      -> { values -> VDouble(asLong(values[0], Span.NONE).toDouble()) }
+        "doubleToInt"      -> { values -> VInt(asDouble(values[0], Span.NONE).toLong()) }
+        "intToString"      -> { values ->
+            val radix = asLong(values[1], Span.NONE).toInt()
+            if (radix < 2 || radix > 36) {
+                throw RuntimeError("Radix must be between 2 and 36, got $radix")
+            }
+            VString(java.lang.Long.toString(asLong(values[0], Span.NONE), radix))
+        }
         else               -> throw IllegalStateException("Builtin '$name' has no interpreter implementation")
     }
 

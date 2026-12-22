@@ -1,0 +1,10 @@
+natsu/Applicative.nat
+natsu/Foldable.nat
+natsu/Functor.nat
+natsu/Monad.nat
+natsu/Numeric.nat
+natsu/Option.nat
+natsu/Result.nat
+natsu/collection/Iterator.nat
+natsu/collection/List.nat
+natsu/text/String.nat
