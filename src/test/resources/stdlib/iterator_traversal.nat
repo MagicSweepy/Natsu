@@ -1,0 +1,18 @@
+namespace app
+
+using natsu.collection.range
+using natsu.{None, Some}
+
+def main(): Unit @io = {
+  let items = range(0, 4).iterator()
+  println("${items.isEmpty()} ${items.size()}")
+  println("${items.toList()}")
+  println("${items.map((x) => x + 1).toList()}")
+  println("${items.filter((x) => x % 2 == 0).toList()}")
+  println("${items.take(2).toList()}")
+  println("${items.take(0).isEmpty()}")
+  match (items.next()) {
+    case Some(pair) -> println("${pair.0} ${pair.1.size()}")
+    case None -> println("empty")
+  }
+}

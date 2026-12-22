@@ -1,0 +1,15 @@
+namespace app
+
+using natsu.{Failure, Result, Success}
+
+def main(): Unit @io = {
+  let ok: Result[Int, String] = Success(1)
+  let bad: Result[Int, String] = Failure("boom")
+  println("${ok.isSuccess()} ${bad.isSuccess()} ${bad.isFailure()}")
+  println("${ok.getOrElse(0)} ${bad.getOrElse(7)}")
+  println("${ok.map((x) => x + 1)} ${bad.map((x) => x + 1)}")
+  println("${ok.mapError((e) => e + "!")} ${bad.mapError((e) => e + "!")}")
+  println("${ok.flatMap((x) => Success(x * 10))} ${bad.flatMap((x) => Success(x * 10))}")
+  println("${ok.orElse(Failure("fallback"))} ${bad.orElse(Failure("fallback"))}")
+  println("${ok.toOption()} ${bad.toOption()} ${ok.getError()} ${bad.getError()}")
+}

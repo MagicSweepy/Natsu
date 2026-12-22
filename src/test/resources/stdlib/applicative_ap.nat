@@ -1,0 +1,10 @@
+namespace app
+
+using natsu.{OptionApplicative, Some}
+using natsu.collection.{ListApplicative, of2}
+
+def main(): Unit @io = {
+  println("${OptionApplicative.point(7)}")
+  println("${OptionApplicative.ap(Some((x) => x + 1), Some(41))}")
+  println("${ListApplicative.ap(of2((x) => x + 1, (x) => x * 10), of2(1, 2))}")
+}

@@ -1,0 +1,3 @@
+Some(7)
+Some(42)
+Cons(2, Cons(3, Cons(10, Cons(20, Nil))))

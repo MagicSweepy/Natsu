@@ -1,0 +1,11 @@
+namespace app
+
+using natsu.{Option, OptionFoldable, OptionFunctor, Some}
+
+def main(): Unit @io = {
+  let doubled = OptionFunctor.map(Some(21), (x) => x * 2)
+  println("${doubled}")
+  println("${OptionFoldable.foldLeft(doubled, 0, (acc, x) => acc + x)}")
+  let empty: Option[Int] = None
+  println("${OptionFoldable.foldLeft(empty, 7, (acc, x) => acc + x)}")
+}

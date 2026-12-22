@@ -1,0 +1,25 @@
+namespace app
+
+using natsu.{Failure, Functor, Monad, Result, ResultMonad, Success}
+
+def bump[F[_]](dict: Functor[F], value: F[Int]): F[Int] @pure = dict.map(value, (x) => x + 1)
+
+def lift[F[_]](value: F[Int], dict: Monad[F]): F[Int] @pure = dict.flatMap(value, (x) => dict.point(x + 1))
+
+def chain[F[_]](dict: Monad[F], value: F[Int]): F[Int] @pure = dict.flatMap(value, (x) => dict.point(x * 10))
+
+def main(): Unit @io = {
+  let result: Monad[[X] =>> Result[X, String]] = ResultMonad
+  println("${result.point(1)}")
+  println("${result.map(Success(3), (x) => x + 1)}")
+  println("${result.flatMap(Success(2), (x) => Success(x * 10))}")
+  println("${result.ap(Success((x) => x * 2), Success(21))}")
+  let bad: Result[Int, String] = Failure("boom")
+  let badFunction: Result[(Int) -> Int, String] = Failure("missing")
+  println("${result.map(bad, (x) => x + 1)} ${result.flatMap(bad, (x) => Success(x))}")
+  println("${result.ap(badFunction, Success(1))} ${result.ap(Success((x) => x + 1), bad)}")
+  println("${ResultMonad.flatMap(Success(4), (x) => Success(x + 1))}")
+  println("${bump(result, Success(1))} ${chain(result, Success(2))}")
+  println("${lift(Success(5), ResultMonad)} ${lift(bad, ResultMonad)}")
+  println("${bump(ResultMonad, Failure("no"))}")
+}

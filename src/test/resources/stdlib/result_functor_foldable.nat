@@ -1,0 +1,13 @@
+namespace app
+
+using natsu.{Failure, Functor, Result, ResultFoldable, ResultFunctor, Success}
+
+def bump[F[_]](dict: Functor[F], value: F[Int]): F[Int] @pure = dict.map(value, (x) => x + 1)
+
+def main(): Unit @io = {
+  println("${ResultFunctor.map(Success(2), (x) => x * 10)}")
+  println("${ResultFoldable.foldLeft(Success(3), 1, (acc, x) => acc + x)}")
+  let bad: Result[Int, String] = Failure("boom")
+  println("${ResultFunctor.map(bad, (x) => x + 1)} ${ResultFoldable.foldLeft(bad, 7, (acc, x) => acc + x)}")
+  println("${bump(ResultFunctor, Success(4))}")
+}

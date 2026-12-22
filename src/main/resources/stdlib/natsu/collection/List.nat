@@ -49,6 +49,12 @@ enum List[A] { self =>
       case Cons(value, rest) -> Cons(f(value), rest.map(f))
     }
 
+  def flatMap[B](f: (A) -> List[B]): List[B] @pure =
+    match (self) {
+      case Nil -> Nil
+      case Cons(value, rest) -> f(value).concat(rest.flatMap(f))
+    }
+
   def filter(p: (A) -> Bool): List[A] @pure =
     match (self) {
       case Nil -> Nil
@@ -152,10 +158,7 @@ object ListMonad :: Monad[List] {
     }
 
   override def flatMap[A, B](fa: List[A], f: (A) -> List[B]): List[B] @pure =
-    match (fa) {
-      case Nil -> Nil
-      case Cons(value, rest) -> f(value).concat(ListMonad.flatMap(rest, f))
-    }
+    fa.flatMap(f)
 }
 
 def of1[A](value: A): List[A] = Cons(value, Nil)

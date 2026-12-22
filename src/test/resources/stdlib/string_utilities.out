@@ -1,0 +1,9 @@
+5 true false
+Some(b) None Some(bc) None
+el he llo Some(2)
+cba ababab 007 7..
+ABC x true a+b+c
+Cons(a, Cons(b, Cons(c, Nil)))
+Cons(one, Cons(two, Nil))
+Cons(a, Cons(b, Nil))
+Some(42) Some(-42) Some(7) None None None

@@ -1,0 +1,2 @@
+Cons(2, Cons(3, Nil))
+Cons(6, Cons(8, Nil))

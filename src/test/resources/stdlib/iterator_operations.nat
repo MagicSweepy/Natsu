@@ -1,0 +1,12 @@
+namespace app
+
+using natsu.collection.range
+
+def main(): Unit @io = {
+  let items = range(0, 3).iterator()
+  println("${items.head()}")
+  println("${items.tail().toList()}")
+  println("${items.concat(range(3, 5).iterator()).toList()}")
+  println("${items.flatMap((x) => range(x, x + 2).iterator()).toList()}")
+  println("${items.foldLeft(0, (acc, x) => acc + x)}")
+}

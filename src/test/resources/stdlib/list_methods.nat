@@ -1,0 +1,17 @@
+namespace app
+
+using natsu.collection.{of2, of3, range}
+
+def main(): Unit @io = {
+  let list = of3(1, 2, 3)
+  println("${list.isEmpty()} ${list.length()} ${list.head()}")
+  println("${list.tail()} ${list.getOrElse(1, 0)} ${list.getOrElse(9, 42)}")
+  println("${list.map((x) => x * 2)}")
+  println("${list.flatMap((x) => of2(x, x * 10))}")
+  println("${list.reverse()} ${list.take(2)} ${list.drop(2)}")
+  println("${list.filter((x) => x > 1)} ${list.find((x) => x > 1)}")
+  println("${list.exists((x) => x == 3)} ${list.forAll((x) => x > 0)} ${list.count((x) => x > 1)}")
+  println("${list.foldLeft(0, (acc, x) => acc + x)} ${list.foldRight("", (x, acc) => acc + "$x")}")
+  println("${of3(1, 2, 3).concat(of3(4, 5, 6))}")
+  println("${range(0, 4)} ${range(0, 4).length()}")
+}

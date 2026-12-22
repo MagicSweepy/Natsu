@@ -1,0 +1,16 @@
+namespace app
+
+using natsu.{OptionFoldable, Some}
+using natsu.collection.{ListFoldable, of2}
+
+def main(): Unit @io = {
+  let list = of2(1, 2)
+  println("${ListFoldable.length(list)}")
+  println("${ListFoldable.isEmpty(list)}")
+  println("${ListFoldable.exists(list, (x) => x == 2)}")
+  println("${ListFoldable.forAll(list, (x) => x > 0)}")
+  println("${ListFoldable.count(list, (x) => x > 1)}")
+  println("${ListFoldable.find(list, (x) => x > 1)}")
+  println("${ListFoldable.foldMap(list, 0, (x) => x * 2, (a, b) => a + b)}")
+  println("${OptionFoldable.find(Some(9), (x) => x > 5)}")
+}

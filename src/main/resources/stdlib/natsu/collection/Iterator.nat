@@ -48,4 +48,34 @@ enum Iterator[A] { self =>
       case Done -> Done
       case Next(value, rest) -> Next(value, rest.take(count - 1))
     }
+
+  def head(): Option[A] @pure =
+    match (self) {
+      case Done -> None
+      case Next(value, rest) -> Some(value)
+    }
+
+  def tail(): Iterator[A] @pure =
+    match (self) {
+      case Done -> Done
+      case Next(value, rest) -> rest
+    }
+
+  def concat(other: Iterator[A]): Iterator[A] @pure =
+    match (self) {
+      case Done -> other
+      case Next(value, rest) -> Next(value, rest.concat(other))
+    }
+
+  def flatMap[B](f: (A) -> Iterator[B]): Iterator[B] @pure =
+    match (self) {
+      case Done -> Done
+      case Next(value, rest) -> f(value).concat(rest.flatMap(f))
+    }
+
+  def foldLeft[B](init: B, f: (B, A) -> B): B @pure =
+    match (self) {
+      case Done -> init
+      case Next(value, rest) -> rest.foldLeft(f(init, value), f)
+    }
 }

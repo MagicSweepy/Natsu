@@ -7,6 +7,7 @@ import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.compiler.DiagnosticJson
 import dev.natsu.compiler.Frontend
 import dev.natsu.compiler.ModuleLoader
+import dev.natsu.compiler.Stdlib
 import dev.natsu.compiler.readSourceFile
 import dev.natsu.core.CoreDumper
 import dev.natsu.core.CoreLoweringException
@@ -127,6 +128,38 @@ fun main(args: Array<String>) {
                 exitProcess(1)
             }
         }
+        "stdlib" -> {
+            when (val action = args.getOrNull(1)) {
+                "list" -> {
+                    if (args.size > 2) {
+                        System.err.println("stdlib list takes no arguments")
+                        exitProcess(2)
+                    }
+                    print(stdlibListText())
+                }
+                "dump" -> {
+                    val module = args.getOrNull(2)
+                    if (module == null || args.size > 3) {
+                        System.err.println("stdlib dump requires a module name")
+                        exitProcess(2)
+                    }
+                    val text = stdlibDumpText(module)
+                    if (text == null) {
+                        System.err.println("Unknown stdlib module: $module")
+                        exitProcess(1)
+                    }
+                    print(text)
+                }
+                null -> {
+                    System.err.println("stdlib requires list or dump")
+                    exitProcess(2)
+                }
+                else -> {
+                    System.err.println("Unknown stdlib action: $action")
+                    exitProcess(2)
+                }
+            }
+        }
         "parse" -> {
             val path = requireFile(args, command)
             val source = readSource(path) ?: exitProcess(2)
@@ -216,6 +249,21 @@ private fun defaultJar(path: String): File {
     return File(source.parentFile ?: File("."), source.nameWithoutExtension + ".jar")
 }
 
+internal fun stdlibListText(): String =
+    Stdlib.namespaces().joinToString("\n", postfix = "\n")
+
+internal fun stdlibDumpText(namespace: String): String? {
+    val files = Stdlib.read(namespace)
+    if (files.isEmpty()) return null
+    return buildString {
+        files.forEachIndexed { index, file ->
+            if (index > 0) append('\n')
+            append("--- ").append(file.path).append(" ---\n")
+            append(file.text.trimEnd()).append('\n')
+        }
+    }
+}
+
 private fun requireFile(args: Array<String>, command: String): String {
     if (args.size < 2) {
         System.err.println("$command requires a .nat file path")
@@ -294,6 +342,9 @@ private fun printUsage() {
           natsu repl               interactive expressions and declarations
           natsu build [--output=<jar>] <file.nat>
                                    compile to an executable jar
+          natsu stdlib list         list bundled standard library modules
+          natsu stdlib dump <module>
+                                   print a bundled module's sources
           natsu parse <file.nat>   print AST
           natsu core <file.nat>    print typed ANF core
           natsu --version

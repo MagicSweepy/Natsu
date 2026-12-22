@@ -1,0 +1,11 @@
+namespace app
+
+using natsu.{abs, absDouble, max, maxDouble, min, minDouble, toDouble, toInt, toRadixString}
+
+def main(): Unit @io = {
+  println("${abs(-5)} ${abs(5)} ${min(-2, 3)} ${max(-2, 3)}")
+  println("${absDouble(-1.5)} ${minDouble(2.5, -1.0)} ${maxDouble(2.5, -1.0)}")
+  println("${toDouble(3)} ${toDouble(-2)}")
+  println("${toInt(3.9)} ${toInt(-3.9)} ${toInt(2.0)}")
+  println("${toRadixString(255, 16)} ${toRadixString(-10, 2)} ${toRadixString(0, 36)}")
+}

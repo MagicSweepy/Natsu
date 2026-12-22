@@ -1,0 +1,13 @@
+namespace app
+
+using natsu.{Functor, Monad}
+using natsu.collection.{ListMonad, of2}
+
+def widen[F[_]](dict: Functor[F], fa: F[Int], f: (Int) -> Int): F[Int] @pure = dict.map(fa, f)
+
+def viaMonad[F[_]](dict: Monad[F], fa: F[Int], f: (Int) -> Int): F[Int] @pure = widen(dict, fa, f)
+
+def main(): Unit @io = {
+  println("${widen(ListMonad, of2(1, 2), (x) => x + 1)}")
+  println("${viaMonad(ListMonad, of2(3, 4), (x) => x * 2)}")
+}

@@ -18,6 +18,12 @@ object Stdlib {
         }
     }
 
+    fun namespaces(): List<String> = entries
+        .map { entry -> entry.substringBeforeLast('/', "").replace('/', '.') }
+        .filter { namespace -> namespace.isNotEmpty() }
+        .distinct()
+        .sorted()
+
     fun read(namespace: String): List<SourceFile> {
         val path = namespace.split('.').filter { it.isNotEmpty() }.joinToString("/")
         if (path.isEmpty()) return emptyList()

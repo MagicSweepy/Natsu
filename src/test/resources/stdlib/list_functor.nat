@@ -1,0 +1,10 @@
+namespace app
+
+using natsu.collection.{ListFoldable, ListFunctor, of2}
+
+def main(): Unit @io = {
+  let mapped = ListFunctor.map(of2(1, 2), (x) => x + 1)
+  println("${mapped}")
+  println("${mapped.length()}")
+  println("${ListFoldable.foldLeft(mapped, 0, (acc, x) => acc + x)}")
+}
