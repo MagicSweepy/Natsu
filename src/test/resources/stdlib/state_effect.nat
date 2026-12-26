@@ -1,0 +1,11 @@
+namespace app
+
+using natsu.effects.{get, put, runState}
+
+def counter(): (Int, Int) = runState(0, () => {
+  put(get() + 1)
+  put(get() + 1)
+  get()
+})
+
+def main(): Unit @io = println("${counter()}")

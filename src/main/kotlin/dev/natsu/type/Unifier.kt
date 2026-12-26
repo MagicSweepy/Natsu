@@ -294,14 +294,14 @@ class Unifier(private val fresh: Fresh) {
         val left = TypeOps.pruneRow(first)
         val right = TypeOps.pruneRow(second)
         return when {
-            left is ClosedRow && right is ClosedRow -> ClosedRow(left.labels + right.labels)
-            left is OpenRow && right is ClosedRow   -> OpenRow(left.labels + right.labels, left.tail)
-            left is ClosedRow && right is OpenRow   -> OpenRow(left.labels + right.labels, right.tail)
+            left is ClosedRow && right is ClosedRow -> ClosedRow(mergeLabels(left.labels + right.labels))
+            left is OpenRow && right is ClosedRow   -> OpenRow(mergeLabels(left.labels + right.labels), left.tail)
+            left is ClosedRow && right is OpenRow   -> OpenRow(mergeLabels(left.labels + right.labels), right.tail)
             left is OpenRow && right is OpenRow     -> {
                 if (left.tail !== right.tail) {
                     unifyRow(left.tail, right.tail)
                 }
-                OpenRow(left.labels + right.labels, left.tail)
+                OpenRow(mergeLabels(left.labels + right.labels), left.tail)
             }
             left is RowVar && right is ClosedRow    -> OpenRow(right.labels, left)
             left is ClosedRow && right is RowVar    -> OpenRow(left.labels, right)
@@ -315,6 +315,25 @@ class Unifier(private val fresh: Fresh) {
             }
             else                                    -> left
         }
+    }
+
+    private fun mergeLabels(labels: Collection<RowLabel>): Set<RowLabel> {
+        val merged = linkedSetOf<RowLabel>()
+        val byName = linkedMapOf<String, RowLabel>()
+        labels.forEach { label ->
+            if (label.name == "exn") {
+                merged.add(label)
+                return@forEach
+            }
+            val existing = byName[label.name]
+            if (existing == null) {
+                byName[label.name] = label
+            } else if (!tryUnifyLabels(existing, label)) {
+                merged.add(label)
+            }
+        }
+        merged.addAll(byName.values)
+        return merged
     }
 
     fun removeLabels(row: Row, labels: Set<RowLabel>): Row

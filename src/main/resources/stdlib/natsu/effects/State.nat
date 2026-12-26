@@ -1,0 +1,20 @@
+namespace natsu.effects
+
+effect state[S] {
+  def get(): S
+  def put(value: S): Unit
+}
+
+def runState[S, A](initial: S, action: () -> A @state[S]): (A, S) @pure = {
+  let current by state(initial = initial)
+  let result = handle {
+    action()
+  } with {
+    get() -> resume(current)
+    put(value) -> {
+      current = value
+      resume(())
+    }
+  }
+  (result, current)
+}

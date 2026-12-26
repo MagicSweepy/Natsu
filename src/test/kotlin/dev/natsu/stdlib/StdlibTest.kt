@@ -59,6 +59,9 @@ class StdlibTest {
     fun `standard effect handlers`() = assertAgree("effects_library")
 
     @Test
+    fun `standard state effect`() = assertAgree("state_effect")
+
+    @Test
     fun `console input and output`() = assertAgree("console", "Alice\n")
 
     @Test
