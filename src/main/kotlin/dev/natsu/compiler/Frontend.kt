@@ -9,6 +9,8 @@ import dev.natsu.diagnostic.WarningLevel
 import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Resolve
 import dev.natsu.scope.ResolveResult
+import dev.natsu.source.ModuleSourceMap
+import dev.natsu.source.ModuleSourceSegment
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ClassDecl
 import dev.natsu.syntax.Decl
@@ -24,6 +26,7 @@ import dev.natsu.syntax.TraitDecl
 import dev.natsu.type.FunctionSignature
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
+import java.io.File
 import java.util.IdentityHashMap
 
 class Frontend(private val readModule: (String) -> List<SourceFile>) {
@@ -31,7 +34,8 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                             val namespace: String,
                             val resolved: ResolveResult,
                             val checked: TypeCheckResult,
-                            val program: CoreProgram)
+                            val program: CoreProgram,
+                            val sourceMap: ModuleSourceMap? = null)
 
     data class ModuleDiagnostics(val source: SourceFile, val diagnostics: List<Diagnostic>)
 
@@ -56,7 +60,7 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
         fun sourceOf(span: Span?): SourceFile? = span?.let { spanSources[it] }
     }
 
-    fun load(root: SourceFile): LoadResult {
+    fun load(root: SourceFile, includeModuleFiles: Boolean = false): LoadResult {
         val loaded = linkedMapOf<String, LoadedModule>()
         val diagnostics = arrayListOf<ModuleDiagnostics>()
         val visiting = linkedSetOf<String>()
@@ -102,7 +106,27 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                     fail(primary, "Duplicate declaration in module '$namespace'", parsed.first().second.module.span)
                     return null
                 }
-                val (source, module) = merged
+                val source = merged.source
+                val module = merged.module
+                val mapping = merged.mapping
+
+                fun reportMapped(items: List<Diagnostic>) {
+                    if (mapping == null) {
+                        report(source, items)
+                        return
+                    }
+                    val groups = linkedMapOf<SourceFile, MutableList<Diagnostic>>()
+                    items.forEach { diagnostic ->
+                        val origin = mapping.origin(diagnostic.span)
+                        if (origin == null) {
+                            report(source, listOf(diagnostic))
+                        } else {
+                            groups.getOrPut(origin.source) { arrayListOf() }.add(diagnostic.copy(span = origin.span))
+                        }
+                    }
+                    groups.forEach { (originSource, mapped) -> report(originSource, mapped) }
+                }
+
                 var dependencyFailed = false
                 val missing = linkedSetOf<String>()
                 module.usings.forEach { using ->
@@ -140,13 +164,13 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                 val table = ModuleTable(loaded.values.associate { it.namespace to it.resolved.moduleScope })
                 val signatures = IdentityHashMap<FunctionDecl, FunctionSignature>()
                 loaded.values.forEach { signatures.putAll(it.checked.universe.signatureIndex) }
-                val resolved = Resolve.resolve(source, module, table)
-                report(source, resolved.diagnostics)
+                val resolved = Resolve.resolve(source, module, table, mapping)
+                reportMapped(resolved.diagnostics)
                 if (resolved.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null
                 }
                 val checked = TypeCheck.check(resolved, table, signatures)
-                report(source, checked.diagnostics)
+                reportMapped(checked.diagnostics)
                 if (checked.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null
                 }
@@ -156,7 +180,7 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                     fail(source, error.message ?: "core lowering failed", error.span ?: Span.NONE)
                     return null
                 }
-                val loadedModule = LoadedModule(source, namespace, resolved, checked, program)
+                val loadedModule = LoadedModule(source, namespace, resolved, checked, program, mapping)
                 loaded[namespace] = loadedModule
                 return loadedModule
             } finally {
@@ -164,26 +188,66 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
             }
         }
 
-        val rootModule = loadModule(listOf(root), null)
+        val rootFiles = if (includeModuleFiles) rootModuleFiles(root) else listOf(root)
+        val rootModule = loadModule(rootFiles, null)
         val modules = loaded.values.toList()
         return LoadResult(modules, merge(modules.map { it.program }), diagnostics, rootModule)
     }
 
-    private fun mergeSources(namespace: String, files: List<Pair<SourceFile, ModuleAST>>): Pair<SourceFile, ModuleAST>? {
-        if (files.size == 1) return files.first()
+    private fun rootModuleFiles(root: SourceFile): List<SourceFile> {
+        val namespace = declaredNamespace(Syntax.parse(root).module)
+        if (namespace.isEmpty()) return listOf(root)
+        val rootPath = normalizedPath(root.path)
+        val siblings = readModule(namespace)
+            .filter { normalizedPath(it.path) != rootPath }
+            .filter { File(it.path).isFile }
+            .filter { declaredNamespace(Syntax.parse(it).module) == namespace }
+        return listOf(root) + siblings
+    }
+
+    private fun normalizedPath(path: String): String = try {
+        File(path).canonicalPath
+    } catch (_: Exception) {
+        path
+    }
+
+    private data class MergedModule(val source: SourceFile,
+                                    val module: ModuleAST,
+                                    val mapping: ModuleSourceMap?)
+
+    private fun mergeSources(namespace: String, files: List<Pair<SourceFile, ModuleAST>>): MergedModule? {
+        if (files.size == 1) return MergedModule(files.first().first, files.first().second, null)
         val names = linkedSetOf<String>()
-        val texts = files.mapIndexed { index, (file, module) ->
+        files.forEach { (_, module) ->
             module.declarations.forEach { declaration ->
                 val name = declarationName(declaration)
                 if (name != null && !names.add(name)) return null
             }
-            val text = file.text
-            if (index == 0) return@mapIndexed text
-            val span = module.namespace?.span ?: return@mapIndexed text
-            text.removeRange(span.start.coerceIn(0, text.length), span.end.coerceIn(0, text.length))
         }
-        val source = SourceFile("$namespace/", texts.joinToString("\n"))
-        return source to Syntax.parse(source).module
+        val builder = StringBuilder()
+        val segments = arrayListOf<ModuleSourceSegment>()
+        files.forEachIndexed { index, (file, module) ->
+            if (index > 0) builder.append('\n')
+            val text = file.text
+            val namespaceSpan = module.namespace?.span
+            val removedStart = if (index == 0 || namespaceSpan == null)
+                0
+            else
+                namespaceSpan.start.coerceIn(0, text.length)
+            val removedLength = if (index == 0 || namespaceSpan == null)
+                0
+            else
+                namespaceSpan.end.coerceIn(removedStart, text.length) - removedStart
+            val mergedStart = builder.length
+            if (removedLength == 0) {
+                builder.append(text)
+            } else {
+                builder.append(text.removeRange(removedStart, removedStart + removedLength))
+            }
+            segments.add(ModuleSourceSegment(file, mergedStart, builder.length, removedStart, removedLength))
+        }
+        val source = SourceFile("$namespace/", builder.toString())
+        return MergedModule(source, Syntax.parse(source).module, ModuleSourceMap(segments))
     }
 
     private fun declarationName(declaration: Decl): String? = when (declaration) {

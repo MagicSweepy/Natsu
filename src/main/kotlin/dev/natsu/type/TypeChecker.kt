@@ -1,6 +1,7 @@
 package dev.natsu.type
 
 import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.scope.Reference
 import dev.natsu.syntax.AssignExpr
 import dev.natsu.syntax.BinaryExpr
 import dev.natsu.syntax.BinaryOperator
@@ -85,6 +86,10 @@ class TypeChecker(private val universe: TypeUniverse,
         get() = localExposeParameterMap
 
     private data class PendingRow(val actual: Row, val expected: Row, val span: Span)
+
+    private val memberReferenceList = arrayListOf<Reference>()
+    val memberReferences: List<Reference>
+        get() = memberReferenceList
 
     fun check(): Map<String, Type> {
         checkTopLevel()
@@ -1038,6 +1043,13 @@ class TypeChecker(private val universe: TypeUniverse,
         if (member == null) {
             diagnostics.error("Type ${TypePrinter.print(target.type)} has no member '${expression.name}'", expression.span)
             return Inferred(fresh.typeVar(level), target.row)
+        }
+        ownerName(target.type)?.let { owner ->
+            universe.memberSymbol(owner, expression.name)?.let { symbol ->
+                val end = expression.span.end
+                val start = (end - expression.name.length).coerceAtLeast(expression.span.start)
+                memberReferenceList.add(Reference(universe.moduleScope.file, Span(start, end), symbol))
+            }
         }
         return Inferred(member, target.row)
     }

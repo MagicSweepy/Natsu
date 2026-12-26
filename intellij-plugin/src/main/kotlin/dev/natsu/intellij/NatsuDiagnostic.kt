@@ -6,4 +6,5 @@ data class NatsuDiagnostic(val file: String,
                            val line: Int,
                            val column: Int,
                            val severity: String,
-                           val message: String)
+                           val message: String,
+                           val code: String? = null)

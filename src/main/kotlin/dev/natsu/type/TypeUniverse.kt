@@ -71,6 +71,35 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     fun exportedSignatures(): Map<String, FunctionSignature> = signatureNames.toMap()
 
+    fun memberSymbol(owner: String, name: String): Symbol? {
+        val scopes = listOf(moduleScope) + modules.all()
+        val visited = linkedSetOf<String>()
+        fun search(typeName: String): Symbol? {
+            if (!visited.add(typeName)) return null
+            val keys = listOf("class:$typeName", "trait:$typeName", "enum:$typeName", "object:$typeName", "expose:$typeName")
+            scopes.forEach { scope ->
+                keys.forEach { key -> scope.declaredMembers[key]?.get(name)?.let { return it } }
+            }
+            val parents = listOfNotNull(
+                classes[typeName]?.let { it.parents },
+                traits[typeName]?.let { it.parents },
+                enums[typeName]?.let { it.parents },
+                objects[typeName]?.let { it.parents },
+            ).flatten()
+            parents.forEach { parent ->
+                val pruned = TypeOps.prune(parent)
+                val parentName = when (pruned) {
+                    is TConst -> pruned.name
+                    is TApp    -> (TypeOps.prune(pruned.const) as? TConst)?.name
+                    else       -> null
+                } ?: return@forEach
+                search(parentName)?.let { return it }
+            }
+            return null
+        }
+        return search(owner)
+    }
+
     fun moduleValue(namespace: String, name: String): Scheme? {
         val key = "$namespace#$name"
         if (moduleValueSchemes.containsKey(key)) {

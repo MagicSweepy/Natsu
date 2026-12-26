@@ -1,4 +1,4 @@
-package dev.natsu.command
+package dev.natsu.repl
 
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException

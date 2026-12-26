@@ -1,5 +1,6 @@
 package dev.natsu.scope
 
+import dev.natsu.source.ModuleSourceMap
 import dev.natsu.syntax.ConstructorPattern
 import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.ModuleAST
@@ -15,4 +16,6 @@ class ModuleScope(val namespace: String,
                   val imports: ImportScope,
                   val qualifiedAccess: Map<FieldAccessExpr, QualifiedValue> = emptyMap(),
                   val qualifiedConstructors: Map<ConstructorPattern, QualifiedValue> = emptyMap(),
-                  val declaredMembers: Map<String, Map<String, Symbol>> = emptyMap())
+                  val declaredMembers: Map<String, Map<String, Symbol>> = emptyMap(),
+                  val references: List<Reference> = emptyList(),
+                  val sourceMap: ModuleSourceMap? = null)

@@ -2,19 +2,38 @@
   <id>dev.natsu.intellij</id>
   <name>Natsu</name>
   <vendor>Natsu</vendor>
-  <description>Natsu diagnostics from `natsu check --json`. Syntax highlighting remains provided by the Natsu TextMate bundle.</description>
+  <description>Natsu language support: plugin-owned syntax highlighting, file type and in-process compiler diagnostics.</description>
   <idea-version since-build="233"/>
 
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lang</depends>
 
   <extensions defaultExtensionNs="com.intellij">
+    <fileType name="Natsu"
+              implementationClass="dev.natsu.intellij.NatsuFileType"
+              fieldName="INSTANCE"
+              language="Natsu"
+              extensions="nat"/>
+    <lang.parserDefinition language="Natsu"
+                           implementationClass="dev.natsu.intellij.NatsuParserDefinition"/>
+    <lang.syntaxHighlighterFactory language="Natsu"
+                                   implementationClass="dev.natsu.intellij.NatsuSyntaxHighlighterFactory"/>
+    <lang.formatter language="Natsu"
+                    implementationClass="dev.natsu.intellij.NatsuFormattingModelBuilder"/>
+    <lang.foldingBuilder language="Natsu"
+                         implementationClass="dev.natsu.intellij.NatsuFoldingBuilder"/>
+    <lang.psiStructureViewFactory language="Natsu"
+                                  implementationClass="dev.natsu.intellij.NatsuStructureViewFactory"/>
+    <completion.contributor language="Natsu"
+                            implementationClass="dev.natsu.intellij.NatsuCompletionContributor"/>
+    <gotoDeclarationHandler implementation="dev.natsu.intellij.NatsuGotoDeclarationHandler"/>
+    <findUsagesHandlerFactory implementation="dev.natsu.intellij.NatsuFindUsagesHandlerFactory"/>
+    <renamePsiElementProcessor implementation="dev.natsu.intellij.NatsuRenamePsiElementProcessor"/>
+    <annotator language="Natsu"
+               implementationClass="dev.natsu.intellij.NatsuAnnotator"/>
     <annotator language="TEXT"
                implementationClass="dev.natsu.intellij.NatsuAnnotator"/>
     <postStartupActivity implementation="dev.natsu.intellij.NatsuStartupActivity"/>
-    <applicationService serviceImplementation="dev.natsu.intellij.NatsuSettings"/>
-    <applicationConfigurable id="dev.natsu.settings"
-                             displayName="Natsu"
-                             instance="dev.natsu.intellij.NatsuSettingsConfigurable"/>
+    <configurationType implementation="dev.natsu.intellij.NatsuRunConfigurationType"/>
   </extensions>
 </idea-plugin>

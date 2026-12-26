@@ -1,0 +1,45 @@
+package dev.natsu.compiler
+
+import dev.natsu.core.CoreProgram
+import dev.natsu.source.SourceFile
+import java.io.File
+
+data class CompiledProgram(val modules: List<Frontend.LoadedModule>,
+                           val classes: Map<String, ByteArray>,
+                           val entry: String,
+                           val program: CoreProgram,
+                           val diagnostics: List<Frontend.ModuleDiagnostics>)
+
+class NatsuCompilationException(val diagnostics: List<Frontend.ModuleDiagnostics>) :
+    RuntimeException("Natsu compilation failed")
+
+/**
+ * Stable compiler entry point for tools. [load] exposes all front-end diagnostics;
+ * [compile] only succeeds for a program without errors.
+ */
+class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
+                    private val backend: Backend = JvmCompilerBackend) {
+    constructor(readModule: (String) -> List<SourceFile>) : this(readModule, JvmCompilerBackend)
+
+    fun load(root: SourceFile, includeModuleFiles: Boolean = false): Frontend.LoadResult =
+        Frontend(readModule).load(root, includeModuleFiles)
+
+    fun compile(root: SourceFile): CompiledProgram = compile(load(root))
+
+    fun compile(loaded: Frontend.LoadResult): CompiledProgram {
+        if (loaded.hasErrors) throw NatsuCompilationException(loaded.diagnostics)
+        val entry = loaded.rootMain ?: throw NatsuCompilationException(loaded.diagnostics)
+        val classes = backend.compile(loaded.program)
+        return CompiledProgram(loaded.modules, classes, entry, loaded.program, loaded.diagnostics)
+    }
+
+    fun buildJar(root: SourceFile, output: File): Int {
+        val compiled = compile(root)
+        return backend.buildJar(compiled.program, compiled.classes, compiled.entry, output)
+    }
+
+    companion object {
+        fun forDirectory(rootDirectory: File): NatsuCompiler =
+            NatsuCompiler(ModuleLoader.directory(rootDirectory)::read)
+    }
+}

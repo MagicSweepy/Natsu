@@ -1,0 +1,155 @@
+package dev.natsu.intellij
+
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.psi.PsiElement
+import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.util.containers.MultiMap
+
+class NatsuRenameTest : BasePlatformTestCase() {
+    fun testRenamesDeclarationAndUsages() {
+        val code = """
+            namespace app
+
+            def hello(): Unit = ()
+
+            def main(): Unit = hello()
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def hello") + "def ".length)
+        assertNotNull(declaration)
+        val usage = file.findElementAt(code.lastIndexOf("hello"))
+        assertNotNull(usage)
+
+        val processor = NatsuRenamePsiElementProcessor()
+        assertTrue(processor.canProcessElement(declaration!!))
+        assertEquals(declaration, processor.substituteElementToRename(usage!!, myFixture.editor))
+        val references = processor.findReferences(declaration)
+        assertEquals(1, references.size)
+        assertEquals("hello", references.single().element.text)
+        assertNotNull(references.single().resolve())
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            processor.renameElement(declaration, "greet", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def greet"))
+        assertTrue(updated.contains("greet()"))
+    }
+
+    fun testRenamesTypeDeclarationAndTypeUses() {
+        val code = """
+            namespace app
+
+            enum Color {
+              case Red
+            }
+
+            def identity(value: Color): Color = value
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("enum Color") + "enum ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "Shade", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("enum Shade"))
+        assertTrue(updated.contains("value: Shade"))
+        assertTrue(updated.contains("): Shade"))
+    }
+
+    fun testRenamesLocalBinding() {
+        val code = """
+            namespace app
+
+            def main(limit: Int): Int = {
+              let count = 1
+              count + limit
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("let count") + "let ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "total", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("let total = 1"))
+        assertTrue(updated.contains("total + limit"))
+    }
+
+    fun testRenamesMemberAndMemberUsage() {
+        val code = """
+            namespace app
+
+            object Math {
+              def twice(value: Int): Int = value + value
+            }
+
+            def main(): Int = Math.twice(2)
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def twice") + "def ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "double", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def double"))
+        assertTrue(updated.contains("Math.double(2)"))
+    }
+
+    fun testRenamesInstanceMemberAndUsage() {
+        val code = """
+            namespace app
+
+            class Box(let value: Int) {
+              def get(): Int = value
+            }
+
+            def main(): Int = {
+              let box = Box(1)
+              box.get()
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def get") + "def ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "read", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def read"))
+        assertTrue(updated.contains("box.read()"))
+    }
+
+    fun testRenameReportsExistingNameConflict() {
+        val code = """
+            namespace app
+
+            def hello(): Unit = ()
+
+            def greet(): Unit = ()
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def hello") + "def ".length)
+        assertNotNull(declaration)
+        val processor = NatsuRenamePsiElementProcessor()
+        val conflicts = MultiMap<PsiElement, String>()
+        processor.findExistingNameConflicts(declaration!!, "greet", conflicts)
+        val safe = MultiMap<PsiElement, String>()
+        processor.findExistingNameConflicts(declaration, "unique", safe)
+
+        assertTrue(conflicts.get(declaration).isNotEmpty())
+        assertTrue(safe.isEmpty())
+    }
+}

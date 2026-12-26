@@ -19,6 +19,7 @@ import dev.natsu.syntax.ASTDumper
 import dev.natsu.syntax.Syntax
 import dev.natsu.runtime.Interpreter
 import dev.natsu.runtime.RuntimeError
+import dev.natsu.repl.Repl
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream

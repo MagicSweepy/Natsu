@@ -1,0 +1,377 @@
+package dev.natsu.ide
+
+import dev.natsu.compiler.Frontend
+import dev.natsu.compiler.NatsuCompiler
+import dev.natsu.scope.Symbol
+import dev.natsu.scope.SymbolKind
+import dev.natsu.source.SourceFile
+import dev.natsu.syntax.AssignExpr
+import dev.natsu.syntax.BinaryExpr
+import dev.natsu.syntax.BlockExpr
+import dev.natsu.syntax.CallExpr
+import dev.natsu.syntax.CaseDecl
+import dev.natsu.syntax.CatchExpr
+import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.Decl
+import dev.natsu.syntax.DeclStatement
+import dev.natsu.syntax.EffectDecl
+import dev.natsu.syntax.EnumDecl
+import dev.natsu.syntax.Expr
+import dev.natsu.syntax.ExprStatement
+import dev.natsu.syntax.ExposeDecl
+import dev.natsu.syntax.FieldAccessExpr
+import dev.natsu.syntax.FunctionDecl
+import dev.natsu.syntax.HandleExpr
+import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.LambdaExpr
+import dev.natsu.syntax.LetDecl
+import dev.natsu.syntax.MatchExpr
+import dev.natsu.syntax.ObjectDecl
+import dev.natsu.syntax.OperationDecl
+import dev.natsu.syntax.Span
+import dev.natsu.syntax.Syntax
+import dev.natsu.syntax.ThrowExpr
+import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.TupleExpr
+import dev.natsu.syntax.TupleIndexExpr
+import dev.natsu.syntax.UnaryExpr
+import java.io.File
+
+enum class IdeSymbolKind {
+    NAMESPACE,
+    FUNCTION,
+    VALUE,
+    CLASS,
+    TRAIT,
+    OBJECT,
+    ENUM,
+    ENUM_CASE,
+    EFFECT,
+    OPERATION,
+    EXPOSE,
+    TYPE,
+    CONSTRUCTOR,
+    PARAMETER,
+    LOCAL,
+    FIELD,
+    EXTERNAL,
+}
+
+data class IdeSymbol(val name: String,
+                     val kind: IdeSymbolKind,
+                     val span: Span,
+                     val children: List<IdeSymbol> = emptyList())
+
+data class IdeCompletion(val name: String,
+                         val kind: IdeSymbolKind,
+                         val detail: String? = null)
+
+data class IdeDefinition(val name: String,
+                         val kind: IdeSymbolKind,
+                         val file: String,
+                         val span: Span,
+                         val owner: String? = null)
+
+data class IdeUsage(val file: String, val span: Span)
+
+/** Offset-based queries used by IDE integrations; currently symbol listing and visible names. */
+class NatsuIdeService {
+    fun visibleSymbols(module: Frontend.LoadedModule): List<IdeCompletion> =
+        moduleSymbols(module).map { symbol ->
+            IdeCompletion(symbol.name, completionKind(symbol.kind), symbol.namespace.ifEmpty { null })
+        }
+
+    fun definitions(module: Frontend.LoadedModule, name: String): List<IdeDefinition> {
+        val own = moduleSymbols(module)
+        val members = module.resolved.moduleScope.declaredMembers.values.flatMap { it.values }
+        return (own + members)
+            .distinct()
+            .filter { it.name == name }
+            .map { symbol ->
+                val origin = if (symbol.namespace == module.namespace) {
+                    module.sourceMap?.translate(symbol.file, symbol.span) ?: (symbol.file to symbol.span)
+                } else {
+                    symbol.file to symbol.span
+                }
+                IdeDefinition(symbol.name, completionKind(symbol.kind), origin.first, origin.second, symbol.owner)
+            }
+    }
+
+    fun usages(loaded: Frontend.LoadResult, definition: IdeDefinition): List<IdeUsage> {
+        val result = arrayListOf<IdeUsage>()
+        loaded.modules.forEach { module ->
+            val map = module.sourceMap
+            val references = module.resolved.moduleScope.references + module.checked.memberReferences
+            references.forEach { reference ->
+                if (reference.target.name != definition.name) return@forEach
+                val target = map?.translate(reference.target.file, reference.target.span)
+                    ?: (reference.target.file to reference.target.span)
+                if (target.first != definition.file || target.second != definition.span) return@forEach
+                val usage = map?.translate(reference.file, reference.span) ?: (reference.file to reference.span)
+                result += IdeUsage(usage.first, usage.second)
+            }
+        }
+        return result.distinctBy { it.file to it.span }
+    }
+
+    fun usagesInProject(rootDirectory: File, definition: IdeDefinition): List<IdeUsage> {
+        if (!rootDirectory.isDirectory) return emptyList()
+        val compiler = NatsuCompiler.forDirectory(rootDirectory)
+        val result = arrayListOf<IdeUsage>()
+        rootDirectory.walkTopDown()
+            .filter { it.isFile && it.extension == "nat" }
+            .forEach { file ->
+                val text = try {
+                    file.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                if (!text.contains(definition.name)) return@forEach
+                val loaded = try {
+                    compiler.load(SourceFile(file.absolutePath, text), includeModuleFiles = true)
+                } catch (_: Exception) {
+                    null
+                } ?: return@forEach
+                result += usages(loaded, definition)
+            }
+        return result.distinctBy { it.file to it.span }
+    }
+
+    private fun moduleSymbols(module: Frontend.LoadedModule): List<Symbol> {
+        val scope = module.resolved.moduleScope
+        val result = LinkedHashMap<Pair<String, SymbolKind>, Symbol>()
+        fun add(symbol: Symbol) {
+            result.putIfAbsent(symbol.name to symbol.kind, symbol)
+        }
+        scope.values.lookupLocalAll().forEach(::add)
+        scope.types.lookupLocalAll().forEach(::add)
+        scope.enumCases.values.flatten().forEach(::add)
+        scope.effectOperations.values.flatten().forEach(::add)
+        scope.imports.allValues().forEach(::add)
+        scope.imports.allTypes().forEach(::add)
+        return result.values.toList()
+    }
+
+    private fun completionKind(kind: SymbolKind): IdeSymbolKind = when (kind) {
+        SymbolKind.TYPE -> IdeSymbolKind.TYPE
+        SymbolKind.CONSTRUCTOR -> IdeSymbolKind.CONSTRUCTOR
+        SymbolKind.EFFECT -> IdeSymbolKind.EFFECT
+        SymbolKind.OPERATION -> IdeSymbolKind.OPERATION
+        SymbolKind.TRAIT -> IdeSymbolKind.TRAIT
+        SymbolKind.CLASS -> IdeSymbolKind.CLASS
+        SymbolKind.OBJECT -> IdeSymbolKind.OBJECT
+        SymbolKind.ENUM -> IdeSymbolKind.ENUM
+        SymbolKind.VALUE -> IdeSymbolKind.VALUE
+        SymbolKind.FUNCTION -> IdeSymbolKind.FUNCTION
+        SymbolKind.PARAMETER -> IdeSymbolKind.PARAMETER
+        SymbolKind.LOCAL -> IdeSymbolKind.LOCAL
+        SymbolKind.FIELD -> IdeSymbolKind.FIELD
+        SymbolKind.EXPOSE -> IdeSymbolKind.EXPOSE
+        SymbolKind.EXTERNAL -> IdeSymbolKind.EXTERNAL
+    }
+
+    fun documentSymbols(source: SourceFile): List<IdeSymbol> {
+        val module = Syntax.parse(source).module
+        val symbols = arrayListOf<IdeSymbol>()
+        module.namespace?.let { symbols.add(IdeSymbol(it.name.text, IdeSymbolKind.NAMESPACE, it.span)) }
+        module.declarations.forEach { symbols.add(declarationSymbol(it)) }
+        return symbols
+    }
+
+    fun documentCompletions(source: SourceFile): List<IdeCompletion> {
+        val completions = arrayListOf<IdeCompletion>()
+        fun add(symbol: IdeSymbol) {
+            completions.add(IdeCompletion(symbol.name, symbol.kind))
+            symbol.children.forEach(::add)
+        }
+        documentSymbols(source).forEach(::add)
+        return completions
+    }
+
+    private data class LocalSymbol(val name: String, val kind: IdeSymbolKind, val span: Span)
+
+    fun localCompletions(source: SourceFile, offset: Int): List<IdeCompletion> =
+        localSymbols(source, offset, includeCurrent = false).map { IdeCompletion(it.name, it.kind) }
+
+    fun localDefinitions(source: SourceFile, offset: Int): List<IdeDefinition> =
+        localSymbols(source, offset, includeCurrent = true).map {
+            IdeDefinition(it.name, it.kind, source.path, it.span)
+        }
+
+    private fun localSymbols(source: SourceFile, offset: Int, includeCurrent: Boolean): List<LocalSymbol> {
+        val module = Syntax.parse(source).module
+        val limit = offset.coerceIn(0, source.text.length)
+        val symbols = LinkedHashMap<Pair<String, IdeSymbolKind>, LocalSymbol>()
+        fun add(name: String, kind: IdeSymbolKind, span: Span) {
+            if (name.isNotEmpty()) symbols.putIfAbsent(name to kind, LocalSymbol(name, kind, span))
+        }
+        fun contains(span: Span): Boolean = limit in span.start..span.end
+
+        lateinit var visitDeclaration: (Decl) -> Unit
+        lateinit var visitExpression: (Expr) -> Unit
+
+        visitDeclaration = { declaration ->
+            if (contains(declaration.span)) {
+                when (declaration) {
+                    is FunctionDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                        declaration.body?.let { visitExpression(it) }
+                    }
+                    is LetDecl -> {
+                        declaration.initializer?.let { visitExpression(it) }
+                        declaration.byHandler?.initial?.let { visitExpression(it) }
+                    }
+                    is EffectDecl -> declaration.operations.forEach { operation ->
+                        if (contains(operation.span)) operation.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                    }
+                    is TraitDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.members.forEach { visitDeclaration(it) }
+                    }
+                    is ClassDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                        declaration.members.forEach { visitDeclaration(it) }
+                    }
+                    is ObjectDecl -> declaration.members.forEach { visitDeclaration(it) }
+                    is ExposeDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                        declaration.members.forEach { visitDeclaration(it) }
+                    }
+                    is EnumDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.members.forEach { visitDeclaration(it) }
+                    }
+                }
+            }
+        }
+
+        visitExpression = { expression ->
+            if (contains(expression.span)) {
+                when (expression) {
+                    is BlockExpr -> expression.statements.forEach { statement ->
+                        if (statement.span.end <= limit || (includeCurrent && contains(statement.span))) {
+                            when (val declaration = (statement as? DeclStatement)?.declaration) {
+                                is LetDecl -> add(declaration.name, IdeSymbolKind.VALUE, declaration.span)
+                                is FunctionDecl -> add(declaration.name, IdeSymbolKind.FUNCTION, declaration.span)
+                                else -> Unit
+                            }
+                        }
+                        if (!contains(statement.span)) return@forEach
+                        when (statement) {
+                            is ExprStatement -> visitExpression(statement.expression)
+                            is DeclStatement -> {
+                                val declaration = statement.declaration
+                                when (declaration) {
+                                    is LetDecl -> {
+                                        declaration.initializer?.let { visitExpression(it) }
+                                        declaration.byHandler?.initial?.let { visitExpression(it) }
+                                    }
+                                    else -> visitDeclaration(declaration)
+                                }
+                            }
+                        }
+                    }
+                    is LambdaExpr -> {
+                        expression.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                        visitExpression(expression.body)
+                    }
+                    is CatchExpr -> {
+                        if (contains(expression.action.span)) visitExpression(expression.action)
+                        if (contains(expression.handler.span)) {
+                            add(expression.binding, IdeSymbolKind.LOCAL, expression.span)
+                            visitExpression(expression.handler)
+                        }
+                    }
+                    is IfExpr -> {
+                        if (contains(expression.condition.span)) visitExpression(expression.condition)
+                        if (contains(expression.thenBranch.span)) visitExpression(expression.thenBranch)
+                        expression.elseBranch?.let { if (contains(it.span)) visitExpression(it) }
+                    }
+                    is MatchExpr -> {
+                        if (contains(expression.scrutinee.span)) visitExpression(expression.scrutinee)
+                        expression.branches.forEach { branch ->
+                            if (!contains(branch.span)) return@forEach
+                            branch.guard?.let { if (contains(it.span)) visitExpression(it) }
+                            if (contains(branch.body.span)) visitExpression(branch.body)
+                        }
+                    }
+                    is CallExpr -> {
+                        if (contains(expression.callee.span)) visitExpression(expression.callee)
+                        expression.arguments.forEach { if (contains(it.value.span)) visitExpression(it.value) }
+                    }
+                    is BinaryExpr -> {
+                        if (contains(expression.left.span)) visitExpression(expression.left)
+                        if (contains(expression.right.span)) visitExpression(expression.right)
+                    }
+                    is UnaryExpr -> if (contains(expression.operand.span)) visitExpression(expression.operand)
+                    is AssignExpr -> {
+                        if (contains(expression.target.span)) visitExpression(expression.target)
+                        if (contains(expression.value.span)) visitExpression(expression.value)
+                    }
+                    is FieldAccessExpr -> if (contains(expression.receiver.span)) visitExpression(expression.receiver)
+                    is TupleExpr -> expression.elements.forEach { if (contains(it.span)) visitExpression(it) }
+                    is TupleIndexExpr -> if (contains(expression.receiver.span)) visitExpression(expression.receiver)
+                    is HandleExpr -> {
+                        if (contains(expression.action.span)) visitExpression(expression.action)
+                        expression.clauses.forEach { clause -> if (contains(clause.span)) visitExpression(clause.body) }
+                    }
+                    is ThrowExpr -> if (contains(expression.value.span)) visitExpression(expression.value)
+                    else -> Unit
+                }
+            }
+        }
+
+        module.declarations.forEach { visitDeclaration(it) }
+        return symbols.values.toList()
+    }
+
+    private fun declarationSymbol(declaration: Decl): IdeSymbol = when (declaration) {
+        is FunctionDecl -> IdeSymbol(declaration.name, IdeSymbolKind.FUNCTION, declaration.span)
+        is LetDecl -> IdeSymbol(declaration.name.ifEmpty { "let" }, IdeSymbolKind.VALUE, declaration.span)
+        is EffectDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.EFFECT,
+            declaration.span,
+            declaration.operations.map(::operationSymbol),
+        )
+        is TraitDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.TRAIT,
+            declaration.span,
+            declaration.members.map(::declarationSymbol),
+        )
+        is ClassDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.CLASS,
+            declaration.span,
+            declaration.members.map(::declarationSymbol),
+        )
+        is ObjectDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.OBJECT,
+            declaration.span,
+            declaration.members.map(::declarationSymbol),
+        )
+        is ExposeDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.EXPOSE,
+            declaration.span,
+            declaration.members.map(::declarationSymbol),
+        )
+        is EnumDecl -> IdeSymbol(
+            declaration.name,
+            IdeSymbolKind.ENUM,
+            declaration.span,
+            declaration.cases.map(::caseSymbol) + declaration.members.map(::declarationSymbol),
+        )
+    }
+
+    private fun operationSymbol(operation: OperationDecl): IdeSymbol =
+        IdeSymbol(operation.name, IdeSymbolKind.OPERATION, operation.span)
+
+    private fun caseSymbol(case: CaseDecl): IdeSymbol =
+        IdeSymbol(case.name, IdeSymbolKind.ENUM_CASE, case.span)
+}

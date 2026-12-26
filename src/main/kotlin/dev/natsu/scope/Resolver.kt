@@ -2,6 +2,7 @@ package dev.natsu.scope
 
 import dev.natsu.builtin.Builtins
 import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.source.ModuleSourceMap
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.AssignExpr
 import dev.natsu.syntax.BinaryExpr
@@ -64,13 +65,15 @@ import dev.natsu.syntax.WildcardTypeAST
 
 class Resolver(private val source: SourceFile,
                private val diagnostics: DiagnosticPool,
-               private val modules: ModuleTable) {
+               private val modules: ModuleTable,
+               private val sourceMap: ModuleSourceMap? = null) {
     private val file = source.path
     private val values = Scope(null)
     private val types = Scope(null)
     private val imports = ImportScope()
     private val qualifiedAccesses = linkedMapOf<FieldAccessExpr, QualifiedValue>()
     private val qualifiedConstructors = linkedMapOf<ConstructorPattern, QualifiedValue>()
+    private val references = linkedSetOf<Reference>()
     private val enumCases = linkedMapOf<String, List<Symbol>>()
     private val effectOperations = linkedMapOf<String, List<Symbol>>()
     private val memberScopes = linkedMapOf<String, Scope>()
@@ -107,7 +110,8 @@ class Resolver(private val source: SourceFile,
         module.declarations.forEach { resolveDeclaration(it) }
 
         return ModuleScope(namespace, moduleId, file, module, values, types, enumCases, effectOperations, imports,
-                           qualifiedAccesses, qualifiedConstructors, declaredMembers.mapValues { it.value.toMap() })
+                           qualifiedAccesses, qualifiedConstructors, declaredMembers.mapValues { it.value.toMap() },
+                           references.toList(), sourceMap)
     }
 
     private fun collectImports(usings: List<UsingDecl>) {
@@ -665,17 +669,31 @@ class Resolver(private val source: SourceFile,
                 diagnostics.error("Unknown member '${expression.name}' in supertype", expression.span)
             } else {
                 checkAccess(member, expression.span)
+                references.add(Reference(file, memberSpan(expression), member))
             }
             return
         }
         if (receiver is VariableExpr) {
             val symbol = checkValue(receiver.name, receiver.span, scope)
             if (symbol != null && symbol.kind in VALUE_KINDS) {
-                findStaticMember(symbol.name, expression.name)?.let { checkAccess(it, expression.span) }
+                findStaticMember(symbol.name, expression.name)?.let { member ->
+                    checkAccess(member, expression.span)
+                    references.add(Reference(file, memberSpan(expression), member))
+                }
             }
             return
         }
         resolveExpr(receiver, scope)
+    }
+
+    private fun memberSpan(expression: FieldAccessExpr): Span {
+        val start = expression.span.start.coerceAtLeast(0)
+        val end = expression.span.end.coerceAtMost(source.text.length)
+        val text = source.text.substring(start, end)
+        val index = text.lastIndexOf(expression.name)
+        if (index < 0) return expression.span
+        val memberStart = start + index
+        return Span(memberStart, memberStart + expression.name.length)
     }
 
     private fun moduleQualifiedAccess(receiver: Expr, name: String, span: Span): QualifiedValue? {
@@ -695,7 +713,7 @@ class Resolver(private val source: SourceFile,
             module.effectOperations[name]?.let { symbols.addAll(it) }
         }
         if (symbols.isEmpty()) {
-            diagnostics.error("Unknown name '$name' in module '$namespace'", span)
+            diagnostics.error("Unknown name '$name' in module '$namespace'", span, code = "unknown-name")
             return QualifiedValue(namespace, name)
         }
         symbols.forEach { checkAccess(it, span) }
@@ -854,23 +872,26 @@ class Resolver(private val source: SourceFile,
         if (local != null) {
             checkAccess(local, span)
             checkForwardReference(local, span)
+            val target = if (local.file.isEmpty()) local.copy(file = file) else local
+            references.add(Reference(file, span, target))
             return local
         }
         val imported = imports.values(name)
         if (imported.size > 1) {
-            diagnostics.error("Ambiguous import '$name'", span)
+            diagnostics.error("Ambiguous import '$name'", span, code = "ambiguous-import")
             return imported.first()
         }
         if (imported.size == 1) {
             val symbol = imported.first()
             checkAccess(symbol, span)
+            references.add(Reference(file, span, symbol))
             return symbol
         }
         if (imports.acceptsUnknownValues)
             return null
         if (name in BUILTIN_VALUES)
             return null
-        diagnostics.error("Unknown name '$name'", span)
+        diagnostics.error("Unknown name '$name'", span, code = "unknown-name")
         return null
     }
 
@@ -902,20 +923,22 @@ class Resolver(private val source: SourceFile,
         val local = types.lookup(name)
         if (local != null) {
             checkAccess(local, span)
+            references.add(Reference(file, span, local))
             return
         }
         val imported = imports.types(name)
         if (imported.size > 1) {
-            diagnostics.error("Ambiguous import '$name'", span)
+            diagnostics.error("Ambiguous import '$name'", span, code = "ambiguous-import")
             return
         }
         if (imported.size == 1) {
             checkAccess(imported.first(), span)
+            references.add(Reference(file, span, imported.first()))
             return
         }
         if (imports.acceptsUnknownTypes)
             return
-        diagnostics.error("Unknown type '$name'", span)
+        diagnostics.error("Unknown type '$name'", span, code = "unknown-type")
     }
 
     private fun checkNamedType(name: QualifiedName, span: Span, typeParams: Set<String>) {
@@ -928,15 +951,23 @@ class Resolver(private val source: SourceFile,
         }
         val module = modules.find(name.parts.dropLast(1).joinToString("."))
         if (module == null) {
-            diagnostics.error("Unknown type '${name.text}'", span)
+            diagnostics.error("Unknown type '${name.text}'", span, code = "unknown-type")
             return
         }
         val symbol = module.types.lookupLocal(name.parts.last())
         if (symbol == null) {
-            diagnostics.error("Unknown type '${name.text}'", span)
+            diagnostics.error("Unknown type '${name.text}'", span, code = "unknown-type")
             return
         }
         checkAccess(symbol, span)
+        references.add(Reference(file, lastPartSpan(name), symbol))
+    }
+
+    private fun lastPartSpan(name: QualifiedName): Span {
+        val end = name.span.end.coerceAtMost(source.text.length)
+        val last = name.parts.lastOrNull() ?: return name.span
+        val start = (end - last.length).coerceAtLeast(name.span.start)
+        return Span(start, end)
     }
 
     private fun resolveType(type: TypeAST, typeParams: Set<String>) {

@@ -28,7 +28,9 @@ class NatsuAnnotator : Annotator {
             } else {
                 HighlightSeverity.ERROR
             }
-            holder.newAnnotation(severity, diagnostic.message).range(range).create()
+            val builder = holder.newAnnotation(severity, diagnostic.message).range(range)
+            NatsuQuickFixes.forDiagnostic(file, diagnostic)?.let { builder.withFix(it) }
+            builder.create()
         }
     }
 }

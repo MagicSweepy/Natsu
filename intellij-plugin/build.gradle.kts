@@ -14,12 +14,17 @@ val localPlatform = providers.gradleProperty("natsu.intellij.local").orNull
 
 repositories {
     mavenCentral()
+    maven {
+        name = "MorphismMC Maven"
+        url = uri("https://repo.morphismmc.net/releases")
+    }
     intellijPlatform {
         defaultRepositories()
     }
 }
 
 dependencies {
+    implementation("dev.natsu:natsu:0.0.1")
     intellijPlatform {
         if (localPlatform != null) {
             local(localPlatform)

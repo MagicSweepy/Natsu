@@ -11,12 +11,12 @@ class DiagnosticPool {
     val hasErrors: Boolean
         get() = mutableItems.any { it.warningLevel == WarningLevel.ERROR }
 
-    fun error(message: String, span: Span, notes: List<String> = emptyList()) {
-        mutableItems.add(Diagnostic(WarningLevel.ERROR, message, span, notes))
+    fun error(message: String, span: Span, notes: List<String> = emptyList(), code: String? = null) {
+        mutableItems.add(Diagnostic(WarningLevel.ERROR, message, span, notes, code))
     }
 
-    fun warning(message: String, span: Span, notes: List<String> = emptyList()) {
-        mutableItems.add(Diagnostic(WarningLevel.WARNING, message, span, notes))
+    fun warning(message: String, span: Span, notes: List<String> = emptyList(), code: String? = null) {
+        mutableItems.add(Diagnostic(WarningLevel.WARNING, message, span, notes, code))
     }
 
     fun addAll(other: Iterable<Diagnostic>) {

@@ -2,7 +2,7 @@ package dev.natsu.test
 
 import dev.natsu.backend.JvmBackend
 import dev.natsu.compiler.Frontend
-import dev.natsu.command.Repl
+import dev.natsu.repl.Repl
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreProgram
 import dev.natsu.diagnostic.Diagnostic
