@@ -5,6 +5,7 @@
 .gradle
 .kotlin
 .idea
+.intellijPlatform
 build
 
 # tool

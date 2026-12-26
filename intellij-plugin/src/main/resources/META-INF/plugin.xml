@@ -1,0 +1,20 @@
+<idea-plugin>
+  <id>dev.natsu.intellij</id>
+  <name>Natsu</name>
+  <vendor>Natsu</vendor>
+  <description>Natsu diagnostics from `natsu check --json`. Syntax highlighting remains provided by the Natsu TextMate bundle.</description>
+  <idea-version since-build="233"/>
+
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lang</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <annotator language="TEXT"
+               implementationClass="dev.natsu.intellij.NatsuAnnotator"/>
+    <postStartupActivity implementation="dev.natsu.intellij.NatsuStartupActivity"/>
+    <applicationService serviceImplementation="dev.natsu.intellij.NatsuSettings"/>
+    <applicationConfigurable id="dev.natsu.settings"
+                             displayName="Natsu"
+                             instance="dev.natsu.intellij.NatsuSettingsConfigurable"/>
+  </extensions>
+</idea-plugin>
