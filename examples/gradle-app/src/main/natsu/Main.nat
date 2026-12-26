@@ -1,0 +1,5 @@
+namespace example
+
+using natsu.collection.{of2}
+
+def main(): Unit @io = println("${of2(1, 2)}")
