@@ -22,6 +22,7 @@
                     implementationClass="dev.natsu.intellij.NatsuFormattingModelBuilder"/>
     <lang.foldingBuilder language="Natsu"
                          implementationClass="dev.natsu.intellij.NatsuFoldingBuilder"/>
+    <fileIconProvider implementation="dev.natsu.intellij.NatsuFileIconProvider"/>
     <lang.psiStructureViewFactory language="Natsu"
                                   implementationClass="dev.natsu.intellij.NatsuStructureViewFactory"/>
     <completion.contributor language="Natsu"

@@ -10,11 +10,15 @@ import javax.swing.Icon
 object NatsuIcons {
     private val badge: Icon = IconLoader.getIcon("/icons/natsu/badge.svg", NatsuIcons::class.java)
 
+    private val fileIcon: Icon = NatsuSymbolIcon(AllIcons.FileTypes.Any_type, badge)
+
     private val icons: Map<IdeSymbolKind, Icon> = IdeSymbolKind.values().associateWith { kind ->
         NatsuSymbolIcon(baseFor(kind), badge)
     }
 
     fun forKind(kind: IdeSymbolKind): Icon = icons.getValue(kind)
+
+    fun forFile(): Icon = fileIcon
 
     private fun baseFor(kind: IdeSymbolKind): Icon = when (kind) {
         IdeSymbolKind.NAMESPACE -> AllIcons.Nodes.Package
