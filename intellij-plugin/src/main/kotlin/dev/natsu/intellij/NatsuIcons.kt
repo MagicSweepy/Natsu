@@ -30,6 +30,9 @@ object NatsuIcons {
 
     fun forFileWithExpose(kind: IdeSymbolKind): Icon = filesWithExpose.getValue(kind)
 
+    fun forKindWithExpose(kind: IdeSymbolKind): Icon =
+        filesWithExpose[kind] ?: forKind(kind)
+
     private fun baseFor(kind: IdeSymbolKind): Icon = when (kind) {
         IdeSymbolKind.NAMESPACE -> AllIcons.Nodes.Package
         IdeSymbolKind.FUNCTION -> AllIcons.Nodes.Function
