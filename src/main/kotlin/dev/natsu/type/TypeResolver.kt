@@ -1,6 +1,9 @@
 package dev.natsu.type
 
+import dev.natsu.diagnostic.DiagnosticEdit
+import dev.natsu.diagnostic.DiagnosticFix
 import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.diagnostic.Suggestions
 import dev.natsu.scope.ModuleTable
 import dev.natsu.syntax.ByNeedTypeAST
 import dev.natsu.syntax.ClassDecl
@@ -98,7 +101,20 @@ class TypeResolver(private val fresh: Fresh,
         if (type.name.parts.size > 1) {
             val header = qualifiedHeader(type.name)
             if (header == null) {
-                diagnostics.error("Unknown type '${type.name.text}'", type.span)
+                val modulePath = type.name.parts.dropLast(1).joinToString(".")
+                val diagnosticSpan = type.name.span
+                val module = modules.find(modulePath)
+                val fixes = if (module == null) {
+                    moduleNameFixes(type.name, modulePath)
+                } else {
+                    symbolFixes(type.name, module)
+                }
+                diagnostics.error(
+                    "Unknown type '${type.name.text}'",
+                    diagnosticSpan,
+                    code = "unknown-type",
+                    fixes = fixes,
+                )
                 return fresh.typeVar(level, Unknown)
             }
             return applyHeader(header, type.arguments, scope, expected, type.span)
@@ -112,10 +128,58 @@ class TypeResolver(private val fresh: Fresh,
 
         val header = environment.find(name)
         if (header == null) {
-            diagnostics.error("Unknown type '$name'", type.span)
+            diagnostics.error(
+                "Unknown type '$name'",
+                type.name.span,
+                code = "unknown-type",
+                fixes = typeFixes(name, type.name.span, scope),
+            )
             return fresh.typeVar(level, Unknown)
         }
         return applyHeader(header, type.arguments, scope, expected, type.span)
+    }
+
+    private fun typeFixes(name: String, span: Span, scope: TypeScope): List<DiagnosticFix> {
+        val candidates = LinkedHashSet<String>()
+        candidates.addAll(environment.names())
+        candidates.addAll(scope.names())
+        return Suggestions.nearest(name, candidates).map { candidate ->
+            DiagnosticFix(
+                "Replace '$name' with '$candidate'",
+                listOf(DiagnosticEdit(span, candidate)),
+            )
+        }
+    }
+
+    private fun moduleNameFixes(name: QualifiedName, module: String): List<DiagnosticFix> {
+        val candidates = modules.all().map { it.namespace }
+        val last = lastPartSpan(name)
+        val moduleSpan = Span(name.span.start, (last.start - 1).coerceAtLeast(name.span.start))
+        return Suggestions.nearest(module, candidates).map { candidate ->
+            DiagnosticFix(
+                "Replace module '$module' with '$candidate'",
+                listOf(DiagnosticEdit(moduleSpan, candidate)),
+            )
+        }
+    }
+
+    private fun symbolFixes(name: QualifiedName, module: dev.natsu.scope.ModuleScope): List<DiagnosticFix> {
+        val candidates = module.types.lookupLocalAll().map { it.name } +
+            module.enumCases.keys +
+            module.effectOperations.keys
+        val last = name.parts.last()
+        return Suggestions.nearest(last, candidates).map { candidate ->
+            DiagnosticFix(
+                "Replace '$last' with '$candidate'",
+                listOf(DiagnosticEdit(lastPartSpan(name), candidate)),
+            )
+        }
+    }
+
+    private fun lastPartSpan(name: QualifiedName): Span {
+        val end = name.span.end
+        val last = name.parts.lastOrNull() ?: return name.span
+        return Span((end - last.length).coerceAtLeast(name.span.start), end)
     }
 
     private fun applyHeader(header: TypeHeader,

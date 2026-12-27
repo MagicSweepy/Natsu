@@ -1,6 +1,9 @@
 package dev.natsu.type
 
+import dev.natsu.diagnostic.DiagnosticEdit
+import dev.natsu.diagnostic.DiagnosticFix
 import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.diagnostic.Suggestions
 import dev.natsu.scope.Reference
 import dev.natsu.syntax.AssignExpr
 import dev.natsu.syntax.BinaryExpr
@@ -984,7 +987,18 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun inferVariable(expression: VariableExpr, env: TypeEnv, level: Int): Inferred {
         val info = env.lookup(expression.name)
         if (info == null) {
-            diagnostics.error("Unknown value '${expression.name}'", expression.span)
+            val fixes = Suggestions.nearest(expression.name, env.visibleNames()).map { candidate ->
+                DiagnosticFix(
+                    "Replace '${expression.name}' with '$candidate'",
+                    listOf(DiagnosticEdit(expression.span, candidate)),
+                )
+            }
+            diagnostics.error(
+                "Unknown value '${expression.name}'",
+                expression.span,
+                code = "unknown-name",
+                fixes = fixes,
+            )
             return Inferred(fresh.typeVar(level), emptyRow())
         }
         if (info.isResume) {
@@ -1040,15 +1054,20 @@ class TypeChecker(private val universe: TypeUniverse,
         if (isNothing(target.type))
             return Inferred(TConst("Nothing"), target.row)
         val member = memberType(target.type, expression.name, level, expression.span)
+        val owner = ownerName(target.type)
+        val memberName = memberSpan(expression.span, expression.name)
         if (member == null) {
-            diagnostics.error("Type ${TypePrinter.print(target.type)} has no member '${expression.name}'", expression.span)
+            diagnostics.error(
+                "Type ${TypePrinter.print(target.type)} has no member '${expression.name}'",
+                memberName,
+                code = "unknown-member",
+                fixes = memberFixes(owner, expression.name, memberName),
+            )
             return Inferred(fresh.typeVar(level), target.row)
         }
-        ownerName(target.type)?.let { owner ->
+        owner?.let { owner ->
             universe.memberSymbol(owner, expression.name)?.let { symbol ->
-                val end = expression.span.end
-                val start = (end - expression.name.length).coerceAtLeast(expression.span.start)
-                memberReferenceList.add(Reference(universe.moduleScope.file, Span(start, end), symbol))
+                memberReferenceList.add(Reference(universe.moduleScope.file, memberName, symbol))
             }
         }
         return Inferred(member, target.row)
@@ -1068,7 +1087,13 @@ class TypeChecker(private val universe: TypeUniverse,
             memberType(parentType, name, level, span)
         }
         if (parent == null) {
-            diagnostics.error("Object ${info.name} has no member '$name'", span)
+            val memberName = memberSpan(span, name)
+            diagnostics.error(
+                "Object ${info.name} has no member '$name'",
+                memberName,
+                code = "unknown-member",
+                fixes = memberFixes(info.name, name, memberName),
+            )
             return Inferred(fresh.typeVar(level), emptyRow())
         }
         return Inferred(parent, emptyRow())
@@ -1777,10 +1802,31 @@ class TypeChecker(private val universe: TypeUniverse,
         }
         val member = memberType(parent, name, level, span)
         if (member == null) {
-            diagnostics.error("Supertype has no member '$name'", span)
+            val memberName = memberSpan(span, name)
+            diagnostics.error(
+                "Supertype has no member '$name'",
+                memberName,
+                code = "unknown-member",
+                fixes = memberFixes(ownerName(parent), name, memberName),
+            )
             return fresh.typeVar(level)
         }
         return member
+    }
+
+    private fun memberSpan(span: Span, name: String): Span {
+        val start = (span.end - name.length).coerceAtLeast(span.start)
+        return Span(start, span.end)
+    }
+
+    private fun memberFixes(owner: String?, name: String, span: Span): List<DiagnosticFix> {
+        if (owner == null) return emptyList()
+        return Suggestions.nearest(name, universe.memberNames(owner)).map { candidate ->
+            DiagnosticFix(
+                "Replace '$name' with '$candidate'",
+                listOf(DiagnosticEdit(span, candidate)),
+            )
+        }
     }
 
     private fun ownerName(type: Type): String? = when (val pruned = TypeOps.prune(type)) {

@@ -1,6 +1,7 @@
 package dev.natsu.compiler
 
 import dev.natsu.core.CoreProgram
+import dev.natsu.scope.ModuleCatalog
 import dev.natsu.source.SourceFile
 import java.io.File
 
@@ -18,11 +19,12 @@ class NatsuCompilationException(val diagnostics: List<Frontend.ModuleDiagnostics
  * [compile] only succeeds for a program without errors.
  */
 class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
-                    private val backend: Backend = JvmCompilerBackend) {
+                    private val backend: Backend = JvmCompilerBackend,
+                    private val catalog: ModuleCatalog = ModuleCatalog.EMPTY) {
     constructor(readModule: (String) -> List<SourceFile>) : this(readModule, JvmCompilerBackend)
 
     fun load(root: SourceFile, includeModuleFiles: Boolean = false): Frontend.LoadResult =
-        Frontend(readModule).load(root, includeModuleFiles)
+        Frontend(catalog = catalog, readModule = readModule).load(root, includeModuleFiles)
 
     fun compile(root: SourceFile, includeModuleFiles: Boolean = false): CompiledProgram =
         compile(load(root, includeModuleFiles))
@@ -40,7 +42,9 @@ class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
     }
 
     companion object {
-        fun forDirectory(rootDirectory: File): NatsuCompiler =
-            NatsuCompiler(ModuleLoader.directory(rootDirectory)::read)
+        fun forDirectory(rootDirectory: File): NatsuCompiler {
+            val loader = ModuleLoader.directory(rootDirectory)
+            return NatsuCompiler(loader::read, catalog = SourceModuleCatalog(rootDirectory, loader::read))
+        }
     }
 }

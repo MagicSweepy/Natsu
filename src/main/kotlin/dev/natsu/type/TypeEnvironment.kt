@@ -17,4 +17,6 @@ class TypeEnvironment {
     }
 
     fun find(name: String): TypeHeader? = headers[name]
+
+    fun names(): List<String> = headers.keys.toList()
 }

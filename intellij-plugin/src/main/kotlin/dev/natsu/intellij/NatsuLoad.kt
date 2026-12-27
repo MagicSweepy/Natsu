@@ -7,6 +7,7 @@ import com.intellij.psi.PsiFile
 import dev.natsu.compiler.Frontend
 import dev.natsu.compiler.ModuleLoader
 import dev.natsu.compiler.NatsuCompiler
+import dev.natsu.compiler.SourceModuleCatalog
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.Syntax
 import java.io.File
@@ -57,7 +58,7 @@ internal object NatsuLoad {
 
     private fun compiler(root: File): NatsuCompiler {
         val local = ModuleLoader.directory(root)
-        return NatsuCompiler { namespace ->
+        val read: (String) -> List<SourceFile> = { namespace ->
             local.read(namespace).map { source ->
                 if (source.path.startsWith("stdlib/")) {
                     source
@@ -67,6 +68,7 @@ internal object NatsuLoad {
                 }
             }
         }
+        return NatsuCompiler(read, catalog = SourceModuleCatalog(root, read))
     }
 
     private fun context(path: String, text: String): Context {

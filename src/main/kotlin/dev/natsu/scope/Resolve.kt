@@ -12,9 +12,10 @@ object Resolve {
     fun resolve(source: SourceFile,
                 module: ModuleAST,
                 modules: ModuleTable = ModuleTable.EMPTY,
-                sourceMap: ModuleSourceMap? = null): ResolveResult {
+                sourceMap: ModuleSourceMap? = null,
+                catalog: ModuleCatalog = ModuleCatalog.EMPTY): ResolveResult {
         val diagnostics = DiagnosticPool()
-        val scope = Resolver(source, diagnostics, modules, sourceMap).resolve(module)
+        val scope = Resolver(source, diagnostics, modules, sourceMap, catalog).resolve(module)
         return ResolveResult(scope, diagnostics.items)
     }
 }

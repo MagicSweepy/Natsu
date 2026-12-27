@@ -23,6 +23,13 @@ class ModuleSourceMap(val segments: List<ModuleSourceSegment>) {
         return origin.source.path to origin.span
     }
 
+    fun mergedOffset(file: String, offset: Int): Int? {
+        val segment = segments.firstOrNull { it.source.path == file } ?: return null
+        val local = offset.coerceIn(0, segment.source.text.length)
+        val mergedLocal = if (local < segment.removedStart) local else local - segment.removedLength
+        return (segment.mergedStart + mergedLocal).coerceIn(segment.mergedStart, segment.mergedEnd)
+    }
+
     private fun segmentFor(offset: Int): ModuleSourceSegment? =
         segments.lastOrNull { offset >= it.mergedStart && offset < it.mergedEnd }
             ?: segments.firstOrNull { offset == it.mergedEnd }

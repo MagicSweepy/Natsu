@@ -58,11 +58,13 @@ class Parser(private val source: SourceFile,
 
     private fun parseUsing(): UsingDecl {
         val start = expectKeyword("using").span.start
-        val parts = arrayListOf<String>()
+        val first = expectIdentifier("import path")
+        val pathStart = first.span.start
+        var pathEnd = first.span.end
+        val parts = arrayListOf(first.text)
         var wildcard = false
         val names = arrayListOf<String>()
 
-        parts.add(expectIdentifier("import path").text)
         while (match(TokenKind.DOT)) {
             when {
                 match(TokenKind.STAR)   -> {
@@ -73,15 +75,16 @@ class Parser(private val source: SourceFile,
                     parseNameList(names)
                     break
                 }
-                else                    -> parts.add(expectIdentifier("import path segment").text)
+                else                    -> {
+                    val segment = expectIdentifier("import path segment")
+                    parts.add(segment.text)
+                    pathEnd = segment.span.end
+                }
             }
         }
 
-        if (parts.isEmpty()) {
-            fail(current(), "Expected an import path after using")
-        }
         val end = lastConsumedEnd()
-        return UsingDecl(QualifiedName(parts, Span(start, end)), wildcard, names, Span(start, end))
+        return UsingDecl(QualifiedName(parts, Span(pathStart, pathEnd)), wildcard, names, Span(start, end))
     }
 
     private fun parseNameList(target: MutableList<String>) {

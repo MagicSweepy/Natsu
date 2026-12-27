@@ -100,6 +100,46 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return search(owner)
     }
 
+    fun memberNames(owner: String): List<String> {
+        val scopes = listOf(moduleScope) + modules.all()
+        val names = LinkedHashSet<String>()
+        val visited = LinkedHashSet<String>()
+        fun search(typeName: String) {
+            if (!visited.add(typeName)) return
+            val keys = listOf("class:$typeName", "trait:$typeName", "enum:$typeName", "object:$typeName", "expose:$typeName")
+            scopes.forEach { scope ->
+                keys.forEach { key -> scope.declaredMembers[key]?.keys?.forEach { names.add(it) } }
+            }
+            classes[typeName]?.let { info ->
+                names.addAll(info.fields.keys)
+                names.addAll(info.methods.keys)
+            }
+            enums[typeName]?.let { info -> names.addAll(info.methods.keys) }
+            traits[typeName]?.let { info -> names.addAll(info.methods.keys) }
+            objects[typeName]?.let { info ->
+                names.addAll(info.fields.keys)
+                names.addAll(info.methods.keys)
+            }
+            val parents = listOfNotNull(
+                classes[typeName]?.parents,
+                traits[typeName]?.parents,
+                enums[typeName]?.parents,
+                objects[typeName]?.parents,
+            ).flatten()
+            parents.forEach { parent ->
+                val pruned = TypeOps.prune(parent)
+                val parentName = when (pruned) {
+                    is TConst -> pruned.name
+                    is TApp    -> (TypeOps.prune(pruned.const) as? TConst)?.name
+                    else       -> null
+                } ?: return@forEach
+                search(parentName)
+            }
+        }
+        search(owner)
+        return names.toList()
+    }
+
     fun moduleValue(namespace: String, name: String): Scheme? {
         val key = "$namespace#$name"
         if (moduleValueSchemes.containsKey(key)) {

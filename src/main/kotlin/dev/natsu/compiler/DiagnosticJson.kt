@@ -33,6 +33,31 @@ object DiagnosticJson {
         field("severity", if (diagnostic.warningLevel == WarningLevel.ERROR) "error" else "warning")
         append(',')
         field("message", diagnostic.message)
+        diagnostic.code?.let { code ->
+            append(',')
+            field("code", code)
+        }
+        if (diagnostic.fixes.isNotEmpty()) {
+            append(",\"fixes\":[")
+            diagnostic.fixes.forEachIndexed { index, fix ->
+                if (index > 0) append(',')
+                append('{')
+                field("title", fix.title)
+                append(",\"edits\":[")
+                fix.edits.forEachIndexed { editIndex, edit ->
+                    if (editIndex > 0) append(',')
+                    append('{')
+                    field("start", edit.span.start.toString())
+                    append(',')
+                    field("end", edit.span.end.toString())
+                    append(',')
+                    field("replacement", edit.replacement)
+                    append('}')
+                }
+                append("]}")
+            }
+            append(']')
+        }
         append('}')
     }
 

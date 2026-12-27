@@ -45,6 +45,14 @@ internal object NatsuCheck {
                         severity = if (diagnostic.warningLevel == WarningLevel.ERROR) "error" else "warning",
                         message = diagnostic.message,
                         code = diagnostic.code,
+                        fixes = diagnostic.fixes.map { fix ->
+                            NatsuFix(
+                                fix.title,
+                                fix.edits.map { edit ->
+                                    NatsuEdit(edit.span.start, edit.span.end, edit.replacement)
+                                },
+                            )
+                        },
                     )
                 }
             }

@@ -5,7 +5,11 @@ import dev.natsu.core.CoreLoweringException
 import dev.natsu.core.CoreProgram
 import dev.natsu.core.CoreSpans
 import dev.natsu.diagnostic.Diagnostic
+import dev.natsu.diagnostic.DiagnosticEdit
+import dev.natsu.diagnostic.DiagnosticFix
+import dev.natsu.diagnostic.Suggestions
 import dev.natsu.diagnostic.WarningLevel
+import dev.natsu.scope.ModuleCatalog
 import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Resolve
 import dev.natsu.scope.ResolveResult
@@ -23,13 +27,17 @@ import dev.natsu.syntax.ObjectDecl
 import dev.natsu.syntax.Span
 import dev.natsu.syntax.Syntax
 import dev.natsu.syntax.TraitDecl
+import dev.natsu.syntax.UsingDecl
 import dev.natsu.type.FunctionSignature
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
 import java.io.File
 import java.util.IdentityHashMap
 
-class Frontend(private val readModule: (String) -> List<SourceFile>) {
+class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
+               private val readModule: (String) -> List<SourceFile>) {
+    constructor(readModule: (String) -> List<SourceFile>) : this(ModuleCatalog.EMPTY, readModule)
+
     data class LoadedModule(val source: SourceFile,
                             val namespace: String,
                             val resolved: ResolveResult,
@@ -75,6 +83,19 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
             report(source, listOf(Diagnostic(WarningLevel.ERROR, message, span)))
         }
 
+        fun missingModuleFixes(using: UsingDecl, dependency: String): List<DiagnosticFix> {
+            val namespaces = LinkedHashSet<String>()
+            namespaces.addAll(loaded.keys)
+            namespaces.addAll(catalog.namespaces())
+            val span = dependencySpan(using, dependency)
+            return Suggestions.nearest(dependency, namespaces).map { candidate ->
+                DiagnosticFix(
+                    "Replace module '$dependency' with '$candidate'",
+                    listOf(DiagnosticEdit(span, candidate)),
+                )
+            }
+        }
+
         fun loadModule(files: List<SourceFile>, expected: String?): LoadedModule? {
             if (files.isEmpty()) return null
             val primary = files.first()
@@ -117,11 +138,11 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                     }
                     val groups = linkedMapOf<SourceFile, MutableList<Diagnostic>>()
                     items.forEach { diagnostic ->
-                        val origin = mapping.origin(diagnostic.span)
-                        if (origin == null) {
+                        val mapped = mapDiagnostic(diagnostic, mapping)
+                        if (mapped == null) {
                             report(source, listOf(diagnostic))
                         } else {
-                            groups.getOrPut(origin.source) { arrayListOf() }.add(diagnostic.copy(span = origin.span))
+                            groups.getOrPut(mapped.first) { arrayListOf() }.add(mapped.second)
                         }
                     }
                     groups.forEach { (originSource, mapped) -> report(originSource, mapped) }
@@ -149,7 +170,17 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                     val dependencyFiles = readModule(dependency)
                     if (dependencyFiles.isEmpty()) {
                         if (missing.add(dependency)) {
-                            fail(primary, "Module '$dependency' not found", using.span)
+                            reportMapped(
+                                listOf(
+                                    Diagnostic(
+                                        WarningLevel.ERROR,
+                                        "Module '$dependency' not found",
+                                        using.span,
+                                        code = "module-not-found",
+                                        fixes = missingModuleFixes(using, dependency),
+                                    ),
+                                ),
+                            )
                         }
                         dependencyFailed = true
                         return@forEach
@@ -164,7 +195,7 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
                 val table = ModuleTable(loaded.values.associate { it.namespace to it.resolved.moduleScope })
                 val signatures = IdentityHashMap<FunctionDecl, FunctionSignature>()
                 loaded.values.forEach { signatures.putAll(it.checked.universe.signatureIndex) }
-                val resolved = Resolve.resolve(source, module, table, mapping)
+                val resolved = Resolve.resolve(source, module, table, mapping, catalog)
                 reportMapped(resolved.diagnostics)
                 if (resolved.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null
@@ -192,6 +223,29 @@ class Frontend(private val readModule: (String) -> List<SourceFile>) {
         val rootModule = loadModule(rootFiles, null)
         val modules = loaded.values.toList()
         return LoadResult(modules, merge(modules.map { it.program }), diagnostics, rootModule)
+    }
+
+    private fun mapDiagnostic(diagnostic: Diagnostic,
+                              mapping: ModuleSourceMap): Pair<SourceFile, Diagnostic>? {
+        val origin = mapping.origin(diagnostic.span) ?: return null
+        val fixes = diagnostic.fixes.mapNotNull { fix ->
+            val edits = fix.edits.mapNotNull { edit ->
+                val mapped = mapping.origin(edit.span) ?: return@mapNotNull null
+                if (mapped.source.path != origin.source.path) return@mapNotNull null
+                DiagnosticEdit(mapped.span, edit.replacement)
+            }
+            if (edits.size == fix.edits.size) DiagnosticFix(fix.title, edits) else null
+        }
+        return origin.source to diagnostic.copy(span = origin.span, fixes = fixes)
+    }
+
+    private fun dependencySpan(using: UsingDecl, dependency: String): Span {
+        val start = using.path.span.start
+        val pathEnd = using.path.span.end
+        if (using.wildcard || using.names.isNotEmpty()) return Span(start, pathEnd)
+        val last = using.path.parts.last()
+        val end = pathEnd - last.length - 1
+        return Span(start, end.coerceAtLeast(start))
     }
 
     private fun rootModuleFiles(root: SourceFile): List<SourceFile> {

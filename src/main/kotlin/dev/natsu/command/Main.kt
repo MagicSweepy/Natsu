@@ -7,6 +7,7 @@ import dev.natsu.backend.runtime.NatsuRuntimeException
 import dev.natsu.compiler.DiagnosticJson
 import dev.natsu.compiler.Frontend
 import dev.natsu.compiler.ModuleLoader
+import dev.natsu.compiler.SourceModuleCatalog
 import dev.natsu.compiler.Stdlib
 import dev.natsu.compiler.readSourceFile
 import dev.natsu.core.CoreDumper
@@ -286,7 +287,8 @@ private fun readFile(file: File): SourceFile = readSourceFile(file)
 
 private fun frontend(path: String): Frontend {
     val rootDir = File(path).absoluteFile.parentFile ?: File(".")
-    return Frontend(ModuleLoader.directory(rootDir)::read)
+    val loader = ModuleLoader.directory(rootDir)
+    return Frontend(catalog = SourceModuleCatalog(rootDir, loader::read), readModule = loader::read)
 }
 
 private fun printDiagnostics(source: SourceFile, diagnostics: List<Diagnostic>) {

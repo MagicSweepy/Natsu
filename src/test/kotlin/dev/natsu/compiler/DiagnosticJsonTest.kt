@@ -26,4 +26,24 @@ class DiagnosticJsonTest {
         assertTrue(result.diagnostics.isEmpty(), result.diagnostics.toString())
         assertTrue(DiagnosticJson.render(result.diagnostics) == "[]")
     }
+
+    @Test
+    fun `renders codes and structured fixes`() {
+        val source = SourceFile(
+            "fix.nat",
+            """
+            namespace demo
+
+            def hello(): Unit = ()
+
+            def main(): Unit = hellp()
+            """.trimIndent(),
+        )
+        val result = Frontend { emptyList() }.load(source)
+        val json = DiagnosticJson.render(result.diagnostics)
+
+        assertTrue(json.contains("\"code\":\"unknown-name\""), json)
+        assertTrue(json.contains("\"fixes\":["), json)
+        assertTrue(json.contains("\"replacement\":\"hello\""), json)
+    }
 }

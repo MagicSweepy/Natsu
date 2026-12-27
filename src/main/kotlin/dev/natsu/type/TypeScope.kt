@@ -10,6 +10,16 @@ class TypeScope(private val parent: TypeScope?) {
     }
 
     fun find(name: String): TypeParamInfo? = params[name] ?: parent?.find(name)
+
+    fun names(): List<String> {
+        val result = LinkedHashSet<String>()
+        var current: TypeScope? = this
+        while (current != null) {
+            result.addAll(current.params.keys)
+            current = current.parent
+        }
+        return result.toList()
+    }
 }
 
 class RowScope(private val fresh: Fresh, private val parent: RowScope?) {

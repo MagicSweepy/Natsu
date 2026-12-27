@@ -24,4 +24,14 @@ class TypeEnv(private val parent: TypeEnv?) {
     fun lookupLocal(name: String): ValueInfo? = values[name]
 
     fun child(): TypeEnv = TypeEnv(this)
+
+    fun visibleNames(): List<String> {
+        val result = LinkedHashSet<String>()
+        var current: TypeEnv? = this
+        while (current != null) {
+            result.addAll(current.values.keys)
+            current = current.parent
+        }
+        return result.toList()
+    }
 }

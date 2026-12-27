@@ -1,7 +1,10 @@
 package dev.natsu.scope
 
 import dev.natsu.builtin.Builtins
+import dev.natsu.diagnostic.DiagnosticEdit
+import dev.natsu.diagnostic.DiagnosticFix
 import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.diagnostic.Suggestions
 import dev.natsu.source.ModuleSourceMap
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.AssignExpr
@@ -30,6 +33,7 @@ import dev.natsu.syntax.FunctionTypeAST
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
 import dev.natsu.syntax.IntLiteralExpr
+import dev.natsu.syntax.KEYWORDS
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.LiteralPattern
@@ -45,6 +49,7 @@ import dev.natsu.syntax.Span
 import dev.natsu.syntax.StringInterpolationPart
 import dev.natsu.syntax.StringLiteralExpr
 import dev.natsu.syntax.SuperExpr
+import dev.natsu.syntax.Syntax
 import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TupleExpr
@@ -66,7 +71,8 @@ import dev.natsu.syntax.WildcardTypeAST
 class Resolver(private val source: SourceFile,
                private val diagnostics: DiagnosticPool,
                private val modules: ModuleTable,
-               private val sourceMap: ModuleSourceMap? = null) {
+               private val sourceMap: ModuleSourceMap? = null,
+               private val catalog: ModuleCatalog = ModuleCatalog.EMPTY) {
     private val file = source.path
     private val values = Scope(null)
     private val types = Scope(null)
@@ -86,6 +92,20 @@ class Resolver(private val source: SourceFile,
     private var access = AccessContext("", file, file)
     private var topLevelIndex = -1
     private var currentTypeParams: Set<String> = emptySet()
+    private lateinit var currentModule: ModuleAST
+    private val parsedOrigins = HashMap<String, ModuleAST>()
+    private val importExports: List<ModuleExport> by lazy {
+        val result = linkedSetOf<ModuleExport>()
+        modules.all().forEach { module ->
+            exportSymbols(module).forEach { symbol ->
+                result.add(ModuleExport(module.namespace, symbol.name, symbol.kind))
+            }
+        }
+        catalog.namespaces().forEach { namespace ->
+            result.addAll(catalog.exports(namespace))
+        }
+        result.toList()
+    }
 
     private companion object {
         const val RESUME = "resume"
@@ -99,6 +119,7 @@ class Resolver(private val source: SourceFile,
     }
 
     fun resolve(module: ModuleAST): ModuleScope {
+        currentModule = module
         namespace = module.namespace?.name?.text ?: ""
         moduleId = file
         access = AccessContext(namespace, moduleId, file)
@@ -155,7 +176,7 @@ class Resolver(private val source: SourceFile,
             module.effectOperations[name]?.let { symbols.addAll(it) }
         }
         if (symbols.isEmpty()) {
-            diagnostics.error("Unknown import '$name' in module '$modulePath'", span)
+            diagnostics.error("Unknown import '$name' in module '$modulePath'", span, code = "unknown-import")
             return
         }
         symbols.filter { !importable(it) }.forEach { symbol -> reportImportVisibility(symbol, span) }
@@ -574,7 +595,7 @@ class Resolver(private val source: SourceFile,
     }
 
     private fun resolveParent(parent: ParentRef, typeParams: Set<String>, scope: Scope) {
-        checkNamedType(parent.name, parent.span, typeParams)
+        checkNamedType(parent.name, parent.name.span, typeParams)
         parent.typeArguments.forEach { resolveType(it, typeParams) }
         parent.arguments.forEach { resolveExpr(it.value, scope) }
     }
@@ -666,7 +687,18 @@ class Resolver(private val source: SourceFile,
             receiver.traitName?.let { checkType(it, receiver.span) }
             val member = findSuperMember(receiver.traitName, expression.name)
             if (member == null) {
-                diagnostics.error("Unknown member '${expression.name}' in supertype", expression.span)
+                val fixes = Suggestions.nearest(expression.name, superMemberNames(receiver.traitName)).map { candidate ->
+                    DiagnosticFix(
+                        "Replace '${expression.name}' with '$candidate'",
+                        listOf(DiagnosticEdit(memberSpan(expression), candidate)),
+                    )
+                }
+                diagnostics.error(
+                    "Unknown member '${expression.name}' in supertype",
+                    memberSpan(expression),
+                    code = "unknown-member",
+                    fixes = fixes,
+                )
             } else {
                 checkAccess(member, expression.span)
                 references.add(Reference(file, memberSpan(expression), member))
@@ -713,7 +745,27 @@ class Resolver(private val source: SourceFile,
             module.effectOperations[name]?.let { symbols.addAll(it) }
         }
         if (symbols.isEmpty()) {
-            diagnostics.error("Unknown name '$name' in module '$namespace'", span, code = "unknown-name")
+            val memberSpan = Span(
+                (span.end - name.length).coerceAtLeast(span.start),
+                span.end.coerceAtMost(source.text.length),
+            )
+            val candidates = LinkedHashSet<String>()
+            module.values.lookupLocalAll().forEach { candidates.add(it.name) }
+            module.types.lookupLocalAll().forEach { candidates.add(it.name) }
+            module.enumCases.values.flatten().forEach { candidates.add(it.name) }
+            module.effectOperations.values.flatten().forEach { candidates.add(it.name) }
+            val fixes = Suggestions.nearest(name, candidates).map { candidate ->
+                DiagnosticFix(
+                    "Replace '$name' with '$candidate'",
+                    listOf(DiagnosticEdit(memberSpan, candidate)),
+                )
+            }
+            diagnostics.error(
+                "Unknown name '$name' in module '$namespace'",
+                memberSpan,
+                code = "unknown-name",
+                fixes = fixes,
+            )
             return QualifiedValue(namespace, name)
         }
         symbols.forEach { checkAccess(it, span) }
@@ -748,6 +800,20 @@ class Resolver(private val source: SourceFile,
             ?: declaredMembers["class:$owner"]?.get(name)
             ?: declaredMembers["enum:$owner"]?.get(name)
             ?: declaredMembers["expose:$owner"]?.get(name)
+
+    private fun superMemberNames(traitName: String?): Set<String> {
+        val names = LinkedHashSet<String>()
+        val parents = if (traitName != null) setOf(traitName) else access.supertypes
+        parents.forEach { parent ->
+            names.addAll(declaredMembers["class:$parent"]?.keys.orEmpty())
+            names.addAll(declaredMembers["trait:$parent"]?.keys.orEmpty())
+            modules.all().forEach { module ->
+                names.addAll(module.declaredMembers["class:$parent"]?.keys.orEmpty())
+                names.addAll(module.declaredMembers["trait:$parent"]?.keys.orEmpty())
+            }
+        }
+        return names
+    }
 
     private fun findSuperMember(traitName: String?, name: String): Symbol? {
         val parents = if (traitName != null) {
@@ -891,9 +957,131 @@ class Resolver(private val source: SourceFile,
             return null
         if (name in BUILTIN_VALUES)
             return null
-        diagnostics.error("Unknown name '$name'", span, code = "unknown-name")
+        diagnostics.error(
+            "Unknown name '$name'",
+            span,
+            code = "unknown-name",
+            fixes = nameFixes(name, span, valueCandidates(scope), valueContext = true),
+        )
         return null
     }
+
+    private fun valueCandidates(scope: Scope): Set<String> {
+        val candidates = LinkedHashSet<String>()
+        scope.visibleSymbols().forEach { candidates.add(it.name) }
+        imports.allValues().forEach { candidates.add(it.name) }
+        candidates.addAll(BUILTIN_VALUES)
+        candidates.addAll(KEYWORDS)
+        return candidates
+    }
+
+    private fun typeCandidates(typeParams: Set<String>): Set<String> {
+        val candidates = LinkedHashSet<String>()
+        types.lookupLocalAll().forEach { candidates.add(it.name) }
+        imports.allTypes().forEach { candidates.add(it.name) }
+        candidates.addAll(typeParams)
+        candidates.addAll(BUILTIN_TYPES)
+        candidates.addAll(PRELUDE_TYPES)
+        return candidates
+    }
+
+    private fun nameFixes(original: String,
+                          span: Span,
+                          candidates: Set<String>,
+                          valueContext: Boolean): List<DiagnosticFix> {
+        val fixes = arrayListOf<DiagnosticFix>()
+        Suggestions.nearest(original, candidates).forEach { candidate ->
+            fixes.add(
+                DiagnosticFix(
+                    "Replace '$original' with '$candidate'",
+                    listOf(DiagnosticEdit(span, candidate)),
+                ),
+            )
+        }
+        val exports = importExports.filter { export ->
+            export.namespace != namespace &&
+                if (valueContext) export.kind.isValueExport() else export.kind.isTypeExport()
+        }.distinctBy { it.namespace to it.name }
+        exports.filter { it.name == original }.forEach { export ->
+            importFix(export, original, span, replacement = null)?.let { fixes.add(it) }
+        }
+        val threshold = maxOf(1, original.length / 3)
+        exports.filter { it.name != original }
+            .map { it to Suggestions.distance(original, it.name) }
+            .filter { (_, distance) -> distance in 1..threshold }
+            .sortedWith(compareBy<Pair<ModuleExport, Int>> { it.second }.thenBy { it.first.namespace }.thenBy { it.first.name })
+            .map { it.first }
+            .take(3)
+            .forEach { export ->
+                importFix(export, original, span, replacement = export.name)?.let { fixes.add(it) }
+            }
+        return fixes.distinctBy { it.title to it.edits }.take(5)
+    }
+
+    private fun importFix(export: ModuleExport,
+                          original: String,
+                          span: Span,
+                          replacement: String?): DiagnosticFix? {
+        if (export.namespace.isEmpty()) return null
+        val importPath = "${export.namespace}.${export.name}"
+        val insertion = importInsertion(span, importPath) ?: return null
+        val edits = arrayListOf<DiagnosticEdit>()
+        if (replacement != null) edits.add(DiagnosticEdit(span, replacement))
+        edits.add(DiagnosticEdit(Span.at(insertion.offset), insertion.text))
+        val title = if (replacement == null) {
+            "Add 'using $importPath'"
+        } else {
+            "Replace '$original' with '$replacement' and add 'using $importPath'"
+        }
+        return DiagnosticFix(title, edits)
+    }
+
+    private data class ImportInsertion(val offset: Int, val text: String)
+
+    private fun importInsertion(span: Span, importPath: String): ImportInsertion? {
+        val origin = sourceMap?.origin(span)
+        val target = origin?.source ?: source
+        val module = if (origin == null) {
+            currentModule
+        } else {
+            parsedOrigins.getOrPut(origin.source.path) { Syntax.parse(origin.source).module }
+        }
+        val text = target.text
+        val newline = if (text.contains("\r\n")) "\r\n" else "\n"
+        fun result(offset: Int, replacement: String): ImportInsertion {
+            val merged = sourceMap?.mergedOffset(target.path, offset) ?: offset
+            return ImportInsertion(merged, replacement)
+        }
+        val lastUsing = module.usings.maxByOrNull { it.span.end }
+        if (lastUsing != null) {
+            val lineEnd = lineEndAfter(text, lastUsing.span.end)
+            val blank = lineEnd < text.length && (text[lineEnd] == '\n' || text[lineEnd] == '\r')
+            val separator = if (lineEnd == text.length && text.isNotEmpty() &&
+                text.last() != '\n' && text.last() != '\r'
+            ) newline else ""
+            return result(lineEnd, separator + "using $importPath$newline" + if (blank) "" else newline)
+        }
+        val namespace = module.namespace
+        if (namespace != null) {
+            val lineEnd = lineEndAfter(text, namespace.span.end)
+            val blank = lineEnd < text.length && (text[lineEnd] == '\n' || text[lineEnd] == '\r')
+            val separator = if (lineEnd == text.length && text.isNotEmpty() &&
+                text.last() != '\n' && text.last() != '\r'
+            ) newline else ""
+            return result(lineEnd, separator + newline + "using $importPath$newline" + if (blank) "" else newline)
+        }
+        return result(0, "using $importPath$newline$newline")
+    }
+
+    private fun lineEndAfter(text: String, offset: Int): Int {
+        var index = offset.coerceIn(0, text.length)
+        while (index < text.length && text[index] != '\n' && text[index] != '\r') index++
+        if (index >= text.length) return index
+        if (text[index] == '\r' && index + 1 < text.length && text[index + 1] == '\n') return index + 2
+        return index + 1
+    }
+
+
 
     private fun lookupInherited(name: String): Symbol? {
         val owner = access.owner ?: return null
@@ -917,7 +1105,7 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun checkType(name: String, span: Span) {
+    private fun checkType(name: String, span: Span, typeParams: Set<String> = currentTypeParams) {
         if (name in BUILTIN_TYPES || name in PRELUDE_TYPES)
             return
         val local = types.lookup(name)
@@ -938,29 +1126,63 @@ class Resolver(private val source: SourceFile,
         }
         if (imports.acceptsUnknownTypes)
             return
-        diagnostics.error("Unknown type '$name'", span, code = "unknown-type")
+        diagnostics.error(
+            "Unknown type '$name'",
+            span,
+            code = "unknown-type",
+            fixes = nameFixes(name, span, typeCandidates(typeParams), valueContext = false),
+        )
     }
 
     private fun checkNamedType(name: QualifiedName, span: Span, typeParams: Set<String>) {
         if (name.parts.size == 1) {
             val local = name.parts[0]
             if (local !in typeParams) {
-                checkType(local, span)
+                checkType(local, span, typeParams)
             }
             return
         }
-        val module = modules.find(name.parts.dropLast(1).joinToString("."))
+        val modulePath = name.parts.dropLast(1).joinToString(".")
+        val module = modules.find(modulePath)
         if (module == null) {
-            diagnostics.error("Unknown type '${name.text}'", span, code = "unknown-type")
+            diagnostics.error(
+                "Unknown type '${name.text}'",
+                span,
+                code = "unknown-type",
+                fixes = moduleNameFixes(name, modulePath),
+            )
             return
         }
         val symbol = module.types.lookupLocal(name.parts.last())
         if (symbol == null) {
-            diagnostics.error("Unknown type '${name.text}'", span, code = "unknown-type")
+            val candidates = module.types.lookupLocalAll().map { it.name } +
+                module.enumCases.keys +
+                module.effectOperations.keys
+            val fixes = Suggestions.nearest(name.parts.last(), candidates).map { candidate ->
+                DiagnosticFix(
+                    "Replace '${name.parts.last()}' with '$candidate'",
+                    listOf(DiagnosticEdit(lastPartSpan(name), candidate)),
+                )
+            }
+            diagnostics.error("Unknown type '${name.text}'", span, code = "unknown-type", fixes = fixes)
             return
         }
         checkAccess(symbol, span)
         references.add(Reference(file, lastPartSpan(name), symbol))
+    }
+
+    private fun moduleNameFixes(name: QualifiedName, module: String): List<DiagnosticFix> {
+        val namespaces = LinkedHashSet<String>()
+        modules.all().forEach { namespaces.add(it.namespace) }
+        namespaces.addAll(catalog.namespaces())
+        val last = lastPartSpan(name)
+        val moduleSpan = Span(name.span.start, (last.start - 1).coerceAtLeast(name.span.start))
+        return Suggestions.nearest(module, namespaces).map { candidate ->
+            DiagnosticFix(
+                "Replace module '$module' with '$candidate'",
+                listOf(DiagnosticEdit(moduleSpan, candidate)),
+            )
+        }
     }
 
     private fun lastPartSpan(name: QualifiedName): Span {
@@ -973,7 +1195,7 @@ class Resolver(private val source: SourceFile,
     private fun resolveType(type: TypeAST, typeParams: Set<String>) {
         when (type) {
             is NamedTypeAST     -> {
-                checkNamedType(type.name, type.span, typeParams)
+                checkNamedType(type.name, type.name.span, typeParams)
                 type.arguments.forEach { resolveType(it, typeParams) }
             }
             is FunctionTypeAST  -> {
@@ -1000,10 +1222,10 @@ class Resolver(private val source: SourceFile,
             val symbol = types.lookup(label.name) ?: imports.types(label.name).firstOrNull()
             if (symbol == null) {
                 if (!imports.acceptsUnknownTypes) {
-                    diagnostics.error("Unknown effect '${label.name}'", annotation.span)
+                    diagnostics.error("Unknown effect '${label.name}'", annotation.span, code = "unknown-effect")
                 }
             } else if (symbol.kind != SymbolKind.EFFECT) {
-                diagnostics.error("'${label.name}' is not an effect", annotation.span)
+                diagnostics.error("'${label.name}' is not an effect", annotation.span, code = "not-an-effect")
             }
         }
     }
@@ -1036,4 +1258,25 @@ class Resolver(private val source: SourceFile,
             Visibility.INTERNAL -> Unit
         }
     }
+}
+
+private fun SymbolKind.isValueExport(): Boolean = when (this) {
+    SymbolKind.FUNCTION,
+    SymbolKind.VALUE,
+    SymbolKind.CONSTRUCTOR,
+    SymbolKind.OBJECT,
+    SymbolKind.EXPOSE,
+    SymbolKind.OPERATION,
+    SymbolKind.EXTERNAL -> true
+    else -> false
+}
+
+private fun SymbolKind.isTypeExport(): Boolean = when (this) {
+    SymbolKind.TYPE,
+    SymbolKind.CLASS,
+    SymbolKind.TRAIT,
+    SymbolKind.ENUM,
+    SymbolKind.EFFECT,
+    SymbolKind.EXTERNAL -> true
+    else -> false
 }
