@@ -23,8 +23,11 @@ class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
                     private val catalog: ModuleCatalog = ModuleCatalog.EMPTY) {
     constructor(readModule: (String) -> List<SourceFile>) : this(readModule, JvmCompilerBackend)
 
-    fun load(root: SourceFile, includeModuleFiles: Boolean = false): Frontend.LoadResult =
-        Frontend(catalog = catalog, readModule = readModule).load(root, includeModuleFiles)
+    fun load(root: SourceFile,
+             includeModuleFiles: Boolean = false,
+             keepTypeErrors: Boolean = false): Frontend.LoadResult =
+        Frontend(catalog = catalog, readModule = readModule)
+            .load(root, includeModuleFiles, keepTypeErrors)
 
     fun compile(root: SourceFile, includeModuleFiles: Boolean = false): CompiledProgram =
         compile(load(root, includeModuleFiles))

@@ -42,4 +42,94 @@ class NatsuCompletionTest : BasePlatformTestCase() {
 
         assertTrue("count in $strings", "count" in strings)
     }
+
+    fun testMemberSymbolsAreSuggested() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                class Box(let value: Int) {
+                  def get(): Int = value
+                }
+
+                def main(): Unit = {
+                  let box = Box(1)
+                  box.<caret>
+                }
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("get in $strings", "get" in strings)
+        assertTrue("value in $strings", "value" in strings)
+        assertTrue("keywords in $strings", "handle" !in strings)
+    }
+
+    fun testMemberSymbolsRespectTypedPrefix() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                class Box(let value: Int) {
+                  def get(): Int = value
+                  def getValue(): Int = value
+                  def isEmpty(): Bool = false
+                }
+
+                def main(): Unit = {
+                  let box = Box(1)
+                  box.g<caret>
+                }
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("get in $strings", "get" in strings)
+        assertTrue("getValue in $strings", "getValue" in strings)
+        assertTrue("isEmpty in $strings", "isEmpty" !in strings)
+    }
+
+    fun testTypeContextIncludesTypeParameters() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                def identity[T](value: <caret>): Unit = ()
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("T in $strings", "T" in strings)
+        assertTrue("Int in $strings", "Int" in strings)
+    }
+
+    fun testTypeContextSuggestsOnlyTypes() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                enum Color {
+                  case Red
+                }
+
+                def main(): Unit = ()
+
+                def use(value: <caret>): Unit = ()
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("Color in $strings", "Color" in strings)
+        assertTrue("Int in $strings", "Int" in strings)
+        assertTrue("function in $strings", "main" !in strings)
+        assertTrue("keyword in $strings", "handle" !in strings)
+    }
 }

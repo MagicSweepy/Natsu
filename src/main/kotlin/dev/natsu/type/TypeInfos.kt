@@ -1,6 +1,9 @@
 package dev.natsu.type
 
+import dev.natsu.scope.SymbolKind
 import dev.natsu.syntax.Visibility
+
+data class TypeMember(val name: String, val kind: SymbolKind)
 
 class FieldInfo(val type: Type, val visibility: Visibility)
 

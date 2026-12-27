@@ -31,4 +31,15 @@ class NatsuFormatterTest {
         val input = "namespace app\n\n// keep  spaces\ndef main(): String = \"a  b\"\n"
         assertEquals(input, NatsuFormatter.format(input))
     }
+
+    @Test
+    fun `indents lines without changing their content`() {
+        val input = "namespace app\n\ndef main(): Unit = {\n// comment\nlet value=1\nvalue\n}\n"
+        val expected = "namespace app\n\ndef main(): Unit = {\n  // comment\n  let value=1\n  value\n}\n"
+
+        val once = NatsuFormatter.indent(input)
+
+        assertEquals(expected, once)
+        assertEquals(once, NatsuFormatter.indent(once))
+    }
 }

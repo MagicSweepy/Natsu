@@ -1,10 +1,17 @@
 package dev.natsu.ide
 
 import dev.natsu.compiler.Frontend
-import dev.natsu.compiler.NatsuCompiler
+import dev.natsu.diagnostic.DiagnosticPool
+import dev.natsu.scope.ModuleCatalog
 import dev.natsu.scope.Symbol
 import dev.natsu.scope.SymbolKind
 import dev.natsu.source.SourceFile
+import dev.natsu.syntax.Lexer
+import dev.natsu.syntax.TokenKind
+import dev.natsu.type.TApp
+import dev.natsu.type.TConst
+import dev.natsu.type.Type
+import dev.natsu.type.TypeOps
 import dev.natsu.syntax.AssignExpr
 import dev.natsu.syntax.BinaryExpr
 import dev.natsu.syntax.BlockExpr
@@ -76,10 +83,115 @@ data class IdeUsage(val file: String, val span: Span)
 
 /** Offset-based queries used by IDE integrations; currently symbol listing and visible names. */
 class NatsuIdeService {
+    private companion object {
+        val TYPE_COMPLETION_KINDS = setOf(
+            IdeSymbolKind.TYPE,
+            IdeSymbolKind.CLASS,
+            IdeSymbolKind.TRAIT,
+            IdeSymbolKind.ENUM,
+            IdeSymbolKind.EFFECT,
+            IdeSymbolKind.EXTERNAL,
+        )
+        val TYPE_COMPLETION_SYMBOL_KINDS = setOf(
+            SymbolKind.TYPE,
+            SymbolKind.CLASS,
+            SymbolKind.TRAIT,
+            SymbolKind.ENUM,
+            SymbolKind.EFFECT,
+            SymbolKind.EXTERNAL,
+        )
+        val BUILTIN_TYPE_NAMES = listOf(
+            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char",
+            "Unit", "Nothing", "List", "io", "exn",
+        )
+    }
+
     fun visibleSymbols(module: Frontend.LoadedModule): List<IdeCompletion> =
         moduleSymbols(module).map { symbol ->
             IdeCompletion(symbol.name, completionKind(symbol.kind), symbol.namespace.ifEmpty { null })
         }
+
+    fun visibleTypeSymbols(module: Frontend.LoadedModule): List<IdeCompletion> {
+        val result = LinkedHashMap<String, IdeCompletion>()
+        visibleSymbols(module).filter { it.kind in TYPE_COMPLETION_KINDS }.forEach { result.putIfAbsent(it.name, it) }
+        BUILTIN_TYPE_NAMES.forEach { result.putIfAbsent(it, IdeCompletion(it, IdeSymbolKind.TYPE, "builtin")) }
+        return result.values.toList()
+    }
+
+    fun memberCompletions(module: Frontend.LoadedModule, offset: Int): List<IdeCompletion> {
+        val types = module.checked.expressionTypes
+        val field = types.keys
+            .filterIsInstance<FieldAccessExpr>()
+            .filter { offset in it.span.start..it.span.end }
+            .minByOrNull { it.span.end - it.span.start }
+            ?: return emptyList()
+        val receiverType = types[field.receiver] ?: return emptyList()
+        val owner = ownerName(receiverType) ?: return emptyList()
+        return module.checked.universe.memberKinds(owner).map { member ->
+            IdeCompletion(member.name, completionKind(member.kind), owner)
+        }
+    }
+
+    fun importCandidates(catalog: ModuleCatalog,
+                         namespace: String,
+                         typesOnly: Boolean = false): List<IdeCompletion> {
+        val result = LinkedHashMap<String, IdeCompletion>()
+        catalog.namespaces().forEach { candidateNamespace ->
+            if (candidateNamespace == namespace) return@forEach
+            catalog.exports(candidateNamespace).forEach { export ->
+                if (typesOnly && export.kind !in TYPE_COMPLETION_SYMBOL_KINDS) return@forEach
+                val key = "$candidateNamespace.${export.name}"
+                result.putIfAbsent(
+                    key,
+                    IdeCompletion(export.name, completionKind(export.kind), candidateNamespace),
+                )
+            }
+        }
+        return result.values.toList()
+    }
+
+    private fun ownerName(type: Type): String? = when (val pruned = TypeOps.prune(type)) {
+        is TConst -> pruned.name
+        is TApp    -> (TypeOps.prune(pruned.const) as? TConst)?.name
+        else       -> null
+    }
+
+    fun isTypeContext(source: SourceFile, offset: Int): Boolean {
+        val tokens = Lexer(source, DiagnosticPool()).lex()
+            .filter { it.kind != TokenKind.EOF && it.kind != TokenKind.NEWLINE }
+        if (tokens.isEmpty()) return false
+        var index = tokens.indexOfLast { token ->
+            token.span.end <= offset && !(token.kind == TokenKind.IDENTIFIER && token.span.end == offset && offset < source.text.length)
+        }
+        if (index < 0) return false
+        if (tokens[index].kind == TokenKind.IDENTIFIER && offset <= tokens[index].span.end) {
+            index--
+        }
+        if (index < 0) return false
+        val previous = tokens[index]
+        if (previous.text == ":" || previous.text == "->" || previous.text == "@" || previous.text == "[") return true
+        if (previous.text == ",") {
+            var depth = 0
+            for (i in index downTo 0) {
+                when (tokens[i].text) {
+                    "]" -> depth++
+                    "[" -> {
+                        if (depth == 0) return true
+                        depth--
+                    }
+                }
+            }
+            return false
+        }
+        if (previous.text == ".") {
+            var cursor = index
+            while (cursor >= 0 && (tokens[cursor].kind == TokenKind.IDENTIFIER || tokens[cursor].text == ".")) cursor--
+            if (cursor < 0) return false
+            val before = tokens[cursor]
+            return before.text == ":" || before.text == "->" || before.text == "@"
+        }
+        return false
+    }
 
     fun definitions(module: Frontend.LoadedModule, name: String): List<IdeDefinition> {
         val own = moduleSymbols(module)
@@ -114,28 +226,8 @@ class NatsuIdeService {
         return result.distinctBy { it.file to it.span }
     }
 
-    fun usagesInProject(rootDirectory: File, definition: IdeDefinition): List<IdeUsage> {
-        if (!rootDirectory.isDirectory) return emptyList()
-        val compiler = NatsuCompiler.forDirectory(rootDirectory)
-        val result = arrayListOf<IdeUsage>()
-        rootDirectory.walkTopDown()
-            .filter { it.isFile && it.extension == "nat" }
-            .forEach { file ->
-                val text = try {
-                    file.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
-                } catch (_: Exception) {
-                    return@forEach
-                }
-                if (!text.contains(definition.name)) return@forEach
-                val loaded = try {
-                    compiler.load(SourceFile(file.absolutePath, text), includeModuleFiles = true)
-                } catch (_: Exception) {
-                    null
-                } ?: return@forEach
-                result += usages(loaded, definition)
-            }
-        return result.distinctBy { it.file to it.span }
-    }
+    fun usagesInProject(rootDirectory: File, definition: IdeDefinition): List<IdeUsage> =
+        NatsuProjectIndex(rootDirectory).usages(definition)
 
     private fun moduleSymbols(module: Frontend.LoadedModule): List<Symbol> {
         val scope = module.resolved.moduleScope

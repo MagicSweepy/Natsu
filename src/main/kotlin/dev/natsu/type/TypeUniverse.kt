@@ -100,26 +100,40 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return search(owner)
     }
 
-    fun memberNames(owner: String): List<String> {
+    fun memberNames(owner: String): List<String> = memberKinds(owner).map { it.name }
+
+    fun memberKinds(owner: String): List<TypeMember> {
         val scopes = listOf(moduleScope) + modules.all()
-        val names = LinkedHashSet<String>()
+        val members = LinkedHashMap<String, SymbolKind>()
         val visited = LinkedHashSet<String>()
+        fun add(name: String, kind: SymbolKind) {
+            members.putIfAbsent(name, kind)
+        }
         fun search(typeName: String) {
             if (!visited.add(typeName)) return
             val keys = listOf("class:$typeName", "trait:$typeName", "enum:$typeName", "object:$typeName", "expose:$typeName")
             scopes.forEach { scope ->
-                keys.forEach { key -> scope.declaredMembers[key]?.keys?.forEach { names.add(it) } }
+                keys.forEach { key ->
+                    scope.declaredMembers[key]?.values?.forEach { symbol ->
+                        when (symbol.kind) {
+                            SymbolKind.FUNCTION, SymbolKind.OPERATION -> add(symbol.name, SymbolKind.FUNCTION)
+                            SymbolKind.VALUE, SymbolKind.FIELD -> add(symbol.name, SymbolKind.VALUE)
+                            else -> Unit
+                        }
+                    }
+                }
             }
             classes[typeName]?.let { info ->
-                names.addAll(info.fields.keys)
-                names.addAll(info.methods.keys)
+                info.fields.keys.forEach { add(it, SymbolKind.VALUE) }
+                info.methods.keys.forEach { add(it, SymbolKind.FUNCTION) }
             }
-            enums[typeName]?.let { info -> names.addAll(info.methods.keys) }
-            traits[typeName]?.let { info -> names.addAll(info.methods.keys) }
+            enums[typeName]?.let { info -> info.methods.keys.forEach { add(it, SymbolKind.FUNCTION) } }
+            traits[typeName]?.let { info -> info.methods.keys.forEach { add(it, SymbolKind.FUNCTION) } }
             objects[typeName]?.let { info ->
-                names.addAll(info.fields.keys)
-                names.addAll(info.methods.keys)
+                info.fields.keys.forEach { add(it, SymbolKind.VALUE) }
+                info.methods.keys.forEach { add(it, SymbolKind.FUNCTION) }
             }
+            exposes[typeName]?.let { info -> info.methods.keys.forEach { add(it, SymbolKind.FUNCTION) } }
             val parents = listOfNotNull(
                 classes[typeName]?.parents,
                 traits[typeName]?.parents,
@@ -137,7 +151,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
             }
         }
         search(owner)
-        return names.toList()
+        return members.map { (name, kind) -> TypeMember(name, kind) }
     }
 
     fun moduleValue(namespace: String, name: String): Scheme? {

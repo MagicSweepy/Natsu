@@ -1,11 +1,15 @@
 package dev.natsu.ide
 
 import dev.natsu.compiler.NatsuCompiler
+import dev.natsu.scope.ModuleCatalog
+import dev.natsu.scope.ModuleExport
+import dev.natsu.scope.SymbolKind
 import dev.natsu.source.SourceFile
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NatsuIdeServiceTest {
@@ -333,5 +337,157 @@ class NatsuIdeServiceTest {
 
         val usage = NatsuIdeService().usages(loaded, definitions.first())
         assertTrue(usage.any { it.file.endsWith("app.nat") })
+    }
+
+    @Test
+    fun `project index caches usages and invalidates changed sources`() {
+        val directory = Files.createTempDirectory("natsu-index").toFile()
+        try {
+            val lib = File(directory, "lib.nat")
+            val app = File(directory, "app.nat")
+            lib.writeText("namespace lib\n\ndef helper(): Unit = ()\n")
+            app.writeText(
+                """
+                namespace app
+
+                using lib.helper
+
+                def main(): Unit = helper()
+                """.trimIndent(),
+            )
+            val service = NatsuIdeService()
+            val loaded = NatsuCompiler.forDirectory(directory)
+                .load(SourceFile(lib.absolutePath, lib.readText()))
+            val definition = service.definitions(loaded.root!!, "helper").first()
+            val index = NatsuProjectIndex(directory)
+
+            assertEquals(1, index.usages(definition).size)
+            val builds = index.rebuildCount
+            assertEquals(1, index.usages(definition).size)
+            assertEquals(builds, index.rebuildCount)
+
+            app.writeText(
+                """
+                namespace app
+
+                using lib.helper
+
+                def main(): Unit = {
+                  helper()
+                  helper()
+                }
+                """.trimIndent(),
+            )
+            assertEquals(2, index.usages(definition).size)
+            assertEquals(builds + 1, index.rebuildCount)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `lists receiver members from inferred local type`() {
+        val text = """
+            namespace app
+
+            class Box(let value: Int) {
+              def get(): Int = value
+            }
+
+            def main(): Unit = {
+              let box = Box(1)
+              box.__member_probe__
+            }
+        """.trimIndent()
+        val source = SourceFile("app.nat", text)
+        val loaded = NatsuCompiler { namespace ->
+            if (namespace == "app") listOf(source) else emptyList()
+        }.load(source, keepTypeErrors = true)
+        val offset = text.indexOf("__member_probe__")
+        val completions = NatsuIdeService().memberCompletions(loaded.root!!, offset)
+
+        assertTrue(completions.any { it.name == "get" && it.kind == IdeSymbolKind.FUNCTION })
+        assertTrue(completions.any { it.name == "value" && it.kind == IdeSymbolKind.VALUE })
+    }
+
+    @Test
+    fun `lists members of imported types`() {
+        val lib = SourceFile(
+            "lib.nat",
+            """
+                namespace lib
+
+                class Box(let value: Int) {
+                  def get(): Int = value
+                }
+            """.trimIndent(),
+        )
+        val appText = """
+            namespace app
+
+            using lib.Box
+
+            def main(): Unit = {
+              let box = Box(1)
+              box.__member_probe__
+            }
+        """.trimIndent()
+        val app = SourceFile("app.nat", appText)
+        val loaded = NatsuCompiler { namespace ->
+            when (namespace) {
+                "lib" -> listOf(lib)
+                "app" -> listOf(app)
+                else -> emptyList()
+            }
+        }.load(app, keepTypeErrors = true)
+        val completions = NatsuIdeService().memberCompletions(loaded.root!!, appText.indexOf("__member_probe__"))
+
+        assertTrue(completions.any { it.name == "get" })
+        assertTrue(completions.any { it.name == "value" })
+    }
+
+    @Test
+    fun `lists type completions and import candidates`() {
+        val source = SourceFile(
+            "app.nat",
+            """
+                namespace app
+
+                enum Color {
+                  case Red
+                }
+
+                def main(): Unit = ()
+            """.trimIndent(),
+        )
+        val loaded = NatsuCompiler { namespace ->
+            if (namespace == "app") listOf(source) else emptyList()
+        }.load(source)
+        val service = NatsuIdeService()
+        val types = service.visibleTypeSymbols(loaded.root!!)
+
+        assertTrue(types.any { it.name == "Color" && it.kind == IdeSymbolKind.ENUM })
+        assertTrue(types.any { it.name == "Int" && it.kind == IdeSymbolKind.TYPE })
+        assertTrue(types.any { it.name == "List" })
+        assertFalse(types.any { it.name == "main" })
+
+        val annotated = SourceFile("types.nat", "namespace app\n\ndef use(value: Col): Unit = ()")
+        assertTrue(service.isTypeContext(annotated, annotated.text.indexOf("Col") + 3))
+        val expression = SourceFile("value.nat", "namespace app\n\ndef main(): Unit = main")
+        assertFalse(service.isTypeContext(expression, expression.text.length))
+
+        val catalog = object : ModuleCatalog {
+            override fun namespaces(): List<String> = listOf("lib")
+
+            override fun exports(namespace: String): List<ModuleExport> = listOf(
+                ModuleExport(namespace, "helper", SymbolKind.FUNCTION),
+                ModuleExport(namespace, "Thing", SymbolKind.CLASS),
+            )
+        }
+        val imports = service.importCandidates(catalog, "app")
+        assertTrue(imports.any { it.name == "helper" && it.detail == "lib" })
+        val typeImports = service.importCandidates(catalog, "app", typesOnly = true)
+        assertTrue(typeImports.any { it.name == "Thing" })
+        assertFalse(typeImports.any { it.name == "helper" })
     }
 }

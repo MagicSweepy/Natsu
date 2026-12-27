@@ -5,14 +5,27 @@ import java.io.File
 
 class ModuleLoader(private val local: (String) -> List<SourceFile> = { emptyList() }) {
     fun read(namespace: String): List<SourceFile> {
-        val localFiles = local(namespace)
+        val localFiles = readLocal(namespace)
         if (localFiles.isNotEmpty()) return localFiles
         return Stdlib.read(namespace)
     }
 
+    fun readLocal(namespace: String): List<SourceFile> = local(namespace)
+
     companion object {
         fun directory(rootDir: File): ModuleLoader = ModuleLoader { namespace ->
             localFiles(rootDir, namespace).map { file -> readSourceFile(file) }
+        }
+
+        fun roots(roots: List<File>): ModuleLoader {
+            val loaders = roots.distinctBy { try { it.canonicalPath } catch (_: Exception) { it.absolutePath } }
+                .map(::directory)
+            return ModuleLoader { namespace ->
+                loaders.asSequence()
+                    .map { loader -> loader.readLocal(namespace) }
+                    .firstOrNull { files -> files.isNotEmpty() }
+                    ?: emptyList()
+            }
         }
 
         private fun localFiles(rootDir: File, namespace: String): List<File> {

@@ -20,6 +20,7 @@
                                    implementationClass="dev.natsu.intellij.NatsuSyntaxHighlighterFactory"/>
     <lang.formatter language="Natsu"
                     implementationClass="dev.natsu.intellij.NatsuFormattingModelBuilder"/>
+    <postFormatProcessor implementation="dev.natsu.intellij.NatsuPostFormatProcessor"/>
     <lang.foldingBuilder language="Natsu"
                          implementationClass="dev.natsu.intellij.NatsuFoldingBuilder"/>
     <fileIconProvider implementation="dev.natsu.intellij.NatsuFileIconProvider"/>

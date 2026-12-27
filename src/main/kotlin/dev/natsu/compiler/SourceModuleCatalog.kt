@@ -23,8 +23,11 @@ import dev.natsu.syntax.Visibility
 import java.io.File
 import java.io.IOException
 
-class SourceModuleCatalog(private val rootDirectory: File,
+class SourceModuleCatalog(private val rootDirectories: List<File>,
                           private val readModule: (String) -> List<SourceFile>) : ModuleCatalog {
+    constructor(rootDirectory: File, readModule: (String) -> List<SourceFile>) :
+        this(listOf(rootDirectory), readModule)
+
     private val namespaces by lazy { discoverNamespaces() }
     private val exportsByNamespace = HashMap<String, List<ModuleExport>>()
 
@@ -35,8 +38,9 @@ class SourceModuleCatalog(private val rootDirectory: File,
 
     private fun discoverNamespaces(): List<String> {
         val found = linkedSetOf<String>()
-        if (rootDirectory.isDirectory) {
-            rootDirectory.walkTopDown()
+        rootDirectories.forEach { root ->
+            if (!root.isDirectory) return@forEach
+            root.walkTopDown()
                 .onFail { _, _ -> }
                 .filter { it.isFile && it.extension.equals("nat", ignoreCase = true) }
                 .forEach { file ->

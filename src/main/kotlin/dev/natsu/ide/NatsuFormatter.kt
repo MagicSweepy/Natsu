@@ -20,6 +20,34 @@ object NatsuFormatter {
         "&&", "||", "&", "|", "->", "=>",
     )
 
+    fun indent(text: String): String {
+        val separator = if (text.contains("\r\n")) "\r\n" else "\n"
+        val normalized = text.replace("\r\n", "\n")
+        val source = SourceFile("indent.nat", normalized)
+        val tokens = Lexer(source, DiagnosticPool()).lex()
+            .filter { it.kind != TokenKind.EOF && it.kind != TokenKind.NEWLINE }
+        val lines = normalized.split("\n")
+        val tokenLines = LinkedHashMap<Int, MutableList<Token>>()
+        tokens.forEach { token ->
+            val first = source.position(token.span.start).line - 1
+            val last = source.position((token.span.end - 1).coerceAtLeast(token.span.start)).line - 1
+            for (line in first..last) tokenLines.getOrPut(line) { arrayListOf() }.add(token)
+        }
+        var depth = 0
+        val output = arrayListOf<String>()
+        lines.forEachIndexed { index, raw ->
+            val lineTokens = tokenLines[index].orEmpty()
+            val leadingClosers = lineTokens.takeWhile { it.kind == TokenKind.RBRACE }.size
+            val indentDepth = maxOf(0, depth - leadingClosers)
+            val trimmed = raw.trim()
+            output.add(if (trimmed.isEmpty()) "" else "  ".repeat(indentDepth) + trimmed)
+            depth += lineTokens.count { it.kind == TokenKind.LBRACE } -
+                lineTokens.count { it.kind == TokenKind.RBRACE }
+            depth = maxOf(0, depth)
+        }
+        return output.joinToString("\n").replace("\n", separator)
+    }
+
     fun format(text: String): String {
         val source = SourceFile("format.nat", text)
         val tokens = Lexer(source, DiagnosticPool()).lex()
@@ -95,7 +123,7 @@ object NatsuFormatter {
         return result.toString()
     }
 
-    private fun needsSpace(left: String, right: String): Boolean {
+    fun needsSpace(left: String, right: String): Boolean {
         if (left.isEmpty() || right.isEmpty()) return false
         if (left == "(" || left == "[" || left == "." || left == "@" || left == "::") return false
         if (right == ")" || right == "]" || right == "}" || right == "," || right == ";" ||

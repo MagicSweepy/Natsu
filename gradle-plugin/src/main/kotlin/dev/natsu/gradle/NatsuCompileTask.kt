@@ -11,10 +11,12 @@ import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.Syntax
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -32,6 +34,10 @@ abstract class NatsuCompileTask : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val mainFile: RegularFileProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val dependencyDirectories: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val classesDirectory: DirectoryProperty
@@ -54,7 +60,8 @@ abstract class NatsuCompileTask : DefaultTask() {
         }
         val entry = selectEntry(root, files)
         val source = SourceFile(entry.path, readText(entry))
-        val loaded = Frontend(ModuleLoader.directory(root)::read).load(source)
+        val roots = listOf(root) + dependencyDirectories.files.filter { it.isDirectory }
+        val loaded = Frontend(ModuleLoader.roots(roots)::read).load(source, includeModuleFiles = true)
         loaded.diagnostics.forEach { group ->
             group.diagnostics.forEach { diagnostic ->
                 val rendered = DiagnosticRenderer.render(group.source, diagnostic)

@@ -33,12 +33,16 @@ class NatsuRenamePsiElementProcessor : RenamePsiElementProcessor() {
         val root = target.loaded.root ?: return
         val targetFile = target.definition.file
         val owner = target.definition.owner
-        val sameScope = if (owner != null) {
-            service.definitions(root, newName).any { it.owner == owner && it.file == targetFile }
-        } else {
-            service.definitions(root, newName).any { it.owner == null && it.file == targetFile }
+        if (newName != target.definition.name) {
+            if (owner != null) {
+                val universe = target.loaded.root?.checked?.universe
+                if (universe?.memberSymbol(owner, newName) != null) {
+                    conflicts.putValue(element, "Name '$newName' already exists in this type or a supertype")
+                }
+            } else if (service.definitions(root, newName).any { it.owner == null && it.file == targetFile }) {
+                conflicts.putValue(element, "Name '$newName' already exists in this scope")
+            }
         }
-        if (sameScope) conflicts.putValue(element, "Name '$newName' already exists in this scope")
         val source = SourceFile(targetFile, target.file.text)
         val targetIsLocal = service.localDefinitions(source, target.definition.span.end)
             .any { it.name == target.definition.name && it.span == target.definition.span }

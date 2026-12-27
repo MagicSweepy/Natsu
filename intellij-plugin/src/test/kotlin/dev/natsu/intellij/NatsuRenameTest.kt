@@ -1,6 +1,8 @@
 package dev.natsu.intellij
 
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.command.undo.UndoManager
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -152,5 +154,49 @@ class NatsuRenameTest : BasePlatformTestCase() {
 
         assertTrue(conflicts.get(declaration).isNotEmpty())
         assertTrue(safe.isEmpty())
+    }
+
+    fun testRenameReportsInheritedMemberConflict() {
+        val code = """
+            namespace app
+
+            open class Base(let value: Int) {
+              open def greet(): Int = value
+            }
+
+            class Child(value: Int) :: Base(value) {
+              def hello(): Int = 0
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def hello") + "def ".length)
+        assertNotNull(declaration)
+        val conflicts = MultiMap<PsiElement, String>()
+        NatsuRenamePsiElementProcessor().findExistingNameConflicts(declaration!!, "greet", conflicts)
+
+        assertTrue(conflicts.get(declaration).isNotEmpty())
+    }
+
+    fun testRenameIsUndoable() {
+        val code = """
+            namespace app
+
+            def hello(): Unit = ()
+
+            def main(): Unit = hello()
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def hello") + "def ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "greet", emptyArray(), null)
+        }
+        assertTrue(myFixture.editor.document.text.contains("greet()"))
+
+        val editor = FileEditorManager.getInstance(project).selectedEditor
+        assertNotNull(editor)
+        UndoManager.getInstance(project).undo(editor!!)
+        assertTrue(myFixture.editor.document.text.contains("hello()"))
     }
 }

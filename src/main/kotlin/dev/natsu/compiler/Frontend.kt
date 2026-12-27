@@ -68,7 +68,9 @@ class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
         fun sourceOf(span: Span?): SourceFile? = span?.let { spanSources[it] }
     }
 
-    fun load(root: SourceFile, includeModuleFiles: Boolean = false): LoadResult {
+    fun load(root: SourceFile,
+             includeModuleFiles: Boolean = false,
+             keepTypeErrors: Boolean = false): LoadResult {
         val loaded = linkedMapOf<String, LoadedModule>()
         val diagnostics = arrayListOf<ModuleDiagnostics>()
         val visiting = linkedSetOf<String>()
@@ -202,14 +204,17 @@ class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
                 }
                 val checked = TypeCheck.check(resolved, table, signatures)
                 reportMapped(checked.diagnostics)
-                if (checked.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
+                if (checked.diagnostics.any { it.warningLevel == WarningLevel.ERROR } && !keepTypeErrors) {
                     return null
                 }
                 val program = try {
                     CoreLowering(resolved, checked).lower()
                 } catch (error: CoreLoweringException) {
-                    fail(source, error.message ?: "core lowering failed", error.span ?: Span.NONE)
-                    return null
+                    if (!keepTypeErrors) {
+                        fail(source, error.message ?: "core lowering failed", error.span ?: Span.NONE)
+                        return null
+                    }
+                    CoreProgram.EMPTY
                 }
                 val loadedModule = LoadedModule(source, namespace, resolved, checked, program, mapping)
                 loaded[namespace] = loadedModule

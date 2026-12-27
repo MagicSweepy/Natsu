@@ -65,6 +65,85 @@ class NatsuModuleTest : BasePlatformTestCase() {
         }
     }
 
+    fun testNatsuTomlSelectsModuleRoot() {
+        val directory = Files.createTempDirectory("natsu-config-module").toFile()
+        try {
+            File(directory, "natsu.toml").writeText(
+                """
+                name = "configured"
+                source-roots = ["sources"]
+                [[modules]]
+                namespace = "app"
+                root = "modules"
+                """.trimIndent(),
+            )
+            val source = File(directory, "modules/nested/Main.nat")
+            source.parentFile.mkdirs()
+            source.writeText("namespace app\n\ndef main(): Unit = ()\n")
+
+            val root = NatsuLoad.sourceRootFor(source, source.readText())
+
+            assertEquals(File(directory, "modules").absoluteFile, root.absoluteFile)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testNatsuTomlSelectsSourceRoot() {
+        val directory = Files.createTempDirectory("natsu-config-source").toFile()
+        try {
+            File(directory, "natsu.toml").writeText(
+                """
+                name = "configured"
+                source-roots = ["sources"]
+                """.trimIndent(),
+            )
+            val source = File(directory, "sources/nested/Main.nat")
+            source.parentFile.mkdirs()
+            source.writeText("namespace other\n\ndef main(): Unit = ()\n")
+
+            val root = NatsuLoad.sourceRootFor(source, source.readText())
+
+            assertEquals(File(directory, "sources").absoluteFile, root.absoluteFile)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testNatsuTomlDependenciesResolve() {
+        val directory = Files.createTempDirectory("natsu-config-dependency").toFile()
+        try {
+            File(directory, "natsu.toml").writeText(
+                """
+                name = "configured"
+                source-roots = ["sources"]
+                dependencies = ["shared"]
+                """.trimIndent(),
+            )
+            val shared = File(directory, "shared/shared/Shared.nat")
+            shared.parentFile.mkdirs()
+            shared.writeText("namespace shared\n\ndef helper(): Unit = ()\n")
+            val main = File(directory, "sources/app/Main.nat")
+            main.parentFile.mkdirs()
+            main.writeText(
+                """
+                namespace app
+
+                using shared.helper
+
+                def main(): Unit = helper()
+                """.trimIndent(),
+            )
+            val virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(main)!!
+            myFixture.openFileInEditor(virtualFile)
+            val diagnostics = NatsuCheck.diagnostics(myFixture.file)
+
+            assertTrue(diagnostics.toString(), diagnostics.isEmpty())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     fun testBundledStdlibSourceFilesCheckTogether() {
         val placeholder = myFixture.configureByText("placeholder.nat", "namespace app\n")
         val monad = NatsuPsiFiles.resolve(placeholder, "stdlib/natsu/Monad.nat")
