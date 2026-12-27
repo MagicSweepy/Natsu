@@ -2,6 +2,7 @@ package dev.natsu.intellij
 
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.natsu.ide.IdeSymbolKind
 
 class NatsuStructureViewTest : BasePlatformTestCase() {
     fun testStructureModelUsesDocumentSymbols() {
@@ -27,6 +28,7 @@ class NatsuStructureViewTest : BasePlatformTestCase() {
         assertEquals(listOf("app", "Option", "main"), children.map { it.presentation.presentableText })
         assertEquals(listOf("None", "Some", "map"), children[1].children.map { it.presentation.presentableText })
         assertEquals("enum", children[1].presentation.locationString)
+        assertSame(NatsuIcons.forKind(IdeSymbolKind.ENUM), children[1].presentation.getIcon(false))
         assertNull(NatsuStructureViewFactory().getStructureViewBuilder(myFixture.configureByText("test.txt", "text")))
     }
 }

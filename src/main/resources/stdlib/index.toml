@@ -1,0 +1,42 @@
+# Bundled standard library sources. Keep this in sync with the .nat files under this directory.
+version = 1
+
+[[modules]]
+namespace = "natsu"
+files = [
+  "natsu/Applicative.nat",
+  "natsu/Foldable.nat",
+  "natsu/Functor.nat",
+  "natsu/Monad.nat",
+  "natsu/Numeric.nat",
+  "natsu/Option.nat",
+  "natsu/Result.nat",
+]
+
+[[modules]]
+namespace = "natsu.collection"
+files = [
+  "natsu/collection/Iterator.nat",
+  "natsu/collection/List.nat",
+]
+
+[[modules]]
+namespace = "natsu.effects"
+files = [
+  "natsu/effects/Nondet.nat",
+  "natsu/effects/Reader.nat",
+  "natsu/effects/State.nat",
+  "natsu/effects/Writer.nat",
+]
+
+[[modules]]
+namespace = "natsu.io"
+files = [
+  "natsu/io/Console.nat",
+]
+
+[[modules]]
+namespace = "natsu.text"
+files = [
+  "natsu/text/String.nat",
+]

@@ -1,5 +1,5 @@
 <idea-plugin>
-  <id>dev.natsu.intellij</id>
+  <id>dev.natsu.language</id>
   <name>Natsu</name>
   <vendor>Natsu</vendor>
   <description>Natsu language support: plugin-owned syntax highlighting, file type and in-process compiler diagnostics.</description>
@@ -33,7 +33,7 @@
                implementationClass="dev.natsu.intellij.NatsuAnnotator"/>
     <annotator language="TEXT"
                implementationClass="dev.natsu.intellij.NatsuAnnotator"/>
-    <postStartupActivity implementation="dev.natsu.intellij.NatsuStartupActivity"/>
+    <postStartupActivity implementation="dev.natsu.intellij.NatsuProjectActivity"/>
     <configurationType implementation="dev.natsu.intellij.NatsuRunConfigurationType"/>
   </extensions>
 </idea-plugin>

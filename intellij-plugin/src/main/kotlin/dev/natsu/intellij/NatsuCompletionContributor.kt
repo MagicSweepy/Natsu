@@ -35,7 +35,9 @@ class NatsuCompletionContributor : CompletionContributor() {
         add(moduleCompletions)
         completions.values.forEach { symbol ->
             result.addElement(
-                LookupElementBuilder.create(symbol.name).withTypeText(symbol.kind.name.lowercase()),
+                LookupElementBuilder.create(symbol.name)
+                    .withTypeText(symbol.kind.name.lowercase())
+                    .withIcon(NatsuIcons.forKind(symbol.kind)),
             )
         }
         KEYWORDS.forEach { keyword ->

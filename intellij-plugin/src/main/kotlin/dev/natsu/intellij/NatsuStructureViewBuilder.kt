@@ -1,6 +1,5 @@
 package dev.natsu.intellij
 
-import com.intellij.icons.AllIcons
 import com.intellij.ide.structureView.StructureViewBuilder
 import com.intellij.ide.structureView.StructureViewModel
 import com.intellij.ide.structureView.StructureViewModelBase
@@ -13,7 +12,6 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.psi.PsiFile
 import dev.natsu.ide.IdeSymbol
-import dev.natsu.ide.IdeSymbolKind
 import dev.natsu.ide.NatsuIdeService
 import dev.natsu.source.SourceFile
 import javax.swing.Icon
@@ -59,12 +57,7 @@ private class NatsuSymbolStructureElement(private val file: PsiFile,
     override fun getPresentation(): ItemPresentation = object : ItemPresentation {
         override fun getPresentableText(): String = symbol.name
         override fun getLocationString(): String? = symbol.kind.name.lowercase()
-        override fun getIcon(unused: Boolean): Icon = when (symbol.kind) {
-            IdeSymbolKind.FUNCTION,
-            IdeSymbolKind.OPERATION -> AllIcons.Nodes.Method
-            IdeSymbolKind.ENUM_CASE -> AllIcons.Nodes.Field
-            else -> AllIcons.Nodes.Class
-        }
+        override fun getIcon(unused: Boolean): Icon = NatsuIcons.forKind(symbol.kind)
     }
 
     override fun getChildren(): Array<TreeElement> =

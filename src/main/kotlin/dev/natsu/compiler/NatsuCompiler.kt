@@ -24,7 +24,8 @@ class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
     fun load(root: SourceFile, includeModuleFiles: Boolean = false): Frontend.LoadResult =
         Frontend(readModule).load(root, includeModuleFiles)
 
-    fun compile(root: SourceFile): CompiledProgram = compile(load(root))
+    fun compile(root: SourceFile, includeModuleFiles: Boolean = false): CompiledProgram =
+        compile(load(root, includeModuleFiles))
 
     fun compile(loaded: Frontend.LoadResult): CompiledProgram {
         if (loaded.hasErrors) throw NatsuCompilationException(loaded.diagnostics)
@@ -33,8 +34,8 @@ class NatsuCompiler(private val readModule: (String) -> List<SourceFile>,
         return CompiledProgram(loaded.modules, classes, entry, loaded.program, loaded.diagnostics)
     }
 
-    fun buildJar(root: SourceFile, output: File): Int {
-        val compiled = compile(root)
+    fun buildJar(root: SourceFile, output: File, includeModuleFiles: Boolean = false): Int {
+        val compiled = compile(root, includeModuleFiles)
         return backend.buildJar(compiled.program, compiled.classes, compiled.entry, output)
     }
 

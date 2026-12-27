@@ -10,11 +10,11 @@ import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.LanguageFileType
 import com.intellij.openapi.fileTypes.PlainTextLanguage
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.startup.StartupActivity
+import com.intellij.openapi.startup.ProjectActivity
 import java.util.Collections
 
-class NatsuStartupActivity : StartupActivity {
-    override fun runActivity(project: Project) {
+class NatsuProjectActivity : ProjectActivity {
+    override suspend fun execute(project: Project) {
         NatsuAnnotatorRegistrar.register()
         val connection = ApplicationManager.getApplication().messageBus.connect(project)
         connection.subscribe(FileTypeManager.TOPIC, object : FileTypeListener {

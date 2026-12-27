@@ -1,0 +1,58 @@
+package dev.natsu.intellij
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.util.IconLoader
+import dev.natsu.ide.IdeSymbolKind
+import java.awt.Component
+import java.awt.Graphics
+import javax.swing.Icon
+
+object NatsuIcons {
+    private val badge: Icon = IconLoader.getIcon("/icons/natsu/badge.svg", NatsuIcons::class.java)
+
+    private val icons: Map<IdeSymbolKind, Icon> = IdeSymbolKind.values().associateWith { kind ->
+        NatsuSymbolIcon(baseFor(kind), badge)
+    }
+
+    fun forKind(kind: IdeSymbolKind): Icon = icons.getValue(kind)
+
+    private fun baseFor(kind: IdeSymbolKind): Icon = when (kind) {
+        IdeSymbolKind.NAMESPACE -> AllIcons.Nodes.Package
+        IdeSymbolKind.FUNCTION -> AllIcons.Nodes.Function
+        IdeSymbolKind.VALUE -> AllIcons.Nodes.Variable
+        IdeSymbolKind.CLASS -> AllIcons.Nodes.Class
+        IdeSymbolKind.TRAIT -> custom("trait")
+        IdeSymbolKind.OBJECT -> custom("object")
+        IdeSymbolKind.ENUM -> AllIcons.Nodes.Enum
+        IdeSymbolKind.ENUM_CASE -> AllIcons.Nodes.Constant
+        IdeSymbolKind.EFFECT -> custom("effect")
+        IdeSymbolKind.OPERATION -> AllIcons.Nodes.Method
+        IdeSymbolKind.EXPOSE -> custom("expose")
+        IdeSymbolKind.TYPE -> AllIcons.Nodes.Type
+        IdeSymbolKind.CONSTRUCTOR -> AllIcons.Nodes.Constructor
+        IdeSymbolKind.PARAMETER -> AllIcons.Nodes.Parameter
+        IdeSymbolKind.LOCAL -> AllIcons.Nodes.Variable
+        IdeSymbolKind.FIELD -> AllIcons.Nodes.Field
+        IdeSymbolKind.EXTERNAL -> AllIcons.Nodes.Unknown
+    }
+
+    private fun custom(name: String): Icon =
+        IconLoader.getIcon("/icons/natsu/$name.svg", NatsuIcons::class.java)
+
+    private class NatsuSymbolIcon(private val base: Icon,
+                                  private val badge: Icon) : Icon {
+        override fun getIconWidth(): Int = base.iconWidth
+
+        override fun getIconHeight(): Int = base.iconHeight
+
+        override fun paintIcon(component: Component?, g: Graphics, x: Int, y: Int) {
+            base.paintIcon(component, g, x, y)
+            badge.paintIcon(
+                component,
+                g,
+                x + base.iconWidth - badge.iconWidth,
+                y + base.iconHeight - badge.iconHeight,
+            )
+        }
+    }
+}

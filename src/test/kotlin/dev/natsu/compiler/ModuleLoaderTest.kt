@@ -66,7 +66,7 @@ class ModuleLoaderTest {
             .map { it.relativeTo(root).invariantSeparatorsPath }
             .sorted()
             .toList()
-        assertEquals(files, Stdlib.entries, "update src/main/resources/stdlib/index.txt")
+        assertEquals(files, Stdlib.entries, "update src/main/resources/stdlib/index.toml")
     }
 
     @Test

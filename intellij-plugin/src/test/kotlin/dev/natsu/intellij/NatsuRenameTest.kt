@@ -2,6 +2,7 @@ package dev.natsu.intellij
 
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.psi.PsiElement
+import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.containers.MultiMap
 
@@ -23,7 +24,7 @@ class NatsuRenameTest : BasePlatformTestCase() {
         val processor = NatsuRenamePsiElementProcessor()
         assertTrue(processor.canProcessElement(declaration!!))
         assertEquals(declaration, processor.substituteElementToRename(usage!!, myFixture.editor))
-        val references = processor.findReferences(declaration)
+        val references = processor.findReferences(declaration, GlobalSearchScope.projectScope(project), false)
         assertEquals(1, references.size)
         assertEquals("hello", references.single().element.text)
         assertNotNull(references.single().resolve())

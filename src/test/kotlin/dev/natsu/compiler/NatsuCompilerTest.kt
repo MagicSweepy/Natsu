@@ -1,6 +1,8 @@
 package dev.natsu.compiler
 
 import dev.natsu.source.SourceFile
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -67,6 +69,47 @@ class NatsuCompilerTest {
         assertTrue(compiledProgram)
         assertEquals(setOf("fake/Module"), compiled.classes.keys)
         assertEquals("app#main", compiled.entry)
+    }
+
+    @Test
+    fun `builds a jar including sibling module files`() {
+        val directory = Files.createTempDirectory("natsu-module-jar").toFile()
+        val jar = File(directory, "app.jar")
+        try {
+            val moduleDirectory = File(directory, "app").apply { mkdirs() }
+            File(moduleDirectory, "Helper.nat").writeText(
+                """
+                namespace app
+
+                def helper(): Int = 42
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            val main = File(moduleDirectory, "Main.nat")
+            main.writeText(
+                """
+                namespace app
+
+                def main(): Unit @io = println("${'$'}{helper()}")
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+
+            NatsuCompiler.forDirectory(directory)
+                .buildJar(SourceFile(main.path, main.readText()), jar, includeModuleFiles = true)
+
+            val java = File(System.getProperty("java.home"), "bin/java.exe")
+                .takeIf { it.isFile }
+                ?: File(System.getProperty("java.home"), "bin/java")
+            val process = ProcessBuilder(java.path, "-jar", jar.path)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+            assertEquals(0, process.waitFor(), output)
+            assertEquals("42\n", output.replace("\r\n", "\n"))
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test

@@ -3,40 +3,27 @@ package dev.natsu.compiler
 import dev.natsu.source.SourceFile
 
 object Stdlib {
-    private const val INDEX = "/stdlib/index.txt"
+    private const val MANIFEST = "index.toml"
     private const val ROOT = "stdlib"
 
-    val entries: List<String> by lazy {
-        val stream = Stdlib::class.java.getResourceAsStream(INDEX)
-            ?: throw IllegalStateException("Bundled stdlib index is missing")
-        stream.use { input ->
-            input.readBytes().toString(Charsets.UTF_8)
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toList()
-        }
+    private val manifest: StdlibManifest by lazy {
+        StdlibManifest.parse(resourceText(MANIFEST, "manifest"))
     }
 
-    fun namespaces(): List<String> = entries
-        .map { entry -> entry.substringBeforeLast('/', "").replace('/', '.') }
-        .filter { namespace -> namespace.isNotEmpty() }
-        .distinct()
-        .sorted()
+    val entries: List<String> by lazy {
+        manifest.modules.flatMap { module -> module.files }.sorted()
+    }
+
+    fun namespaces(): List<String> = manifest.modules.map { module -> module.namespace }.sorted()
 
     fun read(namespace: String): List<SourceFile> {
-        val path = namespace.split('.').filter { it.isNotEmpty() }.joinToString("/")
-        if (path.isEmpty()) return emptyList()
-        val directoryEntries = entries.filter { entry -> entry.substringBeforeLast('/', "") == path }
-        val selected = directoryEntries.ifEmpty {
-            entries.filter { entry -> entry == "$path.nat" }
-        }
-        return selected.map { entry -> SourceFile("$ROOT/$entry", resourceText(entry)) }
+        val module = manifest.modules.firstOrNull { it.namespace == namespace } ?: return emptyList()
+        return module.files.map { entry -> SourceFile("$ROOT/$entry", resourceText(entry)) }
     }
 
-    private fun resourceText(entry: String): String {
+    private fun resourceText(entry: String, kind: String = "source"): String {
         val stream = Stdlib::class.java.getResourceAsStream("/$ROOT/$entry")
-            ?: throw IllegalStateException("Bundled stdlib source '$entry' is missing")
+            ?: throw IllegalStateException("Bundled stdlib $kind '$entry' is missing")
         return stream.use { input -> input.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF") }
     }
 }

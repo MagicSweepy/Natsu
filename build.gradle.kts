@@ -29,6 +29,7 @@ extensions.configure<JavaPluginExtension> {
 
 dependencies {
     implementation(libs.asm)
+    implementation(libs.tomlj)
     implementation(libs.opkode.core)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)

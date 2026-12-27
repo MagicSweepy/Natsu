@@ -8,6 +8,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiReference
 import com.intellij.psi.PsiReferenceBase
+import com.intellij.psi.search.SearchScope
 import com.intellij.refactoring.listeners.RefactoringElementListener
 import com.intellij.refactoring.rename.RenamePsiElementProcessor
 import com.intellij.usageView.UsageInfo
@@ -48,7 +49,9 @@ class NatsuRenamePsiElementProcessor : RenamePsiElementProcessor() {
         }
     }
 
-    override fun findReferences(element: PsiElement): Collection<PsiReference> {
+    override fun findReferences(element: PsiElement,
+                                searchScope: SearchScope,
+                                searchInCommentsAndStrings: Boolean): Collection<PsiReference> {
         val target = NatsuTargetResolver.resolve(element) ?: return emptyList()
         if (target.definition.file.startsWith("stdlib/")) return emptyList()
         return NatsuProject.usages(NatsuIdeService(), target).mapNotNull { usage ->

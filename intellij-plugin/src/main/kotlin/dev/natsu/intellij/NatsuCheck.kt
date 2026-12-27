@@ -6,7 +6,9 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 internal object NatsuCheck {
-    private data class Entry(val textHash: Int, val diagnostics: List<NatsuDiagnostic>)
+    private data class CacheKey(val textHash: Int, val moduleVersion: Long)
+
+    private data class Entry(val key: CacheKey, val diagnostics: List<NatsuDiagnostic>)
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
@@ -17,12 +19,12 @@ internal object NatsuCheck {
         diagnosticsOverride?.let { return it(file) }
         val virtualFile = file.virtualFile ?: return emptyList()
         val path = virtualFile.path
-        val textHash = file.text.hashCode()
+        val key = CacheKey(file.text.hashCode(), NatsuLoad.moduleVersion(file))
         cache[path]?.let { entry ->
-            if (entry.textHash == textHash) return entry.diagnostics
+            if (entry.key == key) return entry.diagnostics
         }
         val result = run(file)
-        cache[path] = Entry(textHash, result)
+        cache[path] = Entry(key, result)
         return result
     }
 

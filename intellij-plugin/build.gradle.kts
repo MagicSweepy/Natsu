@@ -44,6 +44,15 @@ intellijPlatform {
             sinceBuild = "233"
         }
     }
+    pluginVerification {
+        ides {
+            if (localPlatform != null) {
+                local(localPlatform)
+            } else {
+                recommended()
+            }
+        }
+    }
 }
 
 extensions.configure<JavaPluginExtension> {
