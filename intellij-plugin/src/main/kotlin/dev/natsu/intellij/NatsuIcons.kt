@@ -16,9 +16,19 @@ object NatsuIcons {
         NatsuSymbolIcon(baseFor(kind), badge)
     }
 
+    private val filesWithExpose: Map<IdeSymbolKind, Icon> = mapOf(
+        IdeSymbolKind.CLASS to NatsuSymbolIcon(custom("class_expose"), badge),
+        IdeSymbolKind.TRAIT to NatsuSymbolIcon(custom("trait_expose"), badge),
+        IdeSymbolKind.OBJECT to NatsuSymbolIcon(custom("object_expose"), badge),
+        IdeSymbolKind.ENUM to NatsuSymbolIcon(custom("enum_expose"), badge),
+        IdeSymbolKind.EFFECT to NatsuSymbolIcon(custom("effect_expose"), badge),
+    )
+
     fun forKind(kind: IdeSymbolKind): Icon = icons.getValue(kind)
 
     fun forFile(): Icon = fileIcon
+
+    fun forFileWithExpose(kind: IdeSymbolKind): Icon = filesWithExpose.getValue(kind)
 
     private fun baseFor(kind: IdeSymbolKind): Icon = when (kind) {
         IdeSymbolKind.NAMESPACE -> AllIcons.Nodes.Package

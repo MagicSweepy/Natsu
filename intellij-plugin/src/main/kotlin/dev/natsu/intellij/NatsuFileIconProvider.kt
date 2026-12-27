@@ -4,6 +4,7 @@ import com.intellij.ide.FileIconProvider
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import dev.natsu.ide.IdeSymbol
 import dev.natsu.ide.IdeSymbolKind
 import dev.natsu.ide.NatsuIdeService
 import dev.natsu.source.SourceFile
@@ -27,27 +28,36 @@ class NatsuFileIconProvider : FileIconProvider {
         } catch (_: Exception) {
             return null
         }
-        val baseName = file.nameWithoutExtension
-        val kind = try {
+        val symbols = try {
             NatsuIdeService().documentSymbols(SourceFile(file.name, text))
-                .firstOrNull { it.kind in PRIMARY_KINDS && it.name.equals(baseName, ignoreCase = true) }
-                ?.kind
         } catch (_: Exception) {
-            null
+            return null
         }
-        return kind?.let(NatsuIcons::forKind)
+        return iconFor(symbols)
+    }
+
+    private fun iconFor(symbols: List<IdeSymbol>): Icon? {
+        val types = symbols.filter { it.kind in TYPE_KINDS }
+        val exposes = symbols.filter { it.kind == IdeSymbolKind.EXPOSE }
+        return when {
+            types.size >= 2 -> null
+            types.size == 1 && exposes.isNotEmpty() -> NatsuIcons.forFileWithExpose(types[0].kind)
+            types.size == 1 -> NatsuIcons.forKind(types[0].kind)
+            exposes.isNotEmpty() -> NatsuIcons.forKind(IdeSymbolKind.EXPOSE)
+            else -> symbols.firstOrNull { it.kind == IdeSymbolKind.FUNCTION || it.kind == IdeSymbolKind.VALUE }
+                ?.let { NatsuIcons.forKind(it.kind) }
+        }
     }
 
     private data class CachedIcon(val stamp: Long, val icon: Icon?)
 
     companion object {
-        private val PRIMARY_KINDS = setOf(
+        private val TYPE_KINDS = setOf(
             IdeSymbolKind.CLASS,
             IdeSymbolKind.TRAIT,
             IdeSymbolKind.OBJECT,
             IdeSymbolKind.ENUM,
             IdeSymbolKind.EFFECT,
-            IdeSymbolKind.EXPOSE,
         )
 
         private val cache = ConcurrentHashMap<String, CachedIcon>()
