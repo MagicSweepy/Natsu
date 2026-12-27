@@ -48,6 +48,22 @@ class NatsuIconTest : BasePlatformTestCase() {
         }
     }
 
+    fun testGutterKindIconsAreFourteen() {
+        IdeSymbolKind.values().forEach { kind ->
+            val icon = NatsuIcons.forGutterKind(kind)
+            assertEquals("$kind width", 14, icon.iconWidth)
+            assertEquals("$kind height", 14, icon.iconHeight)
+            assertNotSame("$kind badge", NatsuIcons.forKind(kind), icon)
+        }
+    }
+
+    fun testGutterIconsDoNotOverlayTheNatsuBadge() {
+        assertSame(AllIcons.Nodes.Class, NatsuIcons.forGutter(IdeSymbolKind.CLASS))
+        assertSame(AllIcons.Nodes.Function, NatsuIcons.forGutter(IdeSymbolKind.FUNCTION))
+        assertNotSame(NatsuIcons.forKind(IdeSymbolKind.CLASS), NatsuIcons.forGutter(IdeSymbolKind.CLASS))
+        assertNotSame(NatsuIcons.forKind(IdeSymbolKind.FUNCTION), NatsuIcons.forGutter(IdeSymbolKind.FUNCTION))
+    }
+
     fun testFileIconProviderIsRegistered() {
         assertTrue(FileIconProvider.EP_NAME.extensionList.any { it is NatsuFileIconProvider })
     }

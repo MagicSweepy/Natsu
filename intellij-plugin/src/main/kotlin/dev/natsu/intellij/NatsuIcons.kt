@@ -5,6 +5,8 @@ import com.intellij.openapi.util.IconLoader
 import dev.natsu.ide.IdeSymbolKind
 import java.awt.Component
 import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
 import javax.swing.Icon
 
 object NatsuIcons {
@@ -15,6 +17,12 @@ object NatsuIcons {
     private val icons: Map<IdeSymbolKind, Icon> = IdeSymbolKind.values().associateWith { kind ->
         NatsuSymbolIcon(baseFor(kind), badge)
     }
+
+    private val gutterIcons: Map<IdeSymbolKind, Icon> =
+        IdeSymbolKind.values().associateWith(::baseFor)
+
+    private val gutterKindIcons: Map<IdeSymbolKind, Icon> =
+        gutterIcons.mapValues { (_, icon) -> NatsuScaledIcon(icon, 14) }
 
     private val filesWithExpose: Map<IdeSymbolKind, Icon> = mapOf(
         IdeSymbolKind.CLASS to NatsuSymbolIcon(custom("class_expose"), badge),
@@ -30,8 +38,37 @@ object NatsuIcons {
 
     fun forFileWithExpose(kind: IdeSymbolKind): Icon = filesWithExpose.getValue(kind)
 
-    fun forKindWithExpose(kind: IdeSymbolKind): Icon =
-        filesWithExpose[kind] ?: forKind(kind)
+    fun forGutter(kind: IdeSymbolKind): Icon = gutterIcons.getValue(kind)
+
+    fun forGutterKind(kind: IdeSymbolKind): Icon = gutterKindIcons.getValue(kind)
+
+    private class NatsuScaledIcon(private val base: Icon, private val size: Int) : Icon {
+        override fun getIconWidth(): Int = size
+
+        override fun getIconHeight(): Int = size
+
+        override fun paintIcon(component: Component?, g: Graphics, x: Int, y: Int) {
+            val graphics = g.create() as Graphics2D
+            try {
+                graphics.setRenderingHint(
+                    RenderingHints.KEY_ANTIALIASING,
+                    RenderingHints.VALUE_ANTIALIAS_ON,
+                )
+                graphics.setRenderingHint(
+                    RenderingHints.KEY_INTERPOLATION,
+                    RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                )
+                graphics.translate(x, y)
+                graphics.scale(
+                    size.toDouble() / base.iconWidth,
+                    size.toDouble() / base.iconHeight,
+                )
+                base.paintIcon(component, graphics, 0, 0)
+            } finally {
+                graphics.dispose()
+            }
+        }
+    }
 
     private fun baseFor(kind: IdeSymbolKind): Icon = when (kind) {
         IdeSymbolKind.NAMESPACE -> AllIcons.Nodes.Package

@@ -22,7 +22,7 @@
                     implementationClass="dev.natsu.intellij.NatsuFormattingModelBuilder"/>
     <postFormatProcessor implementation="dev.natsu.intellij.NatsuPostFormatProcessor"/>
     <codeInsight.lineMarkerProvider language="Natsu"
-                                    implementationClass="dev.natsu.intellij.NatsuLineMarkerProvider"/>
+                                    implementationClass="dev.natsu.intellij.NatsuDeclarationLineMarkerProvider"/>
     <lang.foldingBuilder language="Natsu"
                          implementationClass="dev.natsu.intellij.NatsuFoldingBuilder"/>
     <fileIconProvider implementation="dev.natsu.intellij.NatsuFileIconProvider"/>
