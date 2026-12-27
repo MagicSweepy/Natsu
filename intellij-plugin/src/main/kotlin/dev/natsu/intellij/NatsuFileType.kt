@@ -1,7 +1,7 @@
 package dev.natsu.intellij
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.fileTypes.LanguageFileType
+import com.intellij.openapi.util.IconLoader
 import javax.swing.Icon
 
 object NatsuFileType : LanguageFileType(NatsuLanguage) {
@@ -11,5 +11,5 @@ object NatsuFileType : LanguageFileType(NatsuLanguage) {
 
     override fun getDefaultExtension(): String = "nat"
 
-    override fun getIcon(): Icon = AllIcons.FileTypes.Text
+    override fun getIcon(): Icon = IconLoader.getIcon("/icons/natsu.svg", NatsuFileType::class.java)
 }

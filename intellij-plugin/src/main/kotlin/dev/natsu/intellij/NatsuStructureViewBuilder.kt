@@ -39,7 +39,7 @@ private class NatsuRootStructureElement(private val file: PsiFile,
     override fun getPresentation(): ItemPresentation = object : ItemPresentation {
         override fun getPresentableText(): String = file.name
         override fun getLocationString(): String? = null
-        override fun getIcon(unused: Boolean): Icon = AllIcons.FileTypes.Text
+        override fun getIcon(unused: Boolean): Icon = NatsuFileType.icon
     }
 
     override fun getChildren(): Array<TreeElement> =
