@@ -39,8 +39,16 @@ class ASTDumper {
         val signature = buildString {
             append(modifiersText(decl.modifiers))
             append("def ")
-            append(decl.name)
-            append(typeParamsText(decl.typeParams))
+            if (decl.receiverType != null) {
+                append(typeParamsText(decl.typeParams))
+                append(' ')
+                append(typeText(decl.receiverType))
+                append('.')
+                append(decl.name)
+            } else {
+                append(decl.name)
+                append(typeParamsText(decl.typeParams))
+            }
             append(paramsText(decl.params))
             decl.returnType?.let { append(": ").append(typeText(it)) }
             decl.effect?.let { append(' ').append(effectText(it)) }

@@ -125,6 +125,7 @@ object NatsuFormatter {
 
     fun needsSpace(left: String, right: String): Boolean {
         if (left.isEmpty() || right.isEmpty()) return false
+        if (left == "def" && right == "[") return true
         if (left == "(" || left == "[" || left == "." || left == "@" || left == "::") return false
         if (right == ")" || right == "]" || right == "}" || right == "," || right == ";" ||
             right == "." || right == ":" || right == "::" || right == "["

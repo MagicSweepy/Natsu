@@ -14,6 +14,7 @@ data class FunctionDecl(val modifiers: Modifiers,
                         val returnType: TypeAST?,
                         val effect: EffectAnnotation?,
                         val body: Expr?,
+                        val receiverType: TypeAST?,
                         override val span: Span) : Decl
 
 data class LetDecl(val modifiers: Modifiers,

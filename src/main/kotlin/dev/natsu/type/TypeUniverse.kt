@@ -28,6 +28,8 @@ import dev.natsu.syntax.TypeParam
 import dev.natsu.syntax.VariablePattern
 import java.util.IdentityHashMap
 
+data class VisibleExtension(val symbol: Symbol, val scheme: Scheme)
+
 class TypeUniverse(val moduleScope: ModuleScope,
                    private val modules: ModuleTable,
                    private val diagnostics: DiagnosticPool,
@@ -66,6 +68,35 @@ class TypeUniverse(val moduleScope: ModuleScope,
     }
 
     fun signatureOf(decl: FunctionDecl): FunctionSignature? = signatureIndex[decl]
+
+    fun allVisibleExtensions(): List<VisibleExtension> {
+        val names = linkedSetOf<String>()
+        moduleScope.values.lookupLocalAll().filter { it.isExtension }.forEach { names.add(it.name) }
+        moduleScope.imports.allValues().filter { it.isExtension }.forEach { names.add(it.name) }
+        return names.flatMap { visibleExtensions(it) }
+    }
+
+    fun visibleExtensions(name: String): List<VisibleExtension> {
+        val own = moduleScope.values.lookupLocal(name)
+        if (own != null && own.isExtension) {
+            val declaration = moduleScope.module.declarations
+                .filterIsInstance<FunctionDecl>()
+                .firstOrNull { it.name == name && it.receiverType != null }
+                ?: return emptyList()
+            val scheme = signatureOf(declaration)?.scheme ?: return emptyList()
+            return listOf(VisibleExtension(own, scheme))
+        }
+        return moduleScope.imports.values(name)
+            .filter { it.isExtension }
+            .mapNotNull { symbol ->
+                val module = modules.find(symbol.namespace) ?: return@mapNotNull null
+                val declaration = module.module.declarations
+                    .filterIsInstance<FunctionDecl>()
+                    .firstOrNull { it.name == symbol.name && it.receiverType != null }
+                    ?: return@mapNotNull null
+                VisibleExtension(symbol, importedFunctionScheme(declaration, symbol.namespace))
+            }
+    }
 
     fun isCached(decl: FunctionDecl): Boolean = decl in reusedSignatures
 
@@ -599,20 +630,22 @@ class TypeUniverse(val moduleScope: ModuleScope,
             val type = scheme.type as TFun
             reusedSignatures.add(decl)
             val signature = FunctionSignature(decl, typeParams, classParams, type.params, type.result, type.row, type,
-                                              scheme, scope, owner, isMethod)
+                                              scheme, scope, owner, isMethod, cached.receiverType)
             signatures.add(signature)
             signatureIndex[decl] = signature
             signatureNames[key] = signature
             return signature
         }
         val rows = RowScope(fresh, null)
+        val receiverType = decl.receiverType?.let { resolve(it, scope, rows) }
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
         val row = decl.effect?.let { resolveEffect(it, scope, rows) }
             ?: if (decl.body == null) ClosedRow(emptySet()) else fresh.rowVar(1)
-        val type = TFun(paramTypes, resultType, row)
+        val type = TFun(listOfNotNull(receiverType) + paramTypes, resultType, row)
         val scheme = Scheme(classParams + typeParams, rows.variables(), type)
-        val signature = FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, scope, owner, isMethod)
+        val signature = FunctionSignature(decl, typeParams, classParams, paramTypes, resultType, row, type, scheme, scope, owner,
+                                          isMethod, receiverType)
         signatures.add(signature)
         signatureIndex[decl] = signature
         signatureNames[signatureKey(owner, decl.name)] = signature
@@ -679,8 +712,10 @@ class TypeUniverse(val moduleScope: ModuleScope,
             when (decl) {
                 is FunctionDecl -> {
                     val signature = buildSignature(decl, TypeScope(null), emptyList(), null, isMethod = false)
-                    globalEnv.define(decl.name, ValueInfo(signature.scheme))
-                    byNameParameters[qualify(moduleScope.namespace, decl.name)] = decl.params.map { it.type is dev.natsu.syntax.ByNeedTypeAST }
+                    if (decl.receiverType == null) {
+                        globalEnv.define(decl.name, ValueInfo(signature.scheme))
+                    }
+                    byNameParameters[qualify(moduleScope.namespace, decl.name)] = parameterFlags(decl)
                 }
                 is LetDecl      -> buildLet(decl)
                 is ExposeDecl   -> Unit
@@ -730,6 +765,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun defineImportedValues() {
         moduleScope.imports.allValues().forEach { symbol ->
+            if (symbol.isExtension)
+                return@forEach
             if (globalEnv.lookup(symbol.name) != null)
                 return@forEach
             val scheme = importedValueScheme(symbol) ?: importedTypeValueScheme(symbol)
@@ -780,18 +817,23 @@ class TypeUniverse(val moduleScope: ModuleScope,
 
     private fun importedFunctionScheme(decl: FunctionDecl, namespace: String): Scheme {
         val (params, scope) = typeParameters(decl.typeParams)
-        byNameParameters[qualify(namespace, decl.name)] = decl.params.map { it.type is dev.natsu.syntax.ByNeedTypeAST }
+        byNameParameters[qualify(namespace, decl.name)] = parameterFlags(decl)
         importedSignatures[decl]?.let { imported ->
             return importedScheme(imported, emptyList(), params)
         }
         val rows = RowScope(fresh, null)
+        val receiverType = decl.receiverType?.let { resolve(it, scope, rows) }
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val resultType = decl.returnType?.let { resolve(it, scope, rows) } ?: fresh.typeVar(1)
         val row = decl.effect?.let { resolveEffect(it, scope, rows) } ?: ClosedRow(emptySet())
-        val type = TFun(paramTypes, resultType, row)
+        val type = TFun(listOfNotNull(receiverType) + paramTypes, resultType, row)
         markImportedPayloads(type)
         return Scheme(params, rows.variables(), type)
     }
+
+    private fun parameterFlags(decl: FunctionDecl): List<Boolean> =
+        (if (decl.receiverType != null) listOf(false) else emptyList()) +
+            decl.params.map { it.type is dev.natsu.syntax.ByNeedTypeAST }
 
     private fun qualify(namespace: String, name: String): String =
         if (namespace.isEmpty()) name else "$namespace#$name"

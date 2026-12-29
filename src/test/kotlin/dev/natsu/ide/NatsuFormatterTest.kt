@@ -27,6 +27,16 @@ class NatsuFormatterTest {
     }
 
     @Test
+    fun `formats extension declarations`() {
+        val input = "namespace app\n\ndef [A] Box[A].unwrap():A=self\n"
+        val expected = "namespace app\n\ndef [A] Box[A].unwrap(): A = self\n"
+        val formatted = NatsuFormatter.format(input)
+
+        assertEquals(expected, formatted)
+        assertEquals(formatted, NatsuFormatter.format(formatted))
+    }
+
+    @Test
     fun `preserves comment and string lines`() {
         val input = "namespace app\n\n// keep  spaces\ndef main(): String = \"a  b\"\n"
         assertEquals(input, NatsuFormatter.format(input))

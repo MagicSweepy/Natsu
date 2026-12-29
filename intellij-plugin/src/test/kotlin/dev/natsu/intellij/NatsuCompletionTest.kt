@@ -43,6 +43,26 @@ class NatsuCompletionTest : BasePlatformTestCase() {
         assertTrue("count in $strings", "count" in strings)
     }
 
+    fun testExtensionMethodsAreSuggested() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                def String.exclaim(): String = self + "!"
+
+                def main(): Unit = {
+                  let text = "hi"
+                  text.<caret>
+                }
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("exclaim in $strings", "exclaim" in strings)
+    }
+
     fun testMemberSymbolsAreSuggested() {
         myFixture.configureByText(
             "test.nat",

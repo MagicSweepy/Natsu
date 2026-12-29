@@ -25,6 +25,7 @@ object TypeCheck {
                                checker.localExposeParameters,
                                universe,
                                universe.exportedSignatures(),
-                               checker.memberReferences)
+                               checker.memberReferences,
+                               checker.extensionSelections)
     }
 }

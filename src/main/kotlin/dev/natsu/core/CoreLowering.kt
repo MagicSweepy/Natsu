@@ -148,13 +148,20 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val body = declaration.body ?: throw unsupported(declaration, "function without body in core lowering")
         val signature = universe.signatureOf(declaration)
             ?: throw unsupported(declaration, "missing function signature in core lowering")
+        val receiverType = declaration.receiverType?.let {
+            signature.receiverType ?: throw unsupported(declaration, "missing receiver type in core lowering")
+        }
+        val params = listOfNotNull(receiverType?.let { CParam("self", it, false) }) +
+            parameters(declaration.params, signature.paramTypes)
+        val bodyEnv = (if (receiverType != null) mapOf("self" to Local.Plain("self")) else emptyMap()) +
+            parametersEnv(declaration.params)
         return CFunction(globalValue(declaration.name),
                          signature.typeParams,
                          signature.scheme.rowVars,
-                         parameters(declaration.params, signature.paramTypes),
+                         params,
                          signature.resultType,
                          signature.row,
-                         lower(body, parametersEnv(declaration.params)),
+                         lower(body, bodyEnv),
                          declaration.span,
                          declaration.modifiers.isTailrec)
     }
@@ -471,6 +478,24 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerCall(expression: CallExpr, env: Map<String, Local>): CExpr {
         val builder = Builder(env)
         val callee = expression.callee
+        val extensionField = callee as? FieldAccessExpr
+        val extension = extensionField?.let { checked.extensionSelections[it] }
+        if (extension != null) {
+            val receiver = extensionField.receiver
+            val targetName = qualify(extension.symbol.namespace, extension.symbol.name)
+            val target = CVarAtom(targetName, extension.type, callee.span)
+            val flags = universe.byNameParameters[targetName]
+                ?: (listOf(false) + List(expression.arguments.size) { false })
+            val arguments = arrayListOf<CArgument>(CStrictArgument(builder.atom(receiver)))
+            expression.arguments.forEachIndexed { index, argument ->
+                if (flags.getOrNull(index + 1) == true) {
+                    arguments.add(CDeferredArgument(lower(argument.value, env)))
+                } else {
+                    arguments.add(CStrictArgument(builder.atom(argument.value)))
+                }
+            }
+            return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+        }
         val method = (callee as? VariableExpr)?.let { env[it.name] as? Local.Method }
         val target = if (callee is VariableExpr && method != null) {
             builder.atom(CSelect(CSelfAtom(method.receiver, callee.span),

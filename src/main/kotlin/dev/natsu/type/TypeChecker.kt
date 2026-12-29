@@ -93,6 +93,9 @@ class TypeChecker(private val universe: TypeUniverse,
     private val memberReferenceList = arrayListOf<Reference>()
     val memberReferences: List<Reference>
         get() = memberReferenceList
+    private val extensionSelectionMap = IdentityHashMap<FieldAccessExpr, ExtensionSelection>()
+    val extensionSelections: Map<FieldAccessExpr, ExtensionSelection>
+        get() = extensionSelectionMap
 
     fun check(): Map<String, Type> {
         checkTopLevel()
@@ -209,6 +212,9 @@ class TypeChecker(private val universe: TypeUniverse,
     private fun checkFunctionBody(signature: FunctionSignature, enclosing: TypeEnv, bodyLevel: Int) {
         val body = signature.decl.body ?: return
         val functionEnv = enclosing.child()
+        signature.receiverType?.let { type ->
+            functionEnv.define("self", ValueInfo(mono(type)))
+        }
         signature.paramTypes.forEachIndexed { index, type ->
             functionEnv.define(signature.decl.params[index].name, ValueInfo(mono(type)))
         }
@@ -950,13 +956,13 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-    private fun infer(expression: Expr, env: TypeEnv, level: Int): Inferred {
-        val result = inferExpression(expression, env, level)
+    private fun infer(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean = false): Inferred {
+        val result = inferExpression(expression, env, level, allowExtension)
         expressionTypeMap[expression] = result.type
         return result
     }
 
-    private fun inferExpression(expression: Expr, env: TypeEnv, level: Int): Inferred = when (expression) {
+    private fun inferExpression(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean): Inferred = when (expression) {
         is IntLiteralExpr    -> Inferred(TConst("Int"), emptyRow())
         is FloatLiteralExpr  -> Inferred(TConst("Double"), emptyRow())
         is BoolLiteralExpr   -> Inferred(TConst("Bool"), emptyRow())
@@ -965,7 +971,7 @@ class TypeChecker(private val universe: TypeUniverse,
         is StringLiteralExpr -> inferString(expression, env, level)
         is VariableExpr      -> inferVariable(expression, env, level)
         is SuperExpr         -> inferSuper(expression)
-        is FieldAccessExpr   -> inferFieldAccess(expression, env, level)
+        is FieldAccessExpr   -> inferFieldAccess(expression, env, level, allowExtension)
         is CallExpr          -> inferCall(expression, env, level)
         is UnaryExpr         -> inferUnary(expression, env, level)
         is BinaryExpr        -> inferBinary(expression, env, level)
@@ -1024,7 +1030,7 @@ class TypeChecker(private val universe: TypeUniverse,
         return Inferred(fresh.typeVar(level), emptyRow())
     }
 
-    private fun inferFieldAccess(expression: FieldAccessExpr, env: TypeEnv, level: Int): Inferred {
+    private fun inferFieldAccess(expression: FieldAccessExpr, env: TypeEnv, level: Int, allowExtension: Boolean = false): Inferred {
         val qualified = universe.moduleScope.qualifiedAccess[expression]
         if (qualified != null) {
             val scheme = universe.moduleValue(qualified.namespace, qualified.name)
@@ -1057,6 +1063,9 @@ class TypeChecker(private val universe: TypeUniverse,
         val owner = ownerName(target.type)
         val memberName = memberSpan(expression.span, expression.name)
         if (member == null) {
+            if (allowExtension) {
+                inferExtensionAccess(expression, target, level)?.let { return it }
+            }
             diagnostics.error(
                 "Type ${TypePrinter.print(target.type)} has no member '${expression.name}'",
                 memberName,
@@ -1071,6 +1080,32 @@ class TypeChecker(private val universe: TypeUniverse,
             }
         }
         return Inferred(member, target.row)
+    }
+
+    private fun inferExtensionAccess(expression: FieldAccessExpr, receiver: Inferred, level: Int): Inferred? {
+        val candidates = universe.visibleExtensions(expression.name)
+        if (candidates.isEmpty())
+            return null
+        val memberName = memberSpan(expression.span, expression.name)
+        if (candidates.size > 1) {
+            diagnostics.error("Ambiguous extension '${expression.name}'", memberName, code = "ambiguous-extension")
+        }
+        val candidate = candidates.first()
+        val function = instantiate(candidate.scheme, level) as? TFun
+        if (function == null) {
+            diagnostics.error("Extension '${expression.name}' is not a function", memberName)
+            return null
+        }
+        val receiverType = function.params.firstOrNull()
+        if (receiverType == null) {
+            diagnostics.error("Extension '${expression.name}' has no receiver", memberName)
+            return null
+        }
+        unifyAt(receiverType, receiver.type, expression.receiver.span)
+        val bound = TFun(function.params.drop(1), function.result, function.row)
+        extensionSelectionMap[expression] = ExtensionSelection(candidate.symbol, function)
+        memberReferenceList.add(Reference(universe.moduleScope.file, memberName, candidate.symbol))
+        return Inferred(bound, receiver.row)
     }
 
     private fun staticObjectMember(info: ObjectInfo, name: String, span: Span): Inferred {
@@ -1108,7 +1143,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val previousCallee = calleePosition
         if (callee is VariableExpr)
             calleePosition = true
-        val calleeType = infer(callee, env, level)
+        val calleeType = infer(callee, env, level, allowExtension = callee is FieldAccessExpr)
         calleePosition = previousCallee
         if (isNothing(calleeType.type)) {
             val rows = arrayListOf(calleeType.row)

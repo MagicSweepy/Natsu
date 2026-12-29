@@ -111,7 +111,7 @@ class Parser(private val source: SourceFile,
     }
 
     private fun parseDeclarationAfterModifiers(modifiers: Modifiers, topLevel: Boolean): Decl = when {
-        atKeyword("def")    -> parseFunction(modifiers)
+        atKeyword("def")    -> parseFunction(modifiers, topLevel)
         atKeyword("let")    -> parseLet(modifiers, topLevel)
         atKeyword("effect") -> {
             if (!topLevel) {
@@ -213,13 +213,38 @@ class Parser(private val source: SourceFile,
         return Modifiers(visibility, isAbstract, isOpen, isOverride, isLazy, isTailrec, Span(start, end))
     }
 
-    private fun parseFunction(modifiers: Modifiers): FunctionDecl {
+    private fun parseFunction(modifiers: Modifiers, topLevel: Boolean): FunctionDecl {
         if (modifiers.isLazy) {
             diagnostics.error("Lazy is only valid on let bindings", modifiers.span)
         }
         val start = expectKeyword("def").span.start
-        val name = expectIdentifier("function name").text
-        val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
+        var typeParams: List<TypeParam> = emptyList()
+        var receiverType: TypeAST? = null
+        val name: String
+        when {
+            at(TokenKind.LBRACKET) -> {
+                typeParams = parseTypeParams()
+                val head = parseExtensionHead()
+                receiverType = head.receiver
+                name = head.name
+                if (!topLevel) {
+                    diagnostics.error("Local extension functions are not supported yet", Span(start, lastConsumedEnd()))
+                }
+            }
+            hasTopLevelDotBeforeParameterList() -> {
+                val head = parseExtensionHead()
+                receiverType = head.receiver
+                name = head.name
+                if (!topLevel) {
+                    diagnostics.error("Local extension functions are not supported yet", Span(start, lastConsumedEnd()))
+                }
+            }
+            else -> {
+                name = expectIdentifier("function name").text
+                if (at(TokenKind.LBRACKET))
+                    typeParams = parseTypeParams()
+            }
+        }
         val params = parseParameterList(isConstructor = false)
 
         var returnType: TypeAST? = null
@@ -237,7 +262,60 @@ class Parser(private val source: SourceFile,
             at(TokenKind.LBRACE)   -> body = parseBlock()
         }
 
-        return FunctionDecl(modifiers, name, typeParams, params, returnType, effect, body, Span(start, lastConsumedEnd()))
+        return FunctionDecl(modifiers, name, typeParams, params, returnType, effect, body, receiverType, Span(start, lastConsumedEnd()))
+    }
+
+    private fun hasTopLevelDotBeforeParameterList(): Boolean {
+        var lookahead = index
+        var brackets = 0
+        while (lookahead < tokens.size) {
+            when (tokens[lookahead].kind) {
+                TokenKind.LBRACKET -> brackets++
+                TokenKind.RBRACKET -> if (brackets > 0) brackets--
+                TokenKind.DOT      -> if (brackets == 0) return true
+                TokenKind.LPAREN   -> if (brackets == 0) return false
+                TokenKind.EOF      -> return false
+                else               -> Unit
+            }
+            lookahead++
+        }
+        return false
+    }
+
+    private data class ExtensionHead(val receiver: NamedTypeAST, val name: String)
+
+    private fun parseExtensionHead(): ExtensionHead {
+        val start = current().span.start
+        val segments = arrayListOf<Pair<Token, List<TypeAST>>>()
+        if (!at(TokenKind.IDENTIFIER))
+            fail(current(), "Expected extension receiver type")
+        var segment = expectIdentifier("extension receiver type")
+        var arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
+        segments.add(segment to arguments)
+        while (match(TokenKind.DOT)) {
+            segment = expectIdentifier("function name")
+            arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
+            segments.add(segment to arguments)
+        }
+        if (segments.size < 2)
+            fail(segments.last().first, "Expected '.' and function name after extension receiver type")
+        val method = segments.last()
+        if (method.second.isNotEmpty())
+            diagnostics.error("Extension type parameters must be declared after 'def'", method.first.span)
+        val receiverSegments = segments.dropLast(1)
+        receiverSegments.dropLast(1).forEach { (token, args) ->
+            if (args.isNotEmpty())
+                diagnostics.error("Type arguments are only allowed on the receiver type itself", token.span)
+        }
+        val lastReceiver = receiverSegments.last()
+        val receiverEnd = lastReceiver.second.lastOrNull()?.span?.end ?: lastReceiver.first.span.end
+        val receiverSpan = Span(start, receiverEnd)
+        val receiver = NamedTypeAST(
+            QualifiedName(receiverSegments.map { it.first.text }, receiverSpan),
+            lastReceiver.second,
+            receiverSpan,
+        )
+        return ExtensionHead(receiver, method.first.text)
     }
 
     private fun parseParameterList(isConstructor: Boolean): List<Parameter> {
@@ -572,7 +650,7 @@ class Parser(private val source: SourceFile,
     private fun parseEnumMember(): Decl {
         val modifiers = parseModifiers()
         return when {
-            atKeyword("def") -> parseFunction(modifiers)
+            atKeyword("def") -> parseFunction(modifiers, topLevel = false)
             atKeyword("let") -> parseLet(modifiers, topLevel = false)
             else             -> fail(current(), "Enum bodies currently support only case/def/let")
         }
@@ -712,7 +790,7 @@ class Parser(private val source: SourceFile,
             try {
                 val modifiers = parseModifiers()
                 when {
-                    atKeyword("def")                   -> members.add(parseFunction(modifiers))
+                    atKeyword("def")                   -> members.add(parseFunction(modifiers, topLevel = false))
                     atKeyword("let")                   -> members.add(parseLet(modifiers, topLevel = false))
                     atKeyword("object") && allowObject -> members.add(parseObject(modifiers))
                     else                               -> fail(current(), "Member blocks currently support only def/let")

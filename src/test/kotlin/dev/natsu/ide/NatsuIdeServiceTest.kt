@@ -76,6 +76,19 @@ class NatsuIdeServiceTest {
     }
 
     @Test
+    fun `lists implicit self in extension completions`() {
+        val text = """
+            namespace app
+
+            def String.exclaim(): String = se
+        """.trimIndent()
+        val source = SourceFile("app.nat", text)
+        val completions = NatsuIdeService().localCompletions(source, text.lastIndexOf("se") + 2)
+
+        assertTrue(completions.any { it.name == "self" && it.kind == IdeSymbolKind.PARAMETER })
+    }
+
+    @Test
     fun `lists local completions from enclosing scope`() {
         val text = """
             namespace app
@@ -444,6 +457,62 @@ class NatsuIdeServiceTest {
 
         assertTrue(completions.any { it.name == "get" })
         assertTrue(completions.any { it.name == "value" })
+    }
+
+    @Test
+    fun `lists extension methods in receiver completions`() {
+        val text = """
+            namespace app
+
+            def String.exclaim(): String = self + "!"
+
+            def main(): Unit = {
+              let text = "hi"
+              text.__member_probe__
+            }
+        """.trimIndent()
+        val source = SourceFile("app.nat", text)
+        val loaded = NatsuCompiler { namespace ->
+            if (namespace == "app") listOf(source) else emptyList()
+        }.load(source, keepTypeErrors = true)
+        val service = NatsuIdeService()
+        val completions = service.memberCompletions(loaded.root!!, text.indexOf("__member_probe__"))
+
+        assertTrue(completions.any { it.name == "exclaim" && it.kind == IdeSymbolKind.FUNCTION })
+        assertFalse(service.visibleSymbols(loaded.root!!).any { it.name == "exclaim" })
+    }
+
+    @Test
+    fun `lists imported extension methods in receiver completions`() {
+        val lib = SourceFile(
+            "lib.nat",
+            """
+                namespace lib
+
+                def String.exclaim(): String = self + "!"
+            """.trimIndent(),
+        )
+        val appText = """
+            namespace app
+
+            using lib.*
+
+            def main(): Unit = {
+              let text = "hi"
+              text.__member_probe__
+            }
+        """.trimIndent()
+        val app = SourceFile("app.nat", appText)
+        val loaded = NatsuCompiler { namespace ->
+            when (namespace) {
+                "lib" -> listOf(lib)
+                "app" -> listOf(app)
+                else -> emptyList()
+            }
+        }.load(app, keepTypeErrors = true)
+        val completions = NatsuIdeService().memberCompletions(loaded.root!!, appText.indexOf("__member_probe__"))
+
+        assertTrue(completions.any { it.name == "exclaim" && it.kind == IdeSymbolKind.FUNCTION })
     }
 
     @Test

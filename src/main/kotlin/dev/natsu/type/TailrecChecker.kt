@@ -122,9 +122,12 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
         when (expression) {
             is CallExpr          -> {
                 val callee = expression.callee
-                if (callee is VariableExpr && callee.name == name) {
+                if (isSelfCall(callee, name, decl)) {
                     if (!tail) {
                         diagnostics.error("tailrec call to '$name' is not in tail position", expression.span)
+                    }
+                    if (callee is FieldAccessExpr) {
+                        walk(callee.receiver, false, name, decl)
                     }
                     expression.arguments.forEach { walk(it.value, false, name, decl) }
                 } else {
@@ -181,6 +184,10 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
             else                 -> Unit
         }
     }
+
+    private fun isSelfCall(callee: Expr, name: String, decl: FunctionDecl): Boolean =
+        callee is VariableExpr && callee.name == name ||
+            (decl.receiverType != null && callee is FieldAccessExpr && callee.name == name)
 
     private fun scanLocalDeclaration(decl: Decl, name: String, owner: FunctionDecl) {
         when (decl) {

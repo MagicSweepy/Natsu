@@ -12,4 +12,5 @@ class FunctionSignature(val decl: FunctionDecl,
                         val scheme: Scheme,
                         val typeScope: TypeScope,
                         val owner: String?,
-                        val isMethod: Boolean)
+                        val isMethod: Boolean,
+                        val receiverType: Type? = null)

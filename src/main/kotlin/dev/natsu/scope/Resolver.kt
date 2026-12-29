@@ -208,7 +208,10 @@ class Resolver(private val source: SourceFile,
 
     private fun declare(decl: Decl, index: Int) {
         when (decl) {
-            is FunctionDecl -> defineValue(topLevel(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility))
+            is FunctionDecl -> defineValue(
+                topLevel(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility,
+                         isExtension = decl.receiverType != null),
+            )
             is LetDecl      -> {
                 if (decl.pattern != null) {
                     declareTopLevelPattern(decl.pattern, index, decl.modifiers.visibility)
@@ -265,11 +268,13 @@ class Resolver(private val source: SourceFile,
                          kind: SymbolKind,
                          span: Span,
                          visibility: Visibility = Visibility.PUBLIC,
-                         owner: String? = null): Symbol {
+                         owner: String? = null,
+                         isExtension: Boolean = false): Symbol {
         if (visibility == Visibility.PROTECTED) {
             diagnostics.error("Top-level declarations cannot be protected", span)
         }
-        return Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = true)
+        return Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = true,
+                      isExtension = isExtension)
     }
 
     private fun member(name: String,
@@ -482,11 +487,15 @@ class Resolver(private val source: SourceFile,
         val typeParams = extraTypes + decl.typeParams.map { it.name }
         val previousTypes = currentTypeParams
         currentTypeParams = typeParams
+        decl.receiverType?.let { resolveType(it, typeParams) }
         decl.params.forEach { resolveType(it.type, typeParams) }
         decl.returnType?.let { resolveType(it, typeParams) }
         decl.effect?.let { resolveEffectAnnotation(it, typeParams) }
 
         val scope = Scope(enclosing)
+        if (decl.receiverType != null) {
+            scope.define(Symbol("self", SymbolKind.PARAMETER, decl.span))
+        }
         decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
         decl.body?.let { resolveExpr(it, scope) }
         currentTypeParams = previousTypes
@@ -736,7 +745,16 @@ class Resolver(private val source: SourceFile,
         val module = modules.find(namespace) ?: return null
         val type = module.types.lookupLocal(name)
         val symbols = arrayListOf<Symbol>()
-        module.values.lookupLocal(name)?.let { symbols.add(it) }
+        val value = module.values.lookupLocal(name)
+        value?.let { symbols.add(it) }
+        if (value?.isExtension == true) {
+            val memberSpan = Span(
+                (span.end - name.length).coerceAtLeast(span.start),
+                span.end.coerceAtMost(source.text.length),
+            )
+            diagnostics.error("Extension function '$name' must be called with a receiver", memberSpan)
+            return QualifiedValue(namespace, name)
+        }
         type?.let { symbols.add(it) }
         if (type?.kind == SymbolKind.ENUM) {
             module.enumCases[name]?.let { symbols.addAll(it) }
@@ -938,6 +956,9 @@ class Resolver(private val source: SourceFile,
         if (local != null) {
             checkAccess(local, span)
             checkForwardReference(local, span)
+            if (local.isExtension) {
+                diagnostics.error("Extension function '${local.name}' must be called with a receiver", span)
+            }
             val target = if (local.file.isEmpty()) local.copy(file = file) else local
             references.add(Reference(file, span, target))
             return local
@@ -950,6 +971,9 @@ class Resolver(private val source: SourceFile,
         if (imported.size == 1) {
             val symbol = imported.first()
             checkAccess(symbol, span)
+            if (symbol.isExtension) {
+                diagnostics.error("Extension function '${symbol.name}' must be called with a receiver", span)
+            }
             references.add(Reference(file, span, symbol))
             return symbol
         }

@@ -10,6 +10,7 @@ import dev.natsu.syntax.Lexer
 import dev.natsu.syntax.TokenKind
 import dev.natsu.type.TApp
 import dev.natsu.type.TConst
+import dev.natsu.type.TFun
 import dev.natsu.type.Type
 import dev.natsu.type.TypeOps
 import dev.natsu.syntax.AssignExpr
@@ -107,7 +108,7 @@ class NatsuIdeService {
     }
 
     fun visibleSymbols(module: Frontend.LoadedModule): List<IdeCompletion> =
-        moduleSymbols(module).map { symbol ->
+        moduleSymbols(module).filterNot { it.isExtension }.map { symbol ->
             IdeCompletion(symbol.name, completionKind(symbol.kind), symbol.namespace.ifEmpty { null })
         }
 
@@ -127,9 +128,18 @@ class NatsuIdeService {
             ?: return emptyList()
         val receiverType = types[field.receiver] ?: return emptyList()
         val owner = ownerName(receiverType) ?: return emptyList()
-        return module.checked.universe.memberKinds(owner).map { member ->
-            IdeCompletion(member.name, completionKind(member.kind), owner)
+        val completions = LinkedHashMap<String, IdeCompletion>()
+        module.checked.universe.memberKinds(owner).forEach { member ->
+            completions[member.name] = IdeCompletion(member.name, completionKind(member.kind), owner)
         }
+        module.checked.universe.allVisibleExtensions().forEach { extension ->
+            val function = extension.scheme.type as? TFun ?: return@forEach
+            val receiver = function.params.firstOrNull() ?: return@forEach
+            if (ownerName(receiver) == owner) {
+                completions.putIfAbsent(extension.symbol.name, IdeCompletion(extension.symbol.name, IdeSymbolKind.FUNCTION, owner))
+            }
+        }
+        return completions.values.toList()
     }
 
     fun importCandidates(catalog: ModuleCatalog,
@@ -307,6 +317,9 @@ class NatsuIdeService {
                 when (declaration) {
                     is FunctionDecl -> {
                         declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        if (declaration.receiverType != null) {
+                            add("self", IdeSymbolKind.PARAMETER, declaration.span)
+                        }
                         declaration.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
                         declaration.body?.let { visitExpression(it) }
                     }

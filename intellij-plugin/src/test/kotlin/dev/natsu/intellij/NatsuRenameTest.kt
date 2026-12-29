@@ -109,6 +109,27 @@ class NatsuRenameTest : BasePlatformTestCase() {
         assertTrue(updated.contains("Math.double(2)"))
     }
 
+    fun testRenamesExtensionAndReceiverCall() {
+        val code = """
+            namespace app
+
+            def String.exclaim(): String = self + "!"
+
+            def main(): Unit @io = println("hi".exclaim())
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def String.exclaim") + "def String.".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "shout", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def String.shout"))
+        assertTrue(updated.contains("\"hi\".shout()"))
+    }
+
     fun testRenamesInstanceMemberAndUsage() {
         val code = """
             namespace app
