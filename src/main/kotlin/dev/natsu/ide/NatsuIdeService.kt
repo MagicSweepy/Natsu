@@ -380,6 +380,9 @@ class NatsuIdeService {
                         }
                     }
                     is LambdaExpr -> {
+                        if (expression.implicitParams) {
+                            add("it", IdeSymbolKind.PARAMETER, expression.span)
+                        }
                         expression.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
                         visitExpression(expression.body)
                     }

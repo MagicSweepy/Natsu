@@ -649,6 +649,9 @@ class Resolver(private val source: SourceFile,
             }
             is LambdaExpr       -> {
                 val inner = Scope(scope)
+                if (expression.implicitParams) {
+                    inner.define(Symbol("it", SymbolKind.PARAMETER, expression.span))
+                }
                 expression.params.forEach { inner.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
                 resolveExpr(expression.body, inner)
             }

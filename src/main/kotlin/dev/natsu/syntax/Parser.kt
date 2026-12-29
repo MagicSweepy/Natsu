@@ -809,9 +809,14 @@ class Parser(private val source: SourceFile,
 
     private fun parseBlock(): BlockExpr {
         val start = expect(TokenKind.LBRACE, "block '{'").span.start
+        val statements = parseBlockStatements()
+        expect(TokenKind.RBRACE, "block '}'")
+        return BlockExpr(statements, Span(start, lastConsumedEnd()))
+    }
+
+    private fun parseBlockStatements(): List<BlockStatement> {
         skipSeparators()
         val statements = arrayListOf<BlockStatement>()
-
         while (!at(TokenKind.RBRACE) && !at(TokenKind.EOF)) {
             val before = index
             try {
@@ -830,8 +835,61 @@ class Parser(private val source: SourceFile,
             }
             skipSeparators()
         }
-        expect(TokenKind.RBRACE, "block '}'")
-        return BlockExpr(statements, Span(start, lastConsumedEnd()))
+        return statements
+    }
+
+    private fun parseTrailingLambda(): LambdaExpr {
+        val start = expect(TokenKind.LBRACE, "lambda '{'").span.start
+        skipNewlines()
+        val explicit = looksLikeBraceLambdaParams()
+        val params = if (explicit) parseBraceLambdaParams() else emptyList()
+        if (explicit) {
+            skipNewlines()
+            expect(TokenKind.ARROW, "lambda '->'")
+            skipNewlines()
+        }
+        val statements = parseBlockStatements()
+        expect(TokenKind.RBRACE, "lambda '}'")
+        val end = lastConsumedEnd()
+        return LambdaExpr(params, BlockExpr(statements, Span(start, end)), Span(start, end), !explicit)
+    }
+
+    private fun looksLikeBraceLambdaParams(): Boolean {
+        var lookahead = index
+        while (lookahead < tokens.size) {
+            when (tokens[lookahead].kind) {
+                TokenKind.NEWLINE -> lookahead++
+                TokenKind.IDENTIFIER -> {
+                    lookahead++
+                    while (lookahead < tokens.size && tokens[lookahead].kind == TokenKind.NEWLINE) lookahead++
+                    val next = tokens.getOrNull(lookahead)?.kind
+                    when (next) {
+                        TokenKind.COMMA -> {
+                            lookahead++
+                            while (lookahead < tokens.size && tokens[lookahead].kind == TokenKind.NEWLINE) lookahead++
+                            if (tokens.getOrNull(lookahead)?.kind == TokenKind.ARROW) return true
+                        }
+                        TokenKind.ARROW  -> return true
+                        else             -> return false
+                    }
+                }
+                else -> return false
+            }
+        }
+        return false
+    }
+
+    private fun parseBraceLambdaParams(): List<LambdaParameter> {
+        val params = arrayListOf<LambdaParameter>()
+        while (true) {
+            val token = expectIdentifier("lambda parameter name")
+            params.add(LambdaParameter(token.text, null, token.span))
+            if (!at(TokenKind.COMMA)) break
+            advance()
+            skipNewlines()
+            if (at(TokenKind.ARROW)) break
+        }
+        return params
     }
 
     private fun parseExpression(): Expr = parseAssignment()
@@ -903,6 +961,22 @@ class Parser(private val source: SourceFile,
                 at(TokenKind.LPAREN) -> {
                     val arguments = parseArguments()
                     expression = CallExpr(expression, arguments, Span(expression.span.start, lastConsumedEnd()))
+                }
+                at(TokenKind.LBRACE) -> {
+                    val lambda = parseTrailingLambda()
+                    expression = if (expression is CallExpr) {
+                        CallExpr(
+                            expression.callee,
+                            expression.arguments + Argument(null, lambda, lambda.span),
+                            Span(expression.span.start, lambda.span.end),
+                        )
+                    } else {
+                        CallExpr(
+                            expression,
+                            listOf(Argument(null, lambda, lambda.span)),
+                            Span(expression.span.start, lambda.span.end),
+                        )
+                    }
                 }
                 else                 -> return expression
             }

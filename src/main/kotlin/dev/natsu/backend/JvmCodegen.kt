@@ -2659,6 +2659,7 @@ class JvmCodegen(private val program: CpsProgram) {
         arguments.forEach { emitBoxed(visitor, it, context) }
         if (builtin.withSpan) emitSpan(visitor, span, context.namespace)
         visitor.invokeStatic(builtinRef(builtin))
+        normalizeBoxedInteger(visitor, target.type)
     }
 
     private fun builtinRef(builtin: Builtin): MethodRef {
@@ -2670,7 +2671,7 @@ class JvmCodegen(private val program: CpsProgram) {
     private fun emitAtom(visitor: CodeEmitter, atom: Atom, context: Context) {
         when (atom) {
             is UnitAtom -> visitor.pushNull()
-            is IntAtom -> pushLong(visitor, atom.value)
+            is IntAtom -> pushLong(visitor, normalizeIntegerConstant(atom.type, atom.value))
             is DoubleAtom -> visitor.push(atom.value)
             is BoolAtom -> visitor.push(if (atom.value) 1 else 0)
             is CharAtom -> pushInt(visitor, atom.value.code)
@@ -2946,13 +2947,50 @@ class JvmCodegen(private val program: CpsProgram) {
     private enum class PrimitiveKind { INT, DOUBLE, BOOLEAN, CHAR, BYTE, SHORT }
 
     private fun primitiveKind(type: Type): PrimitiveKind? = when (typeName(type)) {
-        "Int", "Long" -> PrimitiveKind.INT
+        "Byte", "Short", "Int", "Long" -> PrimitiveKind.INT
         "Double", "Float" -> PrimitiveKind.DOUBLE
         "Bool" -> PrimitiveKind.BOOLEAN
         "Char" -> PrimitiveKind.CHAR
-        "Byte" -> PrimitiveKind.BYTE
-        "Short" -> PrimitiveKind.SHORT
         else -> null
+    }
+
+    private fun integerTypeName(type: Type?): String? {
+        val pruned = type?.let { TypeOps.prune(it) } ?: return null
+        val name = when (pruned) {
+            is TConst -> pruned.name
+            is TApp -> (TypeOps.prune(pruned.const) as? TConst)?.name
+            else -> null
+        }
+        return name?.takeIf { it == "Byte" || it == "Short" || it == "Int" || it == "Long" }
+    }
+
+    private fun normalizeIntegerConstant(type: Type?, value: Long): Long = when (integerTypeName(type)) {
+        "Byte" -> value.toByte().toLong()
+        "Short" -> value.toShort().toLong()
+        "Int" -> value.toInt().toLong()
+        else -> value
+    }
+
+    private fun normalizePrimitiveInteger(visitor: CodeEmitter, type: Type?) {
+        val method = when (integerTypeName(type)) {
+            "Byte" -> "truncateByte"
+            "Short" -> "truncateShort"
+            "Int" -> "truncateInt"
+            else -> return
+        }
+        visitor.invokeStatic(InternalName(RUNTIME), method, MethodDescriptor.of(Types.Long, Types.Long))
+    }
+
+    private fun normalizeBoxedInteger(visitor: CodeEmitter, type: Type?) {
+        val method = when (integerTypeName(type)) {
+            "Byte" -> "truncateByte"
+            "Short" -> "truncateShort"
+            "Int" -> "truncateInt"
+            else -> return
+        }
+        emitUnbox(visitor, PrimitiveKind.INT)
+        visitor.invokeStatic(InternalName(RUNTIME), method, MethodDescriptor.of(Types.Long, Types.Long))
+        boxPrimitive(visitor, PrimitiveKind.INT)
     }
 
     private fun emitUnbox(visitor: CodeEmitter, kind: PrimitiveKind) {
@@ -3235,6 +3273,7 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             else -> return false
         }
+        normalizePrimitiveInteger(visitor, atom.type)
         return true
     }
 
@@ -3258,6 +3297,7 @@ class JvmCodegen(private val program: CpsProgram) {
             }
             else -> return false
         }
+        normalizePrimitiveInteger(visitor, atom.type)
         return true
     }
 
@@ -3291,6 +3331,7 @@ class JvmCodegen(private val program: CpsProgram) {
         atom.arguments.forEach { emitBoxed(visitor, it, context) }
         visitor.invokeStatic(InternalName(RUNTIME), method, methodDescriptor(atom.arguments.size))
         unboxIfPrimitive(visitor, atom.type)
+        normalizePrimitiveInteger(visitor, atom.type)
     }
 
     private fun emitBooleanTest(visitor: CodeEmitter) {

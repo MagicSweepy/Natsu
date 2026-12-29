@@ -274,9 +274,10 @@ class ASTDumper {
                 indent--
             }
             is LambdaExpr        -> {
-                line("lambda " + expression.params.joinToString(", ") { param ->
+                val params = if (expression.implicitParams) "<implicit>" else expression.params.joinToString(", ") { param ->
                     param.name + (param.type?.let { ": ${typeText(it)}" } ?: "")
-                })
+                }
+                line("lambda $params")
                 indent++
                 dumpExpr(expression.body)
                 indent--

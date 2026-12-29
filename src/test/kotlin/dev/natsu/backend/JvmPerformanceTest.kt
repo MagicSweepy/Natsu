@@ -25,7 +25,7 @@ class JvmPerformanceTest {
             """
             namespace bench
 
-            tailrec def sumTo(n: Int, acc: Int): Int =
+            tailrec def sumTo(n: Long, acc: Long): Long =
               if (n <= 0) acc else sumTo(n - 1, acc + n)
 
             def main(): Unit @io = println("${'$'}{sumTo(200000, 0)}")

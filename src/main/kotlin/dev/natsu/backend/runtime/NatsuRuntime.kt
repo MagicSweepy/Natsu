@@ -105,7 +105,16 @@ object NatsuRuntime {
     fun intToDouble(value: Any?): Any? = asLong(value).toDouble()
 
     @JvmStatic
-    fun doubleToInt(value: Any?): Any? = asDouble(value).toLong()
+    fun doubleToInt(value: Any?): Any? = asDouble(value).toInt().toLong()
+
+    @JvmStatic
+    fun truncateByte(value: Long): Long = value.toByte().toLong()
+
+    @JvmStatic
+    fun truncateShort(value: Long): Long = value.toShort().toLong()
+
+    @JvmStatic
+    fun truncateInt(value: Long): Long = value.toInt().toLong()
 
     @JvmStatic
     fun intToString(value: Any?, radix: Any?): Any? {

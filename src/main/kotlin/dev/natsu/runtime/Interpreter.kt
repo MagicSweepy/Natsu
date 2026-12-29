@@ -64,8 +64,12 @@ import dev.natsu.syntax.BinaryOperator
 import dev.natsu.syntax.ModuleAST
 import dev.natsu.syntax.Span
 import dev.natsu.syntax.UnaryOperator
+import dev.natsu.type.TApp
+import dev.natsu.type.TConst
+import dev.natsu.type.Type
 import dev.natsu.type.TypeCheck
 import dev.natsu.type.TypeCheckResult
+import dev.natsu.type.TypeOps
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintStream
@@ -103,6 +107,11 @@ class Interpreter(private var program: CoreProgram,
     private var builtinsReady = false
 
     private companion object {
+        val INT_RESULT_BUILTINS = setOf(
+            "stringLength", "stringIndexOf", "stringCompare", "charCode",
+            "intAbs", "intMin", "intMax", "doubleToInt",
+        )
+
         fun lower(module: ModuleAST): CoreProgram {
             val resolved = Resolve.resolve(module)
             val checked = TypeCheck.check(resolved)
@@ -170,7 +179,13 @@ class Interpreter(private var program: CoreProgram,
             return
         builtinsReady = true
         Builtins.all.forEach { builtin ->
-            globals[builtin.name] = VBuiltin(builtin.name, builtin.arity, builtinImplementation(builtin.name))
+            val implementation = builtinImplementation(builtin.name)
+            val body: (List<Value>) -> Value = if (builtin.name in INT_RESULT_BUILTINS) {
+                { values -> normalizeValue(TConst("Int"), implementation(values)) }
+            } else {
+                implementation
+            }
+            globals[builtin.name] = VBuiltin(builtin.name, builtin.arity, body)
         }
     }
 
@@ -202,7 +217,7 @@ class Interpreter(private var program: CoreProgram,
         "doubleMin"        -> { values -> VDouble(Math.min(asDouble(values[0], Span.NONE), asDouble(values[1], Span.NONE))) }
         "doubleMax"        -> { values -> VDouble(Math.max(asDouble(values[0], Span.NONE), asDouble(values[1], Span.NONE))) }
         "intToDouble"      -> { values -> VDouble(asLong(values[0], Span.NONE).toDouble()) }
-        "doubleToInt"      -> { values -> VInt(asDouble(values[0], Span.NONE).toLong()) }
+        "doubleToInt"      -> { values -> VInt(asDouble(values[0], Span.NONE).toInt().toLong()) }
         "intToString"      -> { values ->
             val radix = asLong(values[1], Span.NONE).toInt()
             if (radix < 2 || radix > 36) {
@@ -516,11 +531,12 @@ class Interpreter(private var program: CoreProgram,
             bounce(cont, tuple.fields[expression.index], hs)
         }
         is CUnary        -> evalAtom(expression.operand, env, handlers) { value, hs ->
-            bounce(cont, applyUnary(expression.operator, value), hs)
+            bounce(cont, normalizeValue(expression.type, applyUnary(expression.operator, value)), hs)
         }
         is CBinary       -> evalAtom(expression.left, env, handlers) { left, hs ->
             evalAtom(expression.right, env, hs) { right, inner ->
-                bounce(cont, applyBinary(expression.operator, left, right, expression.span), inner)
+                bounce(cont, normalizeValue(expression.type,
+                                            applyBinary(expression.operator, left, right, expression.span)), inner)
             }
         }
         is CMatch        -> evalAtom(expression.scrutinee, env, handlers) { value, hs ->
@@ -573,7 +589,7 @@ class Interpreter(private var program: CoreProgram,
 
     private fun evalAtom(atom: CAtom, env: Env, handlers: HandlerStack, cont: Cont): Step = when (atom) {
         is CUnitAtom    -> bounce(cont, VUnit, handlers)
-        is CIntAtom     -> bounce(cont, VInt(atom.value), handlers)
+        is CIntAtom     -> bounce(cont, VInt(normalizeInteger(atom.type, atom.value)), handlers)
         is CDoubleAtom  -> bounce(cont, VDouble(atom.value), handlers)
         is CBoolAtom    -> bounce(cont, VBool(atom.value), handlers)
         is CCharAtom    -> bounce(cont, VChar(atom.value), handlers)
@@ -1195,6 +1211,26 @@ class Interpreter(private var program: CoreProgram,
             bounce(cont, value, hs)
         }
     }
+
+    private fun integerTypeName(type: Type?): String? {
+        val pruned = type?.let { TypeOps.prune(it) } ?: return null
+        val name = when (pruned) {
+            is TConst -> pruned.name
+            is TApp -> (TypeOps.prune(pruned.const) as? TConst)?.name
+            else -> null
+        }
+        return name?.takeIf { it == "Byte" || it == "Short" || it == "Int" || it == "Long" }
+    }
+
+    private fun normalizeInteger(type: Type?, value: Long): Long = when (integerTypeName(type)) {
+        "Byte" -> value.toByte().toLong()
+        "Short" -> value.toShort().toLong()
+        "Int" -> value.toInt().toLong()
+        else -> value
+    }
+
+    private fun normalizeValue(type: Type?, value: Value): Value
+        = if (value is VInt) VInt(normalizeInteger(type, value.value)) else value
 
     private fun applyUnary(operator: UnaryOperator, value: Value): Value = when (operator) {
         UnaryOperator.NOT      -> VBool(!asBool(value))

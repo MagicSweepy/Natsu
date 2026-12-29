@@ -89,6 +89,21 @@ class NatsuIdeServiceTest {
     }
 
     @Test
+    fun `lists implicit it in trailing lambda completions`() {
+        val text = """
+            namespace app
+
+            def use(f: (Int) -> Int): Int = f(1)
+
+            def main(): Int = use { it + 1 }
+        """.trimIndent()
+        val source = SourceFile("app.nat", text)
+        val completions = NatsuIdeService().localCompletions(source, text.indexOf("it + 1"))
+
+        assertTrue(completions.any { it.name == "it" && it.kind == IdeSymbolKind.PARAMETER })
+    }
+
+    @Test
     fun `lists local completions from enclosing scope`() {
         val text = """
             namespace app

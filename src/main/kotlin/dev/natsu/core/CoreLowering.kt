@@ -535,12 +535,22 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     }
 
     private fun lowerLambda(expression: LambdaExpr, env: Map<String, Local>): CLambdaAtom {
-        val parameters = expression.params.map { parameter ->
-            val type = checked.lambdaParameterTypes[parameter]
-                ?: throw unsupported(parameter.span, "missing lambda parameter type in core lowering")
-            CParam(parameter.name, type)
+        val functionType = TypeOps.prune(typeOf(expression)) as? TFun
+        val parameters = if (expression.implicitParams) {
+            val params = functionType?.params.orEmpty()
+            when (params.size) {
+                0    -> emptyList()
+                1    -> listOf(CParam("it", params[0]))
+                else -> throw unsupported(expression.span, "trailing lambda with multiple implicit parameters")
+            }
+        } else {
+            expression.params.map { parameter ->
+                val type = checked.lambdaParameterTypes[parameter]
+                    ?: throw unsupported(parameter.span, "missing lambda parameter type in core lowering")
+                CParam(parameter.name, type)
+            }
         }
-        val inner = env + expression.params.map { it.name to Local.Plain(it.name) }
+        val inner = env + parameters.map { it.name to Local.Plain(it.name) }
         return CLambdaAtom(parameters, lower(expression.body, inner), typeOf(expression), expression.span)
     }
 
@@ -742,7 +752,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     }
 
     private fun literalAtom(expression: Expr, env: Map<String, Local>): CAtom = when (expression) {
-        is IntLiteralExpr    -> CIntAtom(expression.value ?: 0L, TConst("Int"), expression.span)
+        is IntLiteralExpr    -> CIntAtom(expression.value ?: 0L, typeOf(expression), expression.span)
         is FloatLiteralExpr  -> CDoubleAtom(expression.value ?: 0.0, TConst("Double"), expression.span)
         is BoolLiteralExpr   -> CBoolAtom(expression.value, TConst("Bool"), expression.span)
         is CharLiteralExpr   -> CCharAtom(expression.value, TConst("Char"), expression.span)

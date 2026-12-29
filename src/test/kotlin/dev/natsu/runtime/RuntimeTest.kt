@@ -30,7 +30,7 @@ class RuntimeTest {
             """.trimIndent(),
         )
 
-        assertEquals("5000050000\n", result.output)
+        assertEquals("705082704\n", result.output)
     }
 
     @Test

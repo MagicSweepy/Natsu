@@ -59,6 +59,11 @@ class TypeChecker(private val universe: TypeUniverse,
                   private val diagnostics: DiagnosticPool,
                   private val fresh: Fresh,
                   private val unifier: Unifier) {
+    private val INTEGER_TYPE_NAMES = setOf("Byte", "Short", "Int", "Long")
+    private val INTEGER_BINARY_OPERATORS = setOf(
+        BinaryOperator.ADD, BinaryOperator.SUBTRACT, BinaryOperator.MULTIPLY, BinaryOperator.DIVIDE,
+        BinaryOperator.REMAINDER, BinaryOperator.BIT_AND, BinaryOperator.BIT_OR,
+    )
     private val env = universe.globalEnv
     private var level = 0
     private var currentTypes: TypeScope = TypeScope(null)
@@ -96,6 +101,7 @@ class TypeChecker(private val universe: TypeUniverse,
     private val extensionSelectionMap = IdentityHashMap<FieldAccessExpr, ExtensionSelection>()
     val extensionSelections: Map<FieldAccessExpr, ExtensionSelection>
         get() = extensionSelectionMap
+    private val integerLiteralOverrides = IdentityHashMap<IntLiteralExpr, Type>()
 
     fun check(): Map<String, Type> {
         checkTopLevel()
@@ -224,6 +230,7 @@ class TypeChecker(private val universe: TypeUniverse,
         level = bodyLevel
         currentTypes = signature.typeScope
         currentFunction = signature.decl.name
+        markExpected(body, signature.resultType)
         val result = infer(body, functionEnv, bodyLevel)
         level = previousLevel
         currentTypes = previousTypes
@@ -263,6 +270,7 @@ class TypeChecker(private val universe: TypeUniverse,
             val expected = info?.scheme?.type ?: fresh.typeVar(level)
             val initializer = decl.initializer
             if (initializer != null) {
+                markExpected(initializer, expected)
                 val result = infer(initializer, env, level)
                 if (decl.type != null) {
                     checkType(expected, result.type, initializer.span)
@@ -398,8 +406,10 @@ class TypeChecker(private val universe: TypeUniverse,
             diagnostics.error("Class '${classInfo.name}' expects ${type.params.size} argument(s), found ${reference.arguments.size}",
                               reference.span)
         reference.arguments.forEachIndexed { index, argument ->
+            val expected = type.params.getOrNull(index)
+            if (expected != null) markExpected(argument.value, expected)
             val value = infer(argument.value, environment, level)
-            type.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
+            expected?.let { checkType(it, value.type, argument.value.span) }
         }
     }
 
@@ -913,11 +923,12 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun checkMemberLet(decl: LetDecl, memberEnv: TypeEnv) {
         val initializer = decl.initializer ?: return
-        val result = infer(initializer, memberEnv, level)
         val annotation = decl.type?.let { universe.resolveType(it, currentTypes) }
         val expected = annotation
             ?: memberEnv.lookupLocal(decl.name)?.scheme?.type
-            ?: result.type
+            ?: fresh.typeVar(level)
+        markExpected(initializer, expected)
+        val result = infer(initializer, memberEnv, level)
         if (annotation != null) {
             checkType(expected, result.type, initializer.span)
         } else {
@@ -956,14 +967,16 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
-    private fun infer(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean = false): Inferred {
-        val result = inferExpression(expression, env, level, allowExtension)
+    private fun infer(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean = false,
+                      expected: Type? = null): Inferred {
+        val result = inferExpression(expression, env, level, allowExtension, expected)
         expressionTypeMap[expression] = result.type
         return result
     }
 
-    private fun inferExpression(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean): Inferred = when (expression) {
-        is IntLiteralExpr    -> Inferred(TConst("Int"), emptyRow())
+    private fun inferExpression(expression: Expr, env: TypeEnv, level: Int, allowExtension: Boolean,
+                                expected: Type?): Inferred = when (expression) {
+        is IntLiteralExpr    -> inferIntLiteral(expression, expected)
         is FloatLiteralExpr  -> Inferred(TConst("Double"), emptyRow())
         is BoolLiteralExpr   -> Inferred(TConst("Bool"), emptyRow())
         is CharLiteralExpr   -> Inferred(TConst("Char"), emptyRow())
@@ -978,7 +991,7 @@ class TypeChecker(private val universe: TypeUniverse,
         is AssignExpr        -> inferAssign(expression, env, level)
         is BlockExpr         -> inferBlock(expression, env, level)
         is IfExpr            -> inferIf(expression, env, level)
-        is LambdaExpr        -> inferLambda(expression, env, level)
+        is LambdaExpr        -> inferLambda(expression, env, level, expected)
         is HandleExpr        -> inferHandle(expression, env, level)
         is ThrowExpr         -> inferThrow(expression, env, level)
         is CatchExpr         -> inferCatch(expression, env, level)
@@ -988,6 +1001,132 @@ class TypeChecker(private val universe: TypeUniverse,
             Inferred(TTuple(elements.map { it.type }), combineRows(elements.map { it.row }))
         }
         is TupleIndexExpr    -> inferTupleIndex(expression, env, level)
+    }
+
+    private fun inferIntLiteral(expression: IntLiteralExpr, expected: Type? = null): Inferred {
+        val value = expression.value
+        if (value == null) {
+            diagnostics.error("Integer literal is out of range for Long", expression.span)
+            return Inferred(TConst("Int"), emptyRow())
+        }
+        integerLiteralOverrides[expression]?.let { return Inferred(it, emptyRow()) }
+        integerTypeName(expected)?.let { name ->
+            if (integerFits(name, value)) return Inferred(TConst(name), emptyRow())
+        }
+        val name = if (integerFits("Int", value)) "Int" else "Long"
+        return Inferred(TConst(name), emptyRow())
+    }
+
+    private fun markExpected(expression: Expr, expected: Type?) {
+        val type = expected?.let { TypeOps.prune(it) } ?: return
+        when (expression) {
+            is IfExpr -> {
+                markExpected(expression.thenBranch, type)
+                expression.elseBranch?.let { markExpected(it, type) }
+                return
+            }
+            is MatchExpr -> {
+                expression.branches.forEach { markExpected(it.body, type) }
+                return
+            }
+            is BlockExpr -> {
+                val last = expression.statements.lastOrNull()
+                if (last is ExprStatement) markExpected(last.expression, type)
+                return
+            }
+            is TupleExpr -> if (type is TTuple && expression.elements.size == type.elements.size) {
+                expression.elements.forEachIndexed { index, element -> markExpected(element, type.elements[index]) }
+                return
+            }
+            is LambdaExpr -> if (type is TFun) {
+                markLambdaExpected(expression, type)
+                return
+            }
+            else -> Unit
+        }
+        val name = integerTypeName(type) ?: return
+        when (expression) {
+            is IntLiteralExpr -> if (integerFits(name, expression.value)) {
+                integerLiteralOverrides[expression] = TConst(name)
+            }
+            is UnaryExpr -> {
+                if ((expression.operator == UnaryOperator.NEGATE || expression.operator == UnaryOperator.POSITIVE) &&
+                    expression.operand is IntLiteralExpr
+                ) {
+                    val value = expression.operand.value
+                    if (value != null && integerFits(name, if (expression.operator == UnaryOperator.NEGATE) -value else value))
+                        integerLiteralOverrides[expression.operand] = TConst(name)
+                } else if (expression.operator == UnaryOperator.NEGATE || expression.operator == UnaryOperator.POSITIVE) {
+                    markExpected(expression.operand, type)
+                }
+            }
+            is BinaryExpr -> if (expression.operator in INTEGER_BINARY_OPERATORS) {
+                markExpected(expression.left, type)
+                markExpected(expression.right, type)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun markLambdaExpected(lambda: LambdaExpr, expected: TFun) {
+        if (!lambda.implicitParams) {
+            lambda.params.forEachIndexed { index, parameter ->
+                if (parameter.type == null && index < expected.params.size) {
+                    lambdaParameterTypeMap[parameter] = expected.params[index]
+                }
+            }
+        }
+        markExpected(lambda.body, expected.result)
+    }
+
+    private fun integerTypeName(type: Type?): String? {
+        val pruned = type?.let { TypeOps.prune(it) } ?: return null
+        val name = when (pruned) {
+            is TConst -> pruned.name
+            is TApp -> (TypeOps.prune(pruned.const) as? TConst)?.name
+            else -> null
+        }
+        return name?.takeIf { it in INTEGER_TYPE_NAMES }
+    }
+
+    private fun integerRange(name: String): LongRange = when (name) {
+        "Byte" -> Byte.MIN_VALUE.toLong()..Byte.MAX_VALUE.toLong()
+        "Short" -> Short.MIN_VALUE.toLong()..Short.MAX_VALUE.toLong()
+        "Int" -> Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+        else -> Long.MIN_VALUE..Long.MAX_VALUE
+    }
+
+    private fun integerFits(name: String, value: Long?): Boolean
+        = value != null && value in integerRange(name)
+
+    private fun isIntegerLiteralLike(expression: Expr): Boolean = when (expression) {
+        is IntLiteralExpr -> true
+        is UnaryExpr -> (expression.operator == UnaryOperator.NEGATE || expression.operator == UnaryOperator.POSITIVE) &&
+            isIntegerLiteralLike(expression.operand)
+        else -> false
+    }
+
+    private fun integerLiteralDefaultType(expression: Expr): String? = when (expression) {
+        is IntLiteralExpr -> expression.value?.let { if (integerFits("Int", it)) "Int" else "Long" }
+        is UnaryExpr -> when (expression.operator) {
+            UnaryOperator.NEGATE -> {
+                val operand = expression.operand
+                if (operand is IntLiteralExpr) {
+                    operand.value?.let { if (integerFits("Int", -it)) "Int" else "Long" }
+                } else {
+                    null
+                }
+            }
+            UnaryOperator.POSITIVE -> integerLiteralDefaultType(expression.operand)
+            UnaryOperator.NOT      -> null
+        }
+        else -> null
+    }
+
+    private fun hasIntegerLiteralOverride(expression: Expr): Boolean = when (expression) {
+        is IntLiteralExpr -> integerLiteralOverrides.containsKey(expression)
+        is UnaryExpr -> hasIntegerLiteralOverride(expression.operand)
+        else -> false
     }
 
     private fun inferVariable(expression: VariableExpr, env: TypeEnv, level: Int): Inferred {
@@ -1159,9 +1298,11 @@ class TypeChecker(private val universe: TypeUniverse,
             rows.add(signature.row)
         }
         expression.arguments.forEachIndexed { index, argument ->
-            val value = infer(argument.value, env, level)
+            val expected = signature.params.getOrNull(index)
+            if (expected != null) markExpected(argument.value, expected)
+            val value = infer(argument.value, env, level, expected = expected)
             rows.add(value.row)
-            signature.params.getOrNull(index)?.let { checkType(it, value.type, argument.value.span) }
+            expected?.let { checkType(it, value.type, argument.value.span) }
         }
         return Inferred(signature.result, combineRows(rows))
     }
@@ -1184,6 +1325,15 @@ class TypeChecker(private val universe: TypeUniverse,
     }
 
     private fun inferUnary(expression: UnaryExpr, env: TypeEnv, level: Int): Inferred {
+        val literal = expression.operand
+        if (expression.operator == UnaryOperator.NEGATE && literal is IntLiteralExpr &&
+            !integerLiteralOverrides.containsKey(literal)
+        ) {
+            val value = literal.value
+            if (value != null && !integerFits("Int", value) && integerFits("Int", -value)) {
+                integerLiteralOverrides[literal] = TConst("Int")
+            }
+        }
         val operand = infer(expression.operand, env, level)
         if (isNothing(operand.type))
             return Inferred(TConst("Nothing"), operand.row)
@@ -1197,8 +1347,33 @@ class TypeChecker(private val universe: TypeUniverse,
     }
 
     private fun inferBinary(expression: BinaryExpr, env: TypeEnv, level: Int): Inferred {
-        val left = infer(expression.left, env, level)
-        val right = infer(expression.right, env, level)
+        val leftLiteral = isIntegerLiteralLike(expression.left)
+        val rightLiteral = isIntegerLiteralLike(expression.right)
+        val left: Inferred
+        val right: Inferred
+        if (leftLiteral && !rightLiteral) {
+            right = infer(expression.right, env, level)
+            markExpected(expression.left, right.type)
+            left = infer(expression.left, env, level)
+        } else if (!leftLiteral && rightLiteral) {
+            left = infer(expression.left, env, level)
+            markExpected(expression.right, left.type)
+            right = infer(expression.right, env, level)
+        } else if (leftLiteral && rightLiteral) {
+            val leftDefault = integerLiteralDefaultType(expression.left)
+            val rightDefault = integerLiteralDefaultType(expression.right)
+            if ((leftDefault == "Long" || rightDefault == "Long") &&
+                !hasIntegerLiteralOverride(expression.left) && !hasIntegerLiteralOverride(expression.right)
+            ) {
+                markExpected(expression.left, TConst("Long"))
+                markExpected(expression.right, TConst("Long"))
+            }
+            left = infer(expression.left, env, level)
+            right = infer(expression.right, env, level)
+        } else {
+            left = infer(expression.left, env, level)
+            right = infer(expression.right, env, level)
+        }
         val row = combineRows(listOf(left.row, right.row))
         if (isNothing(left.type) || isNothing(right.type))
             return Inferred(TConst("Nothing"), row)
@@ -1261,6 +1436,9 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun inferAssign(expression: AssignExpr, env: TypeEnv, level: Int): Inferred {
         val target = expression.target
+        if (target is VariableExpr) {
+            env.lookup(target.name)?.let { markExpected(expression.value, it.scheme.type) }
+        }
         val value = infer(expression.value, env, level)
         if (target is VariableExpr) {
             val info = env.lookup(target.name)
@@ -1325,6 +1503,7 @@ class TypeChecker(private val universe: TypeUniverse,
                     val expected = annotation ?: fresh.typeVar(innerLevel)
                     val initializer = decl.initializer ?: decl.byHandler?.initial
                     if (initializer != null) {
+                        if (annotation != null) markExpected(initializer, annotation)
                         val value = infer(initializer, env, innerLevel)
                         if (annotation != null) {
                             checkType(annotation, value.type, initializer.span)
@@ -1429,17 +1608,48 @@ class TypeChecker(private val universe: TypeUniverse,
         return Inferred(type, combineRows(listOf(condition.row, thenBranch.row, otherwise.row)))
     }
 
-    private fun inferLambda(expression: LambdaExpr, env: TypeEnv, level: Int): Inferred {
+    private fun inferLambda(expression: LambdaExpr, env: TypeEnv, level: Int, expected: Type? = null): Inferred {
         val lambdaEnv = env.child()
-        val paramTypes = expression.params.map { parameter ->
-            val type = parameter.type?.let { universe.resolveType(it, currentTypes) } ?: fresh.typeVar(level)
-            lambdaParameterTypeMap[parameter] = type
-            lambdaEnv.define(parameter.name, ValueInfo(mono(type)))
-            type
+        val expectedFunction = expected?.let { TypeOps.prune(it) } as? TFun
+        val paramTypes = arrayListOf<Type>()
+        if (expression.implicitParams) {
+            val expectedParams = expectedFunction?.params
+            when {
+                expectedParams == null -> {
+                    val type = fresh.typeVar(level)
+                    paramTypes.add(type)
+                    lambdaEnv.define("it", ValueInfo(mono(type)))
+                }
+                expectedParams.isEmpty() -> Unit
+                expectedParams.size == 1 -> {
+                    val type = TypeOps.prune(expectedParams[0])
+                    paramTypes.add(type)
+                    lambdaEnv.define("it", ValueInfo(mono(type)))
+                }
+                else -> {
+                    diagnostics.error(
+                        "Trailing lambda with ${expectedParams.size} parameters must declare parameters explicitly",
+                        expression.span,
+                    )
+                    val type = TypeOps.prune(expectedParams[0])
+                    paramTypes.add(type)
+                    lambdaEnv.define("it", ValueInfo(mono(type)))
+                }
+            }
+        } else {
+            expression.params.forEachIndexed { index, parameter ->
+                val type = parameter.type?.let { universe.resolveType(it, currentTypes) }
+                    ?: lambdaParameterTypeMap[parameter]
+                    ?: expectedFunction?.params?.getOrNull(index)?.let { TypeOps.prune(it) }
+                    ?: fresh.typeVar(level)
+                lambdaParameterTypeMap[parameter] = type
+                lambdaEnv.define(parameter.name, ValueInfo(mono(type)))
+                paramTypes.add(type)
+            }
         }
         lambdaDepth++
         val body = try {
-            infer(expression.body, lambdaEnv, level)
+            infer(expression.body, lambdaEnv, level, expected = expectedFunction?.result)
         } finally {
             lambdaDepth--
         }
@@ -1675,6 +1885,7 @@ class TypeChecker(private val universe: TypeUniverse,
             is WildcardPattern  -> return emptyMap()
             is VariablePattern  -> return mapOf(pattern.name to expected)
             is LiteralPattern   -> {
+                markExpected(pattern.expression, expected)
                 val literal = infer(pattern.expression, env, level)
                 unifyAt(expected, literal.type, pattern.span)
                 return emptyMap()
