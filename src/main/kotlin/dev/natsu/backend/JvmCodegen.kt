@@ -466,7 +466,7 @@ class JvmCodegen(private val program: CpsProgram) {
 
     private fun internal(qualified: String): String = JvmNames.type(qualified)
 
-    private fun local(qualified: String): String = JvmNames.split(qualified).second
+    private fun local(qualified: String): String = JvmNames.methodName(JvmNames.split(qualified).second)
 
     private fun namespace(qualified: String): String = JvmNames.split(qualified).first
 
@@ -543,7 +543,7 @@ class JvmCodegen(private val program: CpsProgram) {
         } else {
             directDescriptor(signature.params, signature.resultType)
         }
-        clazz.abstractMethod(signature.name, descriptor)
+        clazz.abstractMethod(JvmNames.methodName(signature.name), descriptor)
     }
 
     private fun emitConstructor(clazz: ClassBuilder, declaration: CpsClass) {
@@ -790,7 +790,7 @@ class JvmCodegen(private val program: CpsProgram) {
             cpsInstanceMethod(clazz, method, context.className ?: throw JvmBackendException("Missing owner for '${method.name}'"))
             return
         }
-        clazz.method(method.name, methodDescriptorFor(context.className ?: method.name, method), MethodAccess(ACC_PUBLIC)) {
+        clazz.method(JvmNames.methodName(method.name), methodDescriptorFor(context.className ?: method.name, method), MethodAccess(ACC_PUBLIC)) {
             val visitor = this
             val erased = method.abi == Abi.DIRECT && methodKey(context.className ?: method.name, method.name) in erasedMethods
             if (erased) {
@@ -806,7 +806,7 @@ class JvmCodegen(private val program: CpsProgram) {
     }
 
     private fun cpsInstanceMethod(clazz: ClassBuilder, method: CpsMethod, owner: String) {
-        clazz.method(method.name, cpsMethodDescriptor(method.params.size), MethodAccess(ACC_PUBLIC)) {
+        clazz.method(JvmNames.methodName(method.name), cpsMethodDescriptor(method.params.size), MethodAccess(ACC_PUBLIC)) {
             val visitor = this
             val context = cpsContext(owner, method.params, instance = true)
             if (context.selfSlot >= 0) {
@@ -1867,14 +1867,14 @@ class JvmCodegen(private val program: CpsProgram) {
                     is MethodCall -> {
                         val methodOwner = target.traitOwner ?: target.owner
                         if (target.traitOwner != null) {
-                            visitor.invokeInterface(InternalName(internal(methodOwner)), target.name, cpsMethodDescriptor(count - 1))
+                            visitor.invokeInterface(InternalName(internal(methodOwner)), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1))
                         } else {
-                            visitor.invokeVirtual(InternalName(internal(methodOwner)), target.name, cpsMethodDescriptor(count - 1))
+                            visitor.invokeVirtual(InternalName(internal(methodOwner)), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1))
                         }
                     }
                     is SuperCall -> {
                         val superName = superOwner(target)
-                        visitor.invokeSpecial(InternalName(internal(superName)), target.name, cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
+                        visitor.invokeSpecial(InternalName(internal(superName)), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
                     }
                     else -> throw JvmBackendException("Target has no CPS ABI (TODO)")
                 }
@@ -2463,9 +2463,9 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.dup()
                 visitor.invokeSpecial(Refs.doneContInit)
                 if (target.traitOwner != null) {
-                    visitor.invokeInterface(InternalName(internal(target.traitOwner)), target.name, cpsMethodDescriptor(count - 1))
+                    visitor.invokeInterface(InternalName(internal(target.traitOwner)), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1))
                 } else {
-                    visitor.invokeVirtual(InternalName(internal(target.owner)), target.name, cpsMethodDescriptor(count - 1))
+                    visitor.invokeVirtual(InternalName(internal(target.owner)), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1))
                 }
             }
             is SuperCall -> {
@@ -2477,7 +2477,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 visitor.newObject(InternalName(DONE_CONT))
                 visitor.dup()
                 visitor.invokeSpecial(Refs.doneContInit)
-                visitor.invokeSpecial(InternalName(internal(superOwner(target))), target.name, cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
+                visitor.invokeSpecial(InternalName(internal(superOwner(target))), JvmNames.methodName(target.name), cpsMethodDescriptor(count - 1), isInterface = target.traitOwner != null)
             }
             is FunctionCall -> {
                 emitBoxed(visitor, target.callee, context)
@@ -2551,9 +2551,9 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitArguments(visitor, arguments, signature?.params, erased, context)
                 val descriptor = callDescriptor(owner, target.name, signature, arguments.size)
                 if (target.traitOwner != null) {
-                    visitor.invokeInterface(InternalName(internal(owner)), target.name, descriptor)
+                    visitor.invokeInterface(InternalName(internal(owner)), JvmNames.methodName(target.name), descriptor)
                 } else {
-                    visitor.invokeVirtual(InternalName(internal(owner)), target.name, descriptor)
+                    visitor.invokeVirtual(InternalName(internal(owner)), JvmNames.methodName(target.name), descriptor)
                 }
                 if (!erased && !rawResult) boxReturn(visitor, signature?.resultType)
             }
@@ -2565,7 +2565,7 @@ class JvmCodegen(private val program: CpsProgram) {
                 emitSelf(visitor, context)
                 emitArguments(visitor, arguments, signature?.params, erased, context)
                 val descriptor = callDescriptor(signatureOwner, target.name, signature, arguments.size)
-                visitor.invokeSpecial(InternalName(internal(owner)), target.name, descriptor, isInterface = target.traitOwner != null)
+                visitor.invokeSpecial(InternalName(internal(owner)), JvmNames.methodName(target.name), descriptor, isInterface = target.traitOwner != null)
                 if (!erased && !rawResult) boxReturn(visitor, signature?.resultType)
             }
             is FunctionCall -> {

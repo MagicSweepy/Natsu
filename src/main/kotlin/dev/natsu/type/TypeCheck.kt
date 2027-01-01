@@ -26,6 +26,7 @@ object TypeCheck {
                                universe,
                                universe.exportedSignatures(),
                                checker.memberReferences,
-                               checker.extensionSelections)
+                               checker.extensionSelections,
+                               checker.operatorSelections)
     }
 }

@@ -12,7 +12,8 @@ class MethodInfo(val classParams: List<TVar>,
                  val visibility: Visibility,
                  val hasBody: Boolean = false,
                  val isOpen: Boolean = false,
-                 val isOverride: Boolean = false)
+                 val isOverride: Boolean = false,
+                 val isOperator: Boolean = false)
 
 class ClassInfo(val name: String,
                 val typeParams: List<TVar>,

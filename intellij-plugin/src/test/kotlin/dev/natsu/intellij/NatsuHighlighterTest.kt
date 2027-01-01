@@ -35,6 +35,28 @@ class NatsuHighlighterTest : BasePlatformTestCase() {
         assertTrue(tokens.any { it.first == NatsuTokenTypes.OPERATOR && it.second == "=" })
     }
 
+    fun testHighlightLexerClassifiesSymbolicNames() {
+        val code = """
+            operator def +(a: ¥, b: ¥): ¥ = a
+            def ?(a: ¥): ¥ = a
+            class ¥(let value: Int)
+        """.trimIndent()
+        val lexer = NatsuHighlightLexer()
+        lexer.start(code)
+        val tokens = mutableListOf<Pair<IElementType, String>>()
+        while (lexer.tokenType != null) {
+            val type = lexer.tokenType!!
+            tokens += type to code.substring(lexer.tokenStart, lexer.tokenEnd)
+            lexer.advance()
+        }
+
+        assertEquals(code, tokens.joinToString("") { it.second })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.KEYWORD && it.second == "operator" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.OPERATOR && it.second == "+" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.FUNCTION_NAME && it.second == "?" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.TYPE_NAME && it.second == "¥" })
+    }
+
     fun testNatFileUsesPluginLanguage() {
         val file = myFixture.configureByText("test.nat", "def main(): Unit @io = ()\n")
         assertTrue(file is NatsuPsiFile)

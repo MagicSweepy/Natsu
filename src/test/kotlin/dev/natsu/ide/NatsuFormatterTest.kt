@@ -37,6 +37,16 @@ class NatsuFormatterTest {
     }
 
     @Test
+    fun `formats symbolic names and operator declarations`() {
+        val input = "namespace app\n\nclass ¥(let value:Int)\n\noperator def +(a:¥,b:¥):¥=a\n\ndef main():Unit={\nlet box=¥(1)\nbox.!().value\n}\n"
+        val expected = "namespace app\n\nclass ¥(let value: Int)\n\noperator def +(a: ¥, b: ¥): ¥ = a\n\ndef main(): Unit = {\n  let box = ¥(1)\n  box.!().value\n}\n"
+        val formatted = NatsuFormatter.format(input)
+
+        assertEquals(expected, formatted)
+        assertEquals(formatted, NatsuFormatter.format(formatted))
+    }
+
+    @Test
     fun `preserves comment and string lines`() {
         val input = "namespace app\n\n// keep  spaces\ndef main(): String = \"a  b\"\n"
         assertEquals(input, NatsuFormatter.format(input))

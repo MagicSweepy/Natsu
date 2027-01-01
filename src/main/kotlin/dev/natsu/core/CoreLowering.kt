@@ -48,6 +48,8 @@ import dev.natsu.syntax.UnitLiteralExpr
 import dev.natsu.syntax.VariableExpr
 import dev.natsu.syntax.VariablePattern
 import dev.natsu.syntax.WildcardPattern
+import dev.natsu.type.OperatorCallKind
+import dev.natsu.type.OperatorSelection
 import dev.natsu.type.TApp
 import dev.natsu.type.TConst
 import dev.natsu.type.TFun
@@ -446,10 +448,15 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             builder.finish(CUnary(expression.operator, operand, typeOf(expression), expression.span))
         }
         is BinaryExpr        -> {
-            val builder = Builder(env)
-            val left = builder.atom(expression.left)
-            val right = builder.atom(expression.right)
-            builder.finish(CBinary(expression.operator, left, right, typeOf(expression), expression.span))
+            val selection = checked.operatorSelections[expression]
+            if (selection != null) {
+                lowerOperator(expression, selection, env)
+            } else {
+                val builder = Builder(env)
+                val left = builder.atom(expression.left)
+                val right = builder.atom(expression.right)
+                builder.finish(CBinary(expression.operator, left, right, typeOf(expression), expression.span))
+            }
         }
         is AssignExpr        -> lowerAssign(expression, env)
         is BlockExpr         -> lowerBlock(expression, env)
@@ -472,6 +479,50 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             val builder = Builder(env)
             val receiver = builder.atom(expression.receiver)
             builder.finish(CIndex(receiver, expression.index, typeOf(expression), expression.span))
+        }
+    }
+
+    private fun lowerOperator(expression: BinaryExpr,
+                              selection: OperatorSelection,
+                              env: Map<String, Local>): CExpr {
+        val builder = Builder(env)
+        return when (selection.kind) {
+            OperatorCallKind.MEMBER -> {
+                val receiver = builder.atom(expression.left)
+                val target = builder.atom(CSelect(receiver, selection.name, selection.type, expression.span))
+                builder.finish(CApply(target,
+                                     listOf(CDeferredArgument(lower(expression.right, env))),
+                                     typeOf(expression),
+                                     expression.span))
+            }
+            OperatorCallKind.EXTENSION -> {
+                val symbol = selection.symbol ?: error("Missing operator symbol")
+                val targetName = qualify(symbol.namespace, symbol.name)
+                val target = CVarAtom(targetName, selection.type, expression.span)
+                val flags = universe.byNameParameters[targetName] ?: listOf(false, false)
+                val arguments = arrayListOf<CArgument>(CStrictArgument(builder.atom(expression.left)))
+                if (flags.getOrNull(1) == true) {
+                    arguments.add(CDeferredArgument(lower(expression.right, env)))
+                } else {
+                    arguments.add(CStrictArgument(builder.atom(expression.right)))
+                }
+                builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+            }
+            OperatorCallKind.TOP_LEVEL -> {
+                val symbol = selection.symbol ?: error("Missing operator symbol")
+                val targetName = qualify(symbol.namespace, symbol.name)
+                val target = CVarAtom(targetName, selection.type, expression.span)
+                val flags = universe.byNameParameters[targetName] ?: listOf(false, false)
+                val arguments = arrayListOf<CArgument>()
+                listOf(expression.left, expression.right).forEachIndexed { index, argument ->
+                    if (flags.getOrNull(index) == true) {
+                        arguments.add(CDeferredArgument(lower(argument, env)))
+                    } else {
+                        arguments.add(CStrictArgument(builder.atom(argument)))
+                    }
+                }
+                builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+            }
         }
     }
 

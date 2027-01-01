@@ -210,7 +210,8 @@ class Resolver(private val source: SourceFile,
         when (decl) {
             is FunctionDecl -> defineValue(
                 topLevel(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility,
-                         isExtension = decl.receiverType != null),
+                         isExtension = decl.receiverType != null,
+                         isOperator = decl.modifiers.isOperator),
             )
             is LetDecl      -> {
                 if (decl.pattern != null) {
@@ -269,20 +270,23 @@ class Resolver(private val source: SourceFile,
                          span: Span,
                          visibility: Visibility = Visibility.PUBLIC,
                          owner: String? = null,
-                         isExtension: Boolean = false): Symbol {
+                         isExtension: Boolean = false,
+                         isOperator: Boolean = false): Symbol {
         if (visibility == Visibility.PROTECTED) {
             diagnostics.error("Top-level declarations cannot be protected", span)
         }
         return Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = true,
-                      isExtension = isExtension)
+                      isExtension = isExtension, isOperator = isOperator)
     }
 
     private fun member(name: String,
                        kind: SymbolKind,
                        span: Span,
                        visibility: Visibility,
-                       owner: String): Symbol =
-        Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = false)
+                       owner: String,
+                       isOperator: Boolean = false): Symbol =
+        Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = false,
+               isOperator = isOperator)
 
     private fun defineValue(symbol: Symbol) {
         val existing = values.lookupLocal(symbol.name)
@@ -421,7 +425,8 @@ class Resolver(private val source: SourceFile,
         when (decl) {
             is FunctionDecl -> addMember(
                 scope, members,
-                member(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility, owner),
+                member(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility, owner,
+                       isOperator = decl.modifiers.isOperator),
             )
             is LetDecl      -> {
                 if (decl.pattern == null) {
@@ -594,7 +599,8 @@ class Resolver(private val source: SourceFile,
         decl.params.forEach { scope.define(Symbol(it.name, SymbolKind.PARAMETER, it.span)) }
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
-                scope.define(member(member.name, SymbolKind.FUNCTION, member.span, member.modifiers.visibility, decl.name))
+                scope.define(member(member.name, SymbolKind.FUNCTION, member.span, member.modifiers.visibility, decl.name,
+                                   isOperator = member.modifiers.isOperator))
             } else if (member is LetDecl && member.pattern == null) {
                 scope.define(member(member.name, SymbolKind.VALUE, member.span, member.modifiers.visibility, decl.name))
             }
@@ -911,7 +917,8 @@ class Resolver(private val source: SourceFile,
                             }
                         }
                         is FunctionDecl -> {
-                            scope.define(Symbol(decl.name, SymbolKind.FUNCTION, decl.span))
+                            scope.define(Symbol(decl.name, SymbolKind.FUNCTION, decl.span,
+                                                isOperator = decl.modifiers.isOperator))
                             resolveFunction(decl, scope, currentTypeParams)
                         }
                         is ObjectDecl   -> {

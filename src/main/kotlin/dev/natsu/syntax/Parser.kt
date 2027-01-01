@@ -10,7 +10,7 @@ class Parser(private val source: SourceFile,
 
     private companion object {
         val MODIFIER_KEYWORDS = setOf("private", "protected", "public", "package", "internal",
-                                      "abstract", "open", "override", "lazy", "tailrec")
+                                      "abstract", "open", "override", "lazy", "tailrec", "operator")
         val DECLARATION_KEYWORDS = setOf("let", "def", "object", "expose", "class", "trait", "effect", "enum")
     }
 
@@ -76,7 +76,7 @@ class Parser(private val source: SourceFile,
                     break
                 }
                 else                    -> {
-                    val segment = expectIdentifier("import path segment")
+                    val segment = parseFunctionName("import path segment")
                     parts.add(segment.text)
                     pathEnd = segment.span.end
                 }
@@ -93,7 +93,7 @@ class Parser(private val source: SourceFile,
             fail(current(), "Import name list cannot be empty")
         }
         while (true) {
-            target.add(expectIdentifier("import name").text)
+            target.add(parseFunctionName("import name").text)
             if (match(TokenKind.COMMA)) {
                 skipNewlines()
                 if (at(TokenKind.RBRACE))
@@ -110,37 +110,42 @@ class Parser(private val source: SourceFile,
         return parseDeclarationAfterModifiers(modifiers, topLevel)
     }
 
-    private fun parseDeclarationAfterModifiers(modifiers: Modifiers, topLevel: Boolean): Decl = when {
-        atKeyword("def")    -> parseFunction(modifiers, topLevel)
-        atKeyword("let")    -> parseLet(modifiers, topLevel)
-        atKeyword("effect") -> {
-            if (!topLevel) {
-                unsupported(current(), "local effect declaration")
-            }
-            parseEffect(modifiers)
+    private fun parseDeclarationAfterModifiers(modifiers: Modifiers, topLevel: Boolean): Decl {
+        if (modifiers.isOperator && !atKeyword("def")) {
+            diagnostics.error("Operator modifier is only valid on function declarations", modifiers.span)
         }
-        atKeyword("trait")  -> {
-            if (!topLevel) {
-                unsupported(current(), "local trait declaration")
+        return when {
+            atKeyword("def")    -> parseFunction(modifiers, topLevel)
+            atKeyword("let")    -> parseLet(modifiers, topLevel)
+            atKeyword("effect") -> {
+                if (!topLevel) {
+                    unsupported(current(), "local effect declaration")
+                }
+                parseEffect(modifiers)
             }
-            parseTrait(modifiers)
-        }
-        atKeyword("class")  -> {
-            if (!topLevel) {
-                unsupported(current(), "local class declaration")
+            atKeyword("trait")  -> {
+                if (!topLevel) {
+                    unsupported(current(), "local trait declaration")
+                }
+                parseTrait(modifiers)
             }
-            parseClass(modifiers)
-        }
-        atKeyword("object") -> parseObject(modifiers)
-        atKeyword("expose") -> parseExpose(modifiers)
-        atKeyword("enum")   -> {
-            if (!topLevel) {
-                unsupported(current(), "local enum declaration")
+            atKeyword("class")  -> {
+                if (!topLevel) {
+                    unsupported(current(), "local class declaration")
+                }
+                parseClass(modifiers)
             }
-            parseEnum(modifiers)
+            atKeyword("object") -> parseObject(modifiers)
+            atKeyword("expose") -> parseExpose(modifiers)
+            atKeyword("enum")   -> {
+                if (!topLevel) {
+                    unsupported(current(), "local enum declaration")
+                }
+                parseEnum(modifiers)
+            }
+            atKeyword("var")    -> unsupported(current(), "var binding")
+            else                -> fail(current(), "Expected a declaration, found ${current().describe()}")
         }
-        atKeyword("var")    -> unsupported(current(), "var binding")
-        else                -> fail(current(), "Expected a declaration, found ${current().describe()}")
     }
 
     private fun parseModifiers(): Modifiers {
@@ -151,6 +156,7 @@ class Parser(private val source: SourceFile,
         var isOverride = false
         var isLazy = false
         var isTailrec = false
+        var isOperator = false
         var sawAny = false
 
         while (at(TokenKind.KEYWORD)) {
@@ -205,12 +211,17 @@ class Parser(private val source: SourceFile,
                     sawAny = true
                     advance()
                 }
+                "operator"  -> {
+                    isOperator = true
+                    sawAny = true
+                    advance()
+                }
                 else        -> break
             }
         }
 
         val end = if (sawAny) lastConsumedEnd() else start
-        return Modifiers(visibility, isAbstract, isOpen, isOverride, isLazy, isTailrec, Span(start, end))
+        return Modifiers(visibility, isAbstract, isOpen, isOverride, isLazy, isTailrec, Span(start, end), isOperator)
     }
 
     private fun parseFunction(modifiers: Modifiers, topLevel: Boolean): FunctionDecl {
@@ -221,12 +232,14 @@ class Parser(private val source: SourceFile,
         var typeParams: List<TypeParam> = emptyList()
         var receiverType: TypeAST? = null
         val name: String
+        var nameSpan: Span
         when {
             at(TokenKind.LBRACKET) -> {
                 typeParams = parseTypeParams()
                 val head = parseExtensionHead()
                 receiverType = head.receiver
                 name = head.name
+                nameSpan = head.nameSpan
                 if (!topLevel) {
                     diagnostics.error("Local extension functions are not supported yet", Span(start, lastConsumedEnd()))
                 }
@@ -235,12 +248,15 @@ class Parser(private val source: SourceFile,
                 val head = parseExtensionHead()
                 receiverType = head.receiver
                 name = head.name
+                nameSpan = head.nameSpan
                 if (!topLevel) {
                     diagnostics.error("Local extension functions are not supported yet", Span(start, lastConsumedEnd()))
                 }
             }
             else -> {
-                name = expectIdentifier("function name").text
+                val nameToken = parseFunctionName("function name")
+                name = nameToken.text
+                nameSpan = nameToken.span
                 if (at(TokenKind.LBRACKET))
                     typeParams = parseTypeParams()
             }
@@ -260,6 +276,21 @@ class Parser(private val source: SourceFile,
                 body = parseExpression()
             }
             at(TokenKind.LBRACE)   -> body = parseBlock()
+        }
+
+        if (modifiers.isOperator) {
+            if (name !in OPERATOR_DECLARABLE_NAMES) {
+                diagnostics.error(
+                    "Unsupported operator '$name'; expected one of ${OPERATOR_DECLARABLE_NAMES.joinToString(", ")}",
+                    nameSpan,
+                )
+            }
+            val expectedParams = if (receiverType == null && topLevel) 2 else 1
+            if (params.size != expectedParams) {
+                diagnostics.error("Operator '$name' must declare $expectedParams parameter(s)", nameSpan)
+            }
+        } else if (name in OPERATOR_DECLARABLE_NAMES) {
+            diagnostics.error("Function '$name' must be declared with 'operator'", nameSpan)
         }
 
         return FunctionDecl(modifiers, name, typeParams, params, returnType, effect, body, receiverType, Span(start, lastConsumedEnd()))
@@ -282,18 +313,18 @@ class Parser(private val source: SourceFile,
         return false
     }
 
-    private data class ExtensionHead(val receiver: NamedTypeAST, val name: String)
+    private data class ExtensionHead(val receiver: NamedTypeAST, val name: String, val nameSpan: Span)
 
     private fun parseExtensionHead(): ExtensionHead {
         val start = current().span.start
         val segments = arrayListOf<Pair<Token, List<TypeAST>>>()
-        if (!at(TokenKind.IDENTIFIER))
+        if (!isSymbolicNameToken(current()) && !at(TokenKind.IDENTIFIER))
             fail(current(), "Expected extension receiver type")
-        var segment = expectIdentifier("extension receiver type")
+        var segment = parseFunctionName("extension receiver type")
         var arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
         segments.add(segment to arguments)
         while (match(TokenKind.DOT)) {
-            segment = expectIdentifier("function name")
+            segment = parseFunctionName("function name")
             arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
             segments.add(segment to arguments)
         }
@@ -315,7 +346,7 @@ class Parser(private val source: SourceFile,
             lastReceiver.second,
             receiverSpan,
         )
-        return ExtensionHead(receiver, method.first.text)
+        return ExtensionHead(receiver, method.first.text, method.first.span)
     }
 
     private fun parseParameterList(isConstructor: Boolean): List<Parameter> {
@@ -369,7 +400,7 @@ class Parser(private val source: SourceFile,
             }
         }
 
-        val name = expectIdentifier("parameter name").text
+        val name = parseTypeName("parameter name").text
         expect(TokenKind.COLON, "':' before parameter type")
         val type = parseParameterType()
         return Parameter(name, type, isField, visibility, Span(start, type.span.end))
@@ -459,7 +490,7 @@ class Parser(private val source: SourceFile,
             return LetDecl(modifiers, "", null, initializer, null, topLevel, Span(start, lastConsumedEnd()), pattern)
         }
 
-        val name = expectIdentifier("binding name").text
+        val name = parseTypeName("binding name").text
         val type = if (match(TokenKind.COLON)) parseType() else null
 
         var initializer: Expr? = null
@@ -559,7 +590,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseTrait(modifiers: Modifiers): TraitDecl {
         val start = expectKeyword("trait").span.start
-        val name = expectIdentifier("trait name").text
+        val name = parseTypeName("trait name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
         val parents = if (match(TokenKind.COLON_COLON)) parseParents() else emptyList()
         val members = parseMembers(allowObject = false)
@@ -568,7 +599,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseClass(modifiers: Modifiers): ClassDecl {
         val start = expectKeyword("class").span.start
-        val name = expectIdentifier("class name").text
+        val name = parseTypeName("class name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
 
         var constructorVisibility = Visibility.PUBLIC
@@ -610,7 +641,7 @@ class Parser(private val source: SourceFile,
             diagnostics.error("Tailrec is only valid on function declarations", modifiers.span)
         }
         val start = expectKeyword("enum").span.start
-        val name = expectIdentifier("enum name").text
+        val name = parseTypeName("enum name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
         val parents = if (match(TokenKind.COLON_COLON)) {
             parseParents()
@@ -698,7 +729,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseObject(modifiers: Modifiers): ObjectDecl {
         val start = expectKeyword("object").span.start
-        val name = expectIdentifier("object name").text
+        val name = parseTypeName("object name").text
 
         if (at(TokenKind.LBRACKET)) {
             diagnostics.error("object cannot have type parameters", current().span)
@@ -859,30 +890,44 @@ class Parser(private val source: SourceFile,
         while (lookahead < tokens.size) {
             when (tokens[lookahead].kind) {
                 TokenKind.NEWLINE -> lookahead++
-                TokenKind.IDENTIFIER -> {
-                    lookahead++
+                else -> {
+                    val afterName = skipSafeName(lookahead) ?: return false
+                    lookahead = afterName
                     while (lookahead < tokens.size && tokens[lookahead].kind == TokenKind.NEWLINE) lookahead++
-                    val next = tokens.getOrNull(lookahead)?.kind
-                    when (next) {
+                    when (tokens.getOrNull(lookahead)?.kind) {
                         TokenKind.COMMA -> {
                             lookahead++
                             while (lookahead < tokens.size && tokens[lookahead].kind == TokenKind.NEWLINE) lookahead++
                             if (tokens.getOrNull(lookahead)?.kind == TokenKind.ARROW) return true
                         }
-                        TokenKind.ARROW  -> return true
-                        else             -> return false
+                        TokenKind.ARROW -> return true
+                        else            -> return false
                     }
                 }
-                else -> return false
             }
         }
         return false
     }
 
+    private fun skipSafeName(lookahead: Int): Int? {
+        val token = tokens.getOrNull(lookahead) ?: return null
+        if (token.kind == TokenKind.IDENTIFIER) return lookahead + 1
+        if (!isSafeSymbolToken(token)) return null
+        var end = token.span.end
+        var next = lookahead + 1
+        while (true) {
+            val candidate = tokens.getOrNull(next) ?: break
+            if (!isSafeSymbolToken(candidate) || candidate.span.start != end) break
+            end = candidate.span.end
+            next++
+        }
+        return next
+    }
+
     private fun parseBraceLambdaParams(): List<LambdaParameter> {
         val params = arrayListOf<LambdaParameter>()
         while (true) {
-            val token = expectIdentifier("lambda parameter name")
+            val token = parseTypeName("lambda parameter name")
             params.add(LambdaParameter(token.text, null, token.span))
             if (!at(TokenKind.COMMA)) break
             advance()
@@ -954,7 +999,7 @@ class Parser(private val source: SourceFile,
                             Span(expression.span.start, indexToken.span.end),
                         )
                     } else {
-                        val name = expectIdentifier("member name").text
+                        val name = parseFunctionName("member name").text
                         expression = FieldAccessExpr(expression, name, Span(expression.span.start, lastConsumedEnd()))
                     }
                 }
@@ -1059,7 +1104,12 @@ class Parser(private val source: SourceFile,
                 advance()
                 VariableExpr(token.text, token.span)
             }
-            else                    -> fail(token, "Expected an expression, found ${token.describe()}")
+            else                    -> if (isSafeSymbolToken(token)) {
+                val name = parseTypeName("expression name")
+                VariableExpr(name.text, name.span)
+            } else {
+                fail(token, "Expected an expression, found ${token.describe()}")
+            }
         }
     }
 
@@ -1091,7 +1141,7 @@ class Parser(private val source: SourceFile,
         if (!at(TokenKind.RPAREN)) {
             while (true) {
                 val paramStart = current().span.start
-                val name = expectIdentifier("lambda parameter name").text
+                val name = parseTypeName("lambda parameter name").text
                 val type = if (match(TokenKind.COLON)) parseType() else null
                 params.add(LambdaParameter(name, type, Span(paramStart, lastConsumedEnd())))
                 if (match(TokenKind.COMMA)) {
@@ -1347,7 +1397,7 @@ class Parser(private val source: SourceFile,
         val start = expectKeyword("super").span.start
         var traitName: String? = null
         if (match(TokenKind.LBRACKET)) {
-            traitName = expectIdentifier("trait name").text
+            traitName = parseTypeName("trait name").text
             expect(TokenKind.RBRACKET, "super[Trait] ']'")
         }
         return SuperExpr(traitName, Span(start, lastConsumedEnd()))
@@ -1406,7 +1456,7 @@ class Parser(private val source: SourceFile,
                 advance()
                 WildcardTypeAST(token.span)
             }
-            token.kind == TokenKind.IDENTIFIER                      -> parseNamedType()
+            isTypeNameToken(token)                                  -> parseNamedType()
             else                                                    -> fail(token, "Expected a type, found ${token.describe()}")
         }
     }
@@ -1539,10 +1589,10 @@ class Parser(private val source: SourceFile,
     private fun parseQualifiedName(): QualifiedName {
         val start = current().span.start
         val parts = arrayListOf<String>()
-        parts.add(expectIdentifier("name").text)
-        while (at(TokenKind.DOT) && peek(1).kind == TokenKind.IDENTIFIER) {
+        parts.add(parseTypeName("name").text)
+        while (at(TokenKind.DOT) && isTypeNameToken(peek(1))) {
             advance()
-            parts.add(expectIdentifier("name segment").text)
+            parts.add(parseTypeName("name segment").text)
         }
         return QualifiedName(parts, Span(start, lastConsumedEnd()))
     }
@@ -1709,6 +1759,68 @@ class Parser(private val source: SourceFile,
         if (at(TokenKind.IDENTIFIER))
             return advance()
         fail(current(), "Expected $description, found ${current().describe()}")
+    }
+
+    private fun isSafeSymbolToken(token: Token): Boolean = when (token.kind) {
+        TokenKind.SYMBOL_IDENTIFIER,
+        TokenKind.STAR,
+        TokenKind.PERCENT,
+        TokenKind.AMPERSAND,
+        TokenKind.PIPE,
+        TokenKind.ANDAND,
+        TokenKind.OROR -> true
+        else           -> false
+    }
+
+    private fun isTypeNameToken(token: Token): Boolean
+        = token.kind == TokenKind.IDENTIFIER || isSafeSymbolToken(token)
+
+    private fun isSymbolicNameToken(token: Token): Boolean = when (token.kind) {
+        TokenKind.SYMBOL_IDENTIFIER,
+        TokenKind.PLUS,
+        TokenKind.MINUS,
+        TokenKind.STAR,
+        TokenKind.SLASH,
+        TokenKind.PERCENT,
+        TokenKind.BANG,
+        TokenKind.AMPERSAND,
+        TokenKind.PIPE,
+        TokenKind.ANDAND,
+        TokenKind.OROR -> true
+        else           -> false
+    }
+
+    private fun parseTypeName(description: String): Token {
+        if (at(TokenKind.IDENTIFIER))
+            return advance()
+        if (!isSafeSymbolToken(current()))
+            fail(current(), "Expected $description, found ${current().describe()}")
+        val first = advance()
+        val text = StringBuilder(first.text)
+        var end = first.span.end
+        while (isSafeSymbolToken(current()) && current().span.start == end) {
+            text.append(current().text)
+            end = current().span.end
+            advance()
+        }
+        return Token(TokenKind.SYMBOL_IDENTIFIER, text.toString(), Span(first.span.start, end))
+    }
+
+    private fun parseFunctionName(description: String): Token {
+        if (at(TokenKind.IDENTIFIER))
+            return advance()
+        if (!isSymbolicNameToken(current()))
+            fail(current(), "Expected $description, found ${current().describe()}")
+        val first = current()
+        val text = StringBuilder(first.text)
+        var end = first.span.end
+        advance()
+        while (isSymbolicNameToken(current()) && current().span.start == end) {
+            text.append(current().text)
+            end = current().span.end
+            advance()
+        }
+        return Token(TokenKind.SYMBOL_IDENTIFIER, text.toString(), Span(first.span.start, end))
     }
 
     private fun lastConsumedEnd(): Int

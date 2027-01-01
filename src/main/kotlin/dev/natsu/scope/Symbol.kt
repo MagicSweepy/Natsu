@@ -12,4 +12,5 @@ data class Symbol(val name: String,
                   val file: String = "",
                   val owner: String? = null,
                   val isTopLevel: Boolean = false,
-                  val isExtension: Boolean = false)
+                  val isExtension: Boolean = false,
+                  val isOperator: Boolean = false)

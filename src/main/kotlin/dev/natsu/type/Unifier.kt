@@ -135,6 +135,24 @@ class Unifier(private val fresh: Fresh) {
         }
     }
 
+    fun tryUnifyAll(pairs: List<Pair<Type, Type>>): Boolean {
+        val mark = journal.size
+        val previous = recording
+        recording = true
+        return try {
+            pairs.forEach { (first, second) -> unify(first, second) }
+            true
+        } catch (_: TypeMismatchException) {
+            rollback(mark)
+            false
+        } catch (_: RowMismatchException) {
+            rollback(mark)
+            false
+        } finally {
+            recording = previous
+        }
+    }
+
     fun tryUnifyLabels(expected: RowLabel, actual: RowLabel): Boolean {
         if (expected.arguments.size != actual.arguments.size)
             return false

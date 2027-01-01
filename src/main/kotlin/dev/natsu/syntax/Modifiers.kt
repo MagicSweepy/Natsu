@@ -6,4 +6,5 @@ data class Modifiers(val visibility: Visibility = Visibility.PUBLIC,
                      val isOverride: Boolean = false,
                      val isLazy: Boolean = false,
                      val isTailrec: Boolean = false,
-                     val span: Span = Span.NONE)
+                     val span: Span = Span.NONE,
+                     val isOperator: Boolean = false)

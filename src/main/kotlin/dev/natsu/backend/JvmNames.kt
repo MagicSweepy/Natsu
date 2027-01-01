@@ -18,6 +18,8 @@ object JvmNames {
 
     fun moduleBinaryName(namespace: String): String = module(namespace).replace('/', '.')
 
+    fun methodName(name: String): String = if (name == "/") "\$div" else name
+
     fun namespaceOf(owner: String?): String? {
         if (owner == null) return null
         if ('#' in owner) return owner.substringBeforeLast('#')

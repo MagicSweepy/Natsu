@@ -80,7 +80,8 @@ class NatsuHighlightLexer : LexerBase() {
 
     private fun classify(token: Token, previous: Token?): IElementType = when (token.kind) {
         TokenKind.KEYWORD -> NatsuTokenTypes.KEYWORD
-        TokenKind.IDENTIFIER -> classifyIdentifier(token, previous)
+        TokenKind.IDENTIFIER,
+        TokenKind.SYMBOL_IDENTIFIER -> classifyIdentifier(token, previous)
         TokenKind.INT_LITERAL,
         TokenKind.FLOAT_LITERAL -> NatsuTokenTypes.NUMBER
         TokenKind.CHAR_LITERAL -> NatsuTokenTypes.CHAR

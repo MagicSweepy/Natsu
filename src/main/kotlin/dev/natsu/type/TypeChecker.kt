@@ -102,6 +102,9 @@ class TypeChecker(private val universe: TypeUniverse,
     val extensionSelections: Map<FieldAccessExpr, ExtensionSelection>
         get() = extensionSelectionMap
     private val integerLiteralOverrides = IdentityHashMap<IntLiteralExpr, Type>()
+    private val operatorSelectionMap = IdentityHashMap<BinaryExpr, OperatorSelection>()
+    val operatorSelections: Map<BinaryExpr, OperatorSelection>
+        get() = operatorSelectionMap
 
     fun check(): Map<String, Type> {
         checkTopLevel()
@@ -532,7 +535,8 @@ class TypeChecker(private val universe: TypeUniverse,
                        member.modifiers.visibility,
                        member.body != null,
                        member.modifiers.isOpen || member.modifiers.isAbstract,
-                       member.modifiers.isOverride)
+                       member.modifiers.isOverride,
+                       member.modifiers.isOperator)
         }
         val info = ObjectInfo(decl.name, fields, methods, parents)
         localObjectInfos[decl.name] = info
@@ -664,7 +668,8 @@ class TypeChecker(private val universe: TypeUniverse,
         signatures.forEach { (name, signature) ->
             val method = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
             methods[name] = MethodInfo(
-                typeParams, signature.scheme, method.modifiers.visibility, method.body != null)
+                typeParams, signature.scheme, method.modifiers.visibility, method.body != null,
+                isOperator = method.modifiers.isOperator)
         }
         checkExposeInterface(ExposeInfo(decl.name, typeParams, paramTypes, target, methods), decl.span)
     }
@@ -1377,6 +1382,11 @@ class TypeChecker(private val universe: TypeUniverse,
         val row = combineRows(listOf(left.row, right.row))
         if (isNothing(left.type) || isNothing(right.type))
             return Inferred(TConst("Nothing"), row)
+        operatorSymbol(expression.operator)?.let { symbol ->
+            if (!usesBuiltinOperator(expression.operator, left.type, right.type)) {
+                resolveUserOperator(expression, symbol, left, right, level)?.let { return it }
+            }
+        }
         when (expression.operator) {
             BinaryOperator.AND,
             BinaryOperator.OR            -> {
@@ -1421,6 +1431,89 @@ class TypeChecker(private val universe: TypeUniverse,
                 return Inferred(left.type, row)
             }
         }
+    }
+
+    private fun operatorSymbol(operator: BinaryOperator): String? = when (operator) {
+        BinaryOperator.ADD       -> "+"
+        BinaryOperator.SUBTRACT  -> "-"
+        BinaryOperator.MULTIPLY  -> "*"
+        BinaryOperator.DIVIDE    -> "/"
+        BinaryOperator.REMAINDER -> "%"
+        else                     -> null
+    }
+
+    private fun usesBuiltinOperator(operator: BinaryOperator, leftType: Type, rightType: Type): Boolean {
+        val stringAllowed = operator == BinaryOperator.ADD
+        return isBuiltinArithmeticOperand(leftType, stringAllowed) &&
+            isBuiltinArithmeticOperand(rightType, stringAllowed)
+    }
+
+    private fun isBuiltinArithmeticOperand(type: Type, stringAllowed: Boolean): Boolean {
+        val pruned = TypeOps.prune(type)
+        if (pruned is TVar) return true
+        if (pruned !is TConst) return false
+        if (pruned.name in setOf("Byte", "Short", "Int", "Long", "Float", "Double")) return true
+        return stringAllowed && pruned.name == "String"
+    }
+
+    private fun resolveUserOperator(expression: BinaryExpr,
+                                    symbol: String,
+                                    left: Inferred,
+                                    right: Inferred,
+                                    level: Int): Inferred? {
+        val member = operatorMemberType(left.type, symbol, right.type, level, expression.span)
+        if (member != null) {
+            operatorSelectionMap[expression] = OperatorSelection(OperatorCallKind.MEMBER, symbol, null, member)
+            return Inferred(member.result, combineRows(listOf(left.row, right.row, member.row)))
+        }
+
+        val extensionMatches = universe.visibleExtensions(symbol)
+            .filter { it.symbol.isOperator }
+            .mapNotNull { visible ->
+                val functionType = instantiate(visible.scheme, level) as? TFun ?: return@mapNotNull null
+                if (functionType.params.size != 2) return@mapNotNull null
+                if (!unifier.tryUnifyAll(listOf(functionType.params[0] to left.type,
+                                                functionType.params[1] to right.type))) {
+                    return@mapNotNull null
+                }
+                OperatorSelection(OperatorCallKind.EXTENSION, symbol, visible.symbol, functionType)
+            }
+        if (extensionMatches.isNotEmpty()) {
+            if (extensionMatches.size > 1) {
+                diagnostics.error(
+                    "Ambiguous operator '$symbol' for ${TypePrinter.print(left.type)} and ${TypePrinter.print(right.type)}",
+                    expression.span,
+                )
+            }
+            val selected = extensionMatches.first()
+            operatorSelectionMap[expression] = selected
+            return Inferred(selected.type.result,
+                            combineRows(listOf(left.row, right.row, selected.type.row)))
+        }
+
+        val topLevelMatches = universe.visibleTopLevelOperators(symbol)
+            .mapNotNull { visible ->
+                val functionType = instantiate(visible.scheme, level) as? TFun ?: return@mapNotNull null
+                if (functionType.params.size != 2) return@mapNotNull null
+                if (!unifier.tryUnifyAll(listOf(functionType.params[0] to left.type,
+                                                functionType.params[1] to right.type))) {
+                    return@mapNotNull null
+                }
+                OperatorSelection(OperatorCallKind.TOP_LEVEL, symbol, visible.symbol, functionType)
+            }
+        if (topLevelMatches.isNotEmpty()) {
+            if (topLevelMatches.size > 1) {
+                diagnostics.error(
+                    "Ambiguous operator '$symbol' for ${TypePrinter.print(left.type)} and ${TypePrinter.print(right.type)}",
+                    expression.span,
+                )
+            }
+            val selected = topLevelMatches.first()
+            operatorSelectionMap[expression] = selected
+            return Inferred(selected.type.result,
+                            combineRows(listOf(left.row, right.row, selected.type.row)))
+        }
+        return null
     }
 
     private fun checkNumeric(type: Type, span: Span) {
@@ -1960,6 +2053,58 @@ class TypeChecker(private val universe: TypeUniverse,
             }
             else    -> null
         }
+    }
+
+    private fun operatorMemberType(type: Type,
+                                   name: String,
+                                   argumentType: Type,
+                                   level: Int,
+                                   span: Span): TFun? {
+        val pruned = TypeOps.prune(type)
+        val owner = when (pruned) {
+            is TConst -> pruned.name
+            is TApp   -> ownerName(pruned) ?: return null
+            else      -> return null
+        }
+        val arguments = argumentsOf(pruned)
+
+        fun match(method: MethodInfo, ownerName: String, args: List<Type>): TFun? {
+            if (!method.isOperator) return null
+            val methodType = instantiateMethod(method, args, level) as? TFun ?: return null
+            if (methodType.params.size != 1) return null
+            if (!unifier.tryUnifyAll(listOf(methodType.params[0] to argumentType))) return null
+            checkMemberVisibility(method.visibility, ownerName, name, span)
+            return methodType
+        }
+
+        universe.classes[owner]?.let { info ->
+            info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
+            info.parents.forEach { parent ->
+                val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
+                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+            }
+        }
+        universe.enums[owner]?.let { info ->
+            info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
+            info.parents.forEach { parent ->
+                val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
+                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+            }
+        }
+        universe.traits[owner]?.let { info ->
+            info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
+            info.parents.forEach { parent ->
+                val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
+                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+            }
+        }
+        universe.objects[owner]?.let { info ->
+            info.methods[name]?.let { method -> match(method, info.name, emptyList())?.let { return it } }
+            info.parents.forEach { parent ->
+                operatorMemberType(parent, name, argumentType, level, span)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun memberOf(owner: String,

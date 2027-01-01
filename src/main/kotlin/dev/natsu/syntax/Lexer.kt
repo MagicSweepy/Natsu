@@ -373,6 +373,11 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
     private fun lexSymbol() {
         val start = offset
         val char = text[offset]
+        if (isSymbolIdentifierChar(char)) {
+            while (offset < text.length && isSymbolIdentifierChar(text[offset])) offset++
+            emit(TokenKind.SYMBOL_IDENTIFIER, start, offset)
+            return
+        }
         val kind = when (char) {
             '{' -> {
                 if (modes.last() == Mode.INTERPOLATION) {
@@ -502,6 +507,17 @@ class Lexer(private val source: SourceFile, private val diagnostics: DiagnosticP
     private fun isIdentifierStart(char: Char): Boolean = char == '_' || Character.isLetter(char)
 
     private fun isIdentifierPart(char: Char): Boolean = char == '_' || Character.isLetterOrDigit(char)
+
+    private fun isSymbolIdentifierChar(char: Char): Boolean {
+        if (char.code < 0x80) return char == '?' || char == '^' || char == '~'
+        if (Character.isSurrogate(char)) return false
+        return when (Character.getType(char)) {
+            Character.MATH_SYMBOL.toInt(),
+            Character.OTHER_SYMBOL.toInt(),
+            Character.CURRENCY_SYMBOL.toInt() -> true
+            else -> false
+        }
+    }
 
     private enum class Mode {
         NORMAL,

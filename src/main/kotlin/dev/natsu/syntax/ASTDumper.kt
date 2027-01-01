@@ -474,6 +474,8 @@ class ASTDumper {
             append("lazy ")
         if (modifiers.isTailrec)
             append("tailrec ")
+        if (modifiers.isOperator)
+            append("operator ")
     }
 
     private fun visibilityText(visibility: Visibility): String = when (visibility) {

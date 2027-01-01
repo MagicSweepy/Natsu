@@ -36,12 +36,14 @@ val KEYWORDS: Set<String> = setOf(
     "pure",
     "extern",
     "lazy",
-    "tailrec")
+    "tailrec",
+    "operator")
 
 enum class TokenKind {
     EOF,
     NEWLINE,
     IDENTIFIER,
+    SYMBOL_IDENTIFIER,
     KEYWORD,
     INT_LITERAL,
     FLOAT_LITERAL,
@@ -90,6 +92,7 @@ data class Token(val kind: TokenKind, val text: String, val span: Span) {
         TokenKind.EOF                 -> "end of file"
         TokenKind.NEWLINE             -> "newline"
         TokenKind.IDENTIFIER          -> "identifier '$text'"
+        TokenKind.SYMBOL_IDENTIFIER   -> "symbol identifier '$text'"
         TokenKind.KEYWORD             -> "keyword '$text'"
         TokenKind.INT_LITERAL,
         TokenKind.FLOAT_LITERAL       -> "number '$text'"

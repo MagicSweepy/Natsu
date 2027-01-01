@@ -29,6 +29,7 @@ import dev.natsu.syntax.VariablePattern
 import java.util.IdentityHashMap
 
 data class VisibleExtension(val symbol: Symbol, val scheme: Scheme)
+data class VisibleOperator(val symbol: Symbol, val scheme: Scheme)
 
 class TypeUniverse(val moduleScope: ModuleScope,
                    private val modules: ModuleTable,
@@ -96,6 +97,31 @@ class TypeUniverse(val moduleScope: ModuleScope,
                     ?: return@mapNotNull null
                 VisibleExtension(symbol, importedFunctionScheme(declaration, symbol.namespace))
             }
+    }
+
+    fun visibleTopLevelOperators(name: String): List<VisibleOperator> {
+        val result = arrayListOf<VisibleOperator>()
+        val own = moduleScope.values.lookupLocal(name)
+        if (own != null && own.isOperator && own.kind == SymbolKind.FUNCTION && !own.isExtension) {
+            val declaration = moduleScope.module.declarations
+                .filterIsInstance<FunctionDecl>()
+                .firstOrNull { it.name == name && it.receiverType == null && it.modifiers.isOperator }
+            if (declaration != null) {
+                signatureOf(declaration)?.let { result.add(VisibleOperator(own, it.scheme)) }
+            }
+        }
+        moduleScope.imports.values(name)
+            .filter { it.isOperator && it.kind == SymbolKind.FUNCTION && !it.isExtension }
+            .forEach { symbol ->
+                val module = modules.find(symbol.namespace) ?: return@forEach
+                val declaration = module.module.declarations
+                    .filterIsInstance<FunctionDecl>()
+                    .firstOrNull { it.name == symbol.name && it.receiverType == null && it.modifiers.isOperator }
+                if (declaration != null) {
+                    result.add(VisibleOperator(symbol, importedFunctionScheme(declaration, symbol.namespace)))
+                }
+            }
+        return result
     }
 
     fun isCached(decl: FunctionDecl): Boolean = decl in reusedSignatures
@@ -468,7 +494,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                                               member.modifiers.visibility,
                                               member.body != null,
                                               implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract || member.modifiers.isOverride,
-                                              member.modifiers.isOverride)
+                                              member.modifiers.isOverride,
+                                              member.modifiers.isOperator)
         }
         return methods
     }
@@ -606,7 +633,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
                 methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null,
                     implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract ||
-                        member.modifiers.isOverride, member.modifiers.isOverride)
+                        member.modifiers.isOverride, member.modifiers.isOverride, member.modifiers.isOperator)
             }
         }
         return methods
