@@ -1,0 +1,12 @@
+8 7 7
+7 8
+3
+5 6 ab
+5 0 true
+6
+Less Equal Greater
+Less Less Less
+true false
+Greater 0 true
+Success(3) Failure(bad) Success(2)
+Cons(1, Cons(2, Cons(3, Nil)))

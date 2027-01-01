@@ -47,10 +47,29 @@ object OptionFoldable :: Foldable[Option] {
     }
 }
 
+object OptionTraversable :: Traversable[Option] {
+  override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
+
+  override def foldLeft[A, B, E](fa: Option[A], init: B, f: (B, A) -> B @E): B @E =
+    match (fa) {
+      case Some(value) -> f(init, value)
+      case None -> init
+    }
+
+  override def traverse[G[_], A, B, E](app: Applicative[G],
+                                     fa: Option[A],
+                                     f: (A) -> G[B] @E): G[Option[B]] @E =
+    match (fa) {
+      case Some(value) -> app.map(f(value), (b) => Some(b))
+      case None -> app.of(None)
+    }
+}
+
+
 object OptionApplicative :: Applicative[Option] {
   override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
 
-  override def point[A](value: A): Option[A] @pure = Some(value)
+  override def of[A](value: A): Option[A] @pure = Some(value)
 
   override def ap[A, B](ff: Option[(A) -> B], fa: Option[A]): Option[B] @pure =
     match (ff) {
@@ -62,7 +81,7 @@ object OptionApplicative :: Applicative[Option] {
 object OptionMonad :: Monad[Option] {
   override def map[A, B, E](fa: Option[A], f: (A) -> B @E): Option[B] @E = fa.map(f)
 
-  override def point[A](value: A): Option[A] @pure = Some(value)
+  override def of[A](value: A): Option[A] @pure = Some(value)
 
   override def ap[A, B](ff: Option[(A) -> B], fa: Option[A]): Option[B] @pure =
     match (ff) {

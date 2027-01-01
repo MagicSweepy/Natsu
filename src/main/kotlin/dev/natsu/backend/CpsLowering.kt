@@ -747,7 +747,9 @@ class CpsLowering(private val program: CoreProgram) {
         val parameters = targetParameters(target)
         return lowerArguments(expression.arguments, parameters, 0, context, emptyList()) { arguments ->
             val result = freshName()
-            CallTerm(target, arguments, ContLam(result, cont(VarAtom(result, expression.type))), expression.span)
+            val declaredResult = (target as? StaticCall)?.let { functions[it.name]?.resultType }
+            val value = coerceResult(VarAtom(result, expression.type), expression.type, declaredResult)
+            CallTerm(target, arguments, ContLam(result, cont(value)), expression.span)
         }
     }
 
@@ -802,6 +804,24 @@ class CpsLowering(private val program: CoreProgram) {
                 }
             }
         }
+    }
+
+    private fun coerceResult(atom: Atom, expected: Type, expectedSource: Type?): Atom {
+        val expectedFunction = TypeOps.prune(expected) as? dev.natsu.type.TFun ?: return atom
+        val actualFunction = expectedSource?.let { TypeOps.prune(it) } as? dev.natsu.type.TFun ?: return atom
+        val expectedAbi = AbiAnalysis.of(expectedFunction.row)
+        val actualAbi = AbiAnalysis.of(actualFunction.row)
+        if (expectedAbi == actualAbi) return atom
+        return wrapFunctionAbi(atom, expectedFunction, expectedAbi, actualAbi)
+    }
+
+    private fun wrapFunctionAbi(atom: Atom, expected: dev.natsu.type.TFun, expectedAbi: Abi, actualAbi: Abi): Atom {
+        val parameters = expected.params.mapIndexed { index, type -> CpsParam("c$index", type) }
+        val result = freshName()
+        val call = CallTerm(FunctionCall(atom, actualAbi, expected.result),
+                            parameters.map { VarAtom(it.name, it.type) },
+                            ContLam(result, ReturnTerm(VarAtom(result, expected.result))))
+        return ClosureAtom(CpsClosure(freshName(), expectedAbi, parameters, call, expected), expected)
     }
 
     // Generic effect-polymorphic parameters compile as CPS; lift a direct function argument at the call site.

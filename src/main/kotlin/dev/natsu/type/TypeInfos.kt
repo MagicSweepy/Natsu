@@ -14,7 +14,8 @@ class MethodInfo(val classParams: List<TVar>,
                  val isOpen: Boolean = false,
                  val isOverride: Boolean = false,
                  val isOperator: Boolean = false,
-                 val isInfix: Boolean = false)
+                 val isInfix: Boolean = false,
+                 val vararg: Boolean = false)
 
 class ClassInfo(val name: String,
                 val typeParams: List<TVar>,
@@ -43,7 +44,8 @@ class EnumInfo(val name: String,
                val typeParams: List<TVar>,
                val cases: List<CaseInfo>,
                val methods: Map<String, MethodInfo>,
-               val parents: List<Type>)
+               val parents: List<Type>,
+               val namespace: String = "")
 
 class CaseInfo(val name: String,
                val scheme: Scheme,

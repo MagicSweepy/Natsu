@@ -28,6 +28,7 @@ object TypeCheck {
                                checker.memberReferences,
                                checker.extensionSelections,
                                checker.operatorSelections,
-                               checker.infixSelections)
+                               checker.infixSelections,
+                               checker.varargCalls)
     }
 }

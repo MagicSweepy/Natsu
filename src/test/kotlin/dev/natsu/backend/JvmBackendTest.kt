@@ -502,6 +502,43 @@ class JvmBackendTest {
     }
 
     @Test
+    fun `adapts returned function values across effect abi`() {
+        val source = """
+            namespace demo
+
+            effect tick {
+              def tick(): Unit
+            }
+
+            def inc(value: Int): Int @pure = value + 1
+
+            def twice(value: Int): Int @pure = value * 2
+
+            def ticked(value: Int): Int @tick = {
+              tick()
+              value + 1
+            }
+
+            def compose[A, B, C, E](f: (B) -> C @E, g: (A) -> B @E): (A) -> C @E =
+              (value) => f(g(value))
+
+            def main(): Unit @io = {
+              let composed = compose(inc, twice)
+              println("${'$'}{composed(3)}")
+              let mapped = handle {
+                let step = compose(ticked, ticked)
+                step(1)
+              } with {
+                tick() -> resume(())
+              }
+              println("${'$'}{mapped}")
+            }
+            """.trimIndent()
+        assertBackendsAgree(source)
+        TestPlatform.assertOutput(TestPlatform.run(source), "7\n3\n")
+    }
+
+    @Test
     fun `runs by-name parameters`() {
         assertBackendsAgree(
             """

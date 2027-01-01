@@ -109,8 +109,13 @@ class TypeChecker(private val universe: TypeUniverse,
     private val infixSelectionMap = IdentityHashMap<InfixExpr, OperatorSelection>()
     val infixSelections: Map<InfixExpr, OperatorSelection>
         get() = infixSelectionMap
+    private val varargCallMap = IdentityHashMap<CallExpr, VarargCall>()
+    val varargCalls: Map<CallExpr, VarargCall>
+        get() = varargCallMap
+    private val varargCalleeMap = IdentityHashMap<Expr, Boolean>()
 
     fun check(): Map<String, Type> {
+        checkVarargDeclarations()
         checkTopLevel()
         checkTypeMembers()
         checkEffectRows()
@@ -120,6 +125,30 @@ class TypeChecker(private val universe: TypeUniverse,
         checkMain()
         collectInferred()
         return inferred
+    }
+
+    private fun checkVarargDeclarations() {
+        val declarations = universe.moduleScope.module.declarations
+        declarations.filterIsInstance<FunctionDecl>().forEach(::validateVarargDeclaration)
+        declarations.forEach { decl ->
+            val members = when (decl) {
+                is ClassDecl  -> decl.members
+                is TraitDecl  -> decl.members
+                is ObjectDecl -> decl.members
+                is EnumDecl   -> decl.members
+                else          -> emptyList()
+            }
+            members.filterIsInstance<FunctionDecl>().forEach(::validateVarargDeclaration)
+        }
+    }
+
+    private fun validateVarargDeclaration(decl: FunctionDecl) {
+        val parameter = decl.params.lastOrNull() ?: return
+        if (!parameter.isVararg) return
+        val signature = universe.signatureOf(decl) ?: return
+        if (listElementType(signature.paramTypes.lastOrNull()) == null) {
+            diagnostics.error("Vararg parameter must have type List[T]", parameter.span)
+        }
     }
 
     private fun checkEffectRows() {
@@ -202,7 +231,8 @@ class TypeChecker(private val universe: TypeUniverse,
                     }
                     components[index].forEach { member ->
                         val signature = universe.signatureOf(member) ?: return@forEach
-                        env.define(member.name, ValueInfo(generalize(signature, 0)))
+                        env.define(member.name, ValueInfo(generalize(signature, 0),
+                                                         vararg = member.params.lastOrNull()?.isVararg == true))
                     }
                 }
                 else            -> Unit
@@ -327,7 +357,7 @@ class TypeChecker(private val universe: TypeUniverse,
         defineInheritedMembers(info.parents, memberEnv)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(memberScheme(method)))
+            memberEnv.define(name, ValueInfo(memberScheme(method), vararg = method.vararg))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
@@ -390,7 +420,7 @@ class TypeChecker(private val universe: TypeUniverse,
         defineInheritedMembers(info.parents, memberEnv)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(memberScheme(method)))
+            memberEnv.define(name, ValueInfo(memberScheme(method), vararg = method.vararg))
         }
         val previousClass = currentClass
         currentClass = decl.name
@@ -490,7 +520,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 }
                 info.methods.forEach { (methodName, method) ->
                     if (method.visibility != Visibility.PRIVATE) {
-                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments)))
+                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments), vararg = method.vararg))
                     }
                 }
                 defineInheritedMembers(
@@ -500,7 +530,7 @@ class TypeChecker(private val universe: TypeUniverse,
             universe.traits[name]?.let { info ->
                 info.methods.forEach { (methodName, method) ->
                     if (method.visibility != Visibility.PRIVATE) {
-                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments)))
+                        memberEnv.define(methodName, ValueInfo(inheritedScheme(method, arguments), vararg = method.vararg))
                     }
                 }
                 defineInheritedMembers(
@@ -582,7 +612,14 @@ class TypeChecker(private val universe: TypeUniverse,
                 val signature = localSignature(member, memberEnv, emptyList(), decl.name, currentTypes, level + 1)
                 signatures[member.name] = signature
                 localFunctionSignatureMap[member] = signature
-                memberEnv.define(member.name, ValueInfo(signature.scheme))
+                memberEnv.define(member.name, ValueInfo(signature.scheme,
+                                                        vararg = member.params.lastOrNull()?.isVararg == true))
+            }
+        }
+        signatures.values.forEach { signature ->
+            val parameter = signature.decl.params.lastOrNull()
+            if (parameter?.isVararg == true && listElementType(signature.paramTypes.lastOrNull()) == null) {
+                diagnostics.error("Vararg parameter must have type List[T]", parameter.span)
             }
         }
         val methods = signatures.mapValues { (name, signature) ->
@@ -594,7 +631,8 @@ class TypeChecker(private val universe: TypeUniverse,
                        member.modifiers.isOpen || member.modifiers.isAbstract,
                        member.modifiers.isOverride,
                        member.modifiers.isOperator,
-                       member.modifiers.isInfix)
+                       member.modifiers.isInfix,
+                       member.params.lastOrNull()?.isVararg == true)
         }
         val info = ObjectInfo(decl.name, fields, methods, parents)
         localObjectInfos[decl.name] = info
@@ -622,7 +660,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val info = universe.traits[decl.name] ?: return
         val memberEnv = env.child()
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(memberScheme(method)))
+            memberEnv.define(name, ValueInfo(memberScheme(method), vararg = method.vararg))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
@@ -645,7 +683,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val info = universe.enums[decl.name] ?: return
         val memberEnv = env.child()
         info.methods.forEach { (name, method) ->
-            memberEnv.define(name, ValueInfo(memberScheme(method)))
+            memberEnv.define(name, ValueInfo(memberScheme(method), vararg = method.vararg))
         }
         val previousClass = currentClass
         val previousTypes = currentTypes
@@ -716,7 +754,8 @@ class TypeChecker(private val universe: TypeUniverse,
                 val signature = localSignature(member, memberEnv, typeParams, decl.name, typeScope)
                 signatures[member.name] = signature
                 localFunctionSignatureMap[member] = signature
-                memberEnv.define(member.name, ValueInfo(signature.scheme))
+                memberEnv.define(member.name, ValueInfo(signature.scheme,
+                                                        vararg = member.params.lastOrNull()?.isVararg == true))
             }
         }
         val previousLambdaDepth = lambdaDepth
@@ -729,7 +768,8 @@ class TypeChecker(private val universe: TypeUniverse,
             methods[name] = MethodInfo(
                 typeParams, signature.scheme, method.modifiers.visibility, method.body != null,
                 isOperator = method.modifiers.isOperator,
-                isInfix = method.modifiers.isInfix)
+                isInfix = method.modifiers.isInfix,
+                vararg = method.params.lastOrNull()?.isVararg == true)
         }
         checkExposeInterface(ExposeInfo(decl.name, typeParams, paramTypes, target, methods), decl.span)
     }
@@ -1245,19 +1285,24 @@ class TypeChecker(private val universe: TypeUniverse,
         val receiver = expression.receiver
         if (receiver is SuperExpr) {
             val type = superMemberType(receiver.traitName, expression.name, expression.span)
+            if (superMethodVararg(receiver.traitName, expression.name)) varargCalleeMap[expression] = true
             return Inferred(type, emptyRow())
         }
         if (receiver is VariableExpr) {
             val localObject = env.lookup(receiver.name)?.objectInfo
             if (localObject != null) {
                 infer(receiver, env, level)
-                return staticObjectMember(localObject, expression.name, expression.span)
+                val result = staticObjectMember(localObject, expression.name, expression.span)
+                if (objectMethodVararg(localObject, expression.name)) varargCalleeMap[expression] = true
+                return result
             }
             val objectInfo = universe.objects[receiver.name]
             val shadowed = env !== universe.globalEnv && env.lookupLocal(receiver.name) != null
             if (objectInfo != null && !shadowed) {
                 infer(receiver, env, level)
-                return staticObjectMember(objectInfo, expression.name, expression.span)
+                val result = staticObjectMember(objectInfo, expression.name, expression.span)
+                if (objectMethodVararg(objectInfo, expression.name)) varargCalleeMap[expression] = true
+                return result
             }
         }
 
@@ -1284,6 +1329,7 @@ class TypeChecker(private val universe: TypeUniverse,
                 memberReferenceList.add(Reference(universe.moduleScope.file, memberName, symbol))
             }
         }
+        if (methodVarargForType(target.type, expression.name) == true) varargCalleeMap[expression] = true
         return Inferred(member, target.row)
     }
 
@@ -1356,7 +1402,28 @@ class TypeChecker(private val universe: TypeUniverse,
             return Inferred(TConst("Nothing"), combineRows(rows))
         }
         val signature = functionType(calleeType.type, expression.arguments.size, expression.span)
-        if (expression.arguments.size != signature.params.size) {
+        val vararg = when (callee) {
+            is VariableExpr  -> env.lookup(callee.name)?.vararg == true
+            is FieldAccessExpr -> varargCalleeMap[callee] == true
+            else              -> false
+        }
+        val listType = signature.params.lastOrNull()
+        val elementType = if (vararg) listElementType(listType) else null
+        val fixedCount = if (elementType != null && listType != null) {
+            varargCallMap[expression] = VarargCall(signature.params.size - 1, elementType, listType)
+            signature.params.size - 1
+        } else {
+            -1
+        }
+        if (fixedCount >= 0) {
+            if (expression.arguments.any { it.name != null }) {
+                diagnostics.error("Named arguments are not supported for vararg calls", expression.span)
+            }
+            if (expression.arguments.size < fixedCount) {
+                diagnostics.error("Expected at least $fixedCount argument(s), found ${expression.arguments.size}",
+                                  expression.span)
+            }
+        } else if (expression.arguments.size != signature.params.size) {
             diagnostics.error("Expected ${signature.params.size} argument(s), found ${expression.arguments.size}", expression.span)
         }
         val rows = arrayListOf(calleeType.row)
@@ -1364,13 +1431,25 @@ class TypeChecker(private val universe: TypeUniverse,
             rows.add(signature.row)
         }
         expression.arguments.forEachIndexed { index, argument ->
-            val expected = signature.params.getOrNull(index)
+            val expected = if (fixedCount >= 0) {
+                if (index < fixedCount) signature.params[index] else elementType
+            } else {
+                signature.params.getOrNull(index)
+            }
             if (expected != null) markExpected(argument.value, expected)
             val value = infer(argument.value, env, level, expected = expected)
             rows.add(value.row)
             expected?.let { checkType(it, value.type, argument.value.span) }
         }
         return Inferred(signature.result, combineRows(rows))
+    }
+
+    private fun listElementType(type: Type?): Type? {
+        val applied = type?.let { TypeOps.prune(it) } as? TApp ?: return null
+        val head = TypeOps.prune(applied.const) as? TConst ?: return null
+        if (head.name != "List" || applied.args.size != 1) return null
+        if (universe.enums["List"]?.namespace != "natsu.collection") return null
+        return applied.args[0]
     }
 
     private fun functionType(type: Type, arity: Int, span: Span): TFun {
@@ -2209,6 +2288,72 @@ class TypeChecker(private val universe: TypeUniverse,
                 return first
             }
         }
+    }
+
+    private fun superMethodVararg(traitName: String?, name: String): Boolean {
+        val owner = currentClass ?: return false
+        val parents = localObjectInfos[owner]?.parents
+            ?: universe.classes[owner]?.parents
+            ?: universe.objects[owner]?.parents
+            ?: universe.enums[owner]?.parents
+            ?: return false
+        val parent = if (traitName == null) parents.firstOrNull()
+                     else parents.firstOrNull { ownerName(it) == traitName }
+        return parent?.let { methodVarargForType(it, name) == true } ?: false
+    }
+
+    private fun objectMethodVararg(info: ObjectInfo, name: String): Boolean {
+        if (info.fields.containsKey(name)) return false
+        info.methods[name]?.let { return it.vararg }
+        for (parent in info.parents) {
+            val found = methodVarargForType(parent, name)
+            if (found != null) return found
+        }
+        return false
+    }
+
+    private fun methodVarargForType(type: Type, name: String): Boolean? {
+        val pruned = TypeOps.prune(type)
+        val owner = when (pruned) {
+            is TConst -> pruned.name
+            is TApp   -> ownerName(pruned) ?: return null
+            else      -> return null
+        }
+        universe.classes[owner]?.let { info ->
+            if (info.fields.containsKey(name)) return false
+            info.methods[name]?.let { return it.vararg }
+            for (parent in info.parents) {
+                val found = methodVarargForType(parent, name)
+                if (found != null) return found
+            }
+            return null
+        }
+        universe.enums[owner]?.let { info ->
+            info.methods[name]?.let { return it.vararg }
+            for (parent in info.parents) {
+                val found = methodVarargForType(parent, name)
+                if (found != null) return found
+            }
+            return null
+        }
+        universe.traits[owner]?.let { info ->
+            info.methods[name]?.let { return it.vararg }
+            for (parent in info.parents) {
+                val found = methodVarargForType(parent, name)
+                if (found != null) return found
+            }
+            return null
+        }
+        universe.objects[owner]?.let { info ->
+            if (info.fields.containsKey(name)) return false
+            info.methods[name]?.let { return it.vararg }
+            for (parent in info.parents) {
+                val found = methodVarargForType(parent, name)
+                if (found != null) return found
+            }
+            return null
+        }
+        return null
     }
 
     private fun memberType(type: Type, name: String, level: Int, span: Span): Type? {

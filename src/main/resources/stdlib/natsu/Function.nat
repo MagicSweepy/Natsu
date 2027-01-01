@@ -1,0 +1,13 @@
+namespace natsu
+
+def id[A](value: A): A @pure = value
+
+def const[A, B](value: A, ignored: B): A @pure = value
+
+def flip[A, B, C, E](f: (A, B) -> C @E): (B, A) -> C @E = (b, a) => f(a, b)
+
+def compose[A, B, C, E](f: (B) -> C @E, g: (A) -> B @E): (A) -> C @E =
+  (value) => f(g(value))
+
+def andThen[A, B, C, E](g: (A) -> B @E, f: (B) -> C @E): (A) -> C @E =
+  (value) => f(g(value))

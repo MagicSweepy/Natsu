@@ -1,14 +1,14 @@
 namespace app
 
 using natsu.{None, Option, OptionMonad, Some}
-using natsu.collection.{ListMonad, of2}
+using natsu.collection.{ListMonad, listOf}
 
 def main(): Unit @io = {
-  println("${OptionMonad.point(5)}")
+  println("${OptionMonad.of(5)}")
   println("${OptionMonad.flatMap(Some(2), (x) => Some(x * 10))}")
   let empty: Option[Int] = None
   println("${OptionMonad.flatMap(empty, (x) => Some(x))}")
-  let expanded = ListMonad.flatMap(of2(1, 2), (x) => of2(x, x))
+  let expanded = ListMonad.flatMap(listOf(1, 2), (x) => listOf(x, x))
   println("${expanded}")
   println("${expanded.length()}")
 }

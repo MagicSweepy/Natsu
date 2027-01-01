@@ -3,7 +3,7 @@ namespace natsu
 trait Applicative[F[_]] :: Functor[F] {
   override def map[A, B, E](fa: F[A], f: (A) -> B @E): F[B] @E
 
-  def point[A](value: A): F[A] @pure
+  def of[A](value: A): F[A] @pure
 
   def ap[A, B](ff: F[(A) -> B], fa: F[A]): F[B] @pure
 }

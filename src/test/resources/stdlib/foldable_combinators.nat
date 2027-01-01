@@ -1,10 +1,10 @@
 namespace app
 
 using natsu.{OptionFoldable, Some}
-using natsu.collection.{ListFoldable, of2}
+using natsu.collection.{ListFoldable, listOf}
 
 def main(): Unit @io = {
-  let list = of2(1, 2)
+  let list = listOf(1, 2)
   println("${ListFoldable.length(list)}")
   println("${ListFoldable.isEmpty(list)}")
   println("${ListFoldable.exists(list, (x) => x == 2)}")

@@ -1,0 +1,35 @@
+namespace natsu
+
+trait Monoid[A] :: Semigroup[A] {
+  override def combine(left: A, right: A): A @pure
+
+  def empty(): A @pure
+
+  def combineAll[F[_]](values: F[A], folder: Foldable[F]): A @pure =
+    folder.foldLeft(values, empty(), (acc, item) => combine(acc, item))
+}
+
+object IntAddMonoid :: Monoid[Int] {
+  override def combine(left: Int, right: Int): Int @pure = left + right
+  override def empty(): Int @pure = 0
+}
+
+object IntMulMonoid :: Monoid[Int] {
+  override def combine(left: Int, right: Int): Int @pure = left * right
+  override def empty(): Int @pure = 1
+}
+
+object BoolOrMonoid :: Monoid[Bool] {
+  override def combine(left: Bool, right: Bool): Bool @pure = left || right
+  override def empty(): Bool @pure = false
+}
+
+object BoolAndMonoid :: Monoid[Bool] {
+  override def combine(left: Bool, right: Bool): Bool @pure = left && right
+  override def empty(): Bool @pure = true
+}
+
+object StringMonoid :: Monoid[String] {
+  override def combine(left: String, right: String): String @pure = left + right
+  override def empty(): String @pure = ""
+}

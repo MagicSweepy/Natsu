@@ -1,0 +1,30 @@
+namespace app
+
+using natsu.{Applicative, None, Option, OptionApplicative, OptionTraversable, Result, ResultTraversable, Some, Success, Traversable}
+using natsu.collection.{List, ListTraversable, Seq, SeqFoldable, SeqFunctor, listOf}
+using natsu.effects.{runWriter, tell}
+
+def sumSeq(values: Seq[Int]): Int @pure =
+  SeqFoldable.foldLeft(values, 0, (acc, value) => acc + value)
+
+def traverseWithLog(): (Option[List[Int]], List[String]) = runWriter(() => {
+  ListTraversable.traverse(OptionApplicative, listOf(1, 2), (value) => {
+    tell("t${value}")
+    Some(value + 1)
+  })
+})
+
+def main(): Unit @io = {
+  let xs: List[Int] = listOf(1, 2, 3)
+  let seq: Seq[Int] = xs
+  println("${sumSeq(seq)} ${seq.length()} ${SeqFunctor.map(seq, (value) => value * 2)}")
+  println("${seq.head()} ${seq.tail()} ${seq.take(2)} ${seq.drop(1)}")
+  println("${seq.reverse()} ${seq.toList()} ${seq.iterator().toList()}")
+  println("${ListTraversable.traverse(OptionApplicative, xs, (value) => Some(value + 1))}")
+  println("${ListTraversable.sequence(OptionApplicative, listOf(Some(1), Some(2)))}")
+  println("${OptionTraversable.sequence(OptionApplicative, Some(Some(5)))}")
+  println("${ResultTraversable.traverse(OptionApplicative, Success(2), (value) => Some(value * 2))}")
+  let (traversed, logs) = traverseWithLog()
+  println("${traversed} ${logs}")
+  println("${ListTraversable.traverse(OptionApplicative, listOf(1, 2), (value) => if (value == 2) None else Some(value))}")
+}

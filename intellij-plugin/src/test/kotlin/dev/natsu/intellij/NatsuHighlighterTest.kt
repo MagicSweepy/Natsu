@@ -56,6 +56,24 @@ class NatsuHighlighterTest : BasePlatformTestCase() {
         assertTrue(tokens.any { it.first == NatsuTokenTypes.TYPE_NAME && it.second == "UserId" })
     }
 
+    fun testHighlightLexerRecognizesVarargKeyword() {
+        val code = """
+            def collect(vararg values: List[Int]): Int = values.length()
+        """.trimIndent()
+        val lexer = NatsuHighlightLexer()
+        lexer.start(code)
+        val tokens = mutableListOf<Pair<IElementType, String>>()
+        while (lexer.tokenType != null) {
+            val type = lexer.tokenType!!
+            tokens += type to code.substring(lexer.tokenStart, lexer.tokenEnd)
+            lexer.advance()
+        }
+
+        assertEquals(code, tokens.joinToString("") { it.second })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.KEYWORD && it.second == "vararg" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.IDENTIFIER && it.second == "values" })
+    }
+
     fun testHighlightLexerClassifiesSymbolicNames() {
         val code = """
             operator def +(a: ¥, b: ¥): ¥ = a

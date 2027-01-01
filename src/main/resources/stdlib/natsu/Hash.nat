@@ -1,0 +1,58 @@
+namespace natsu
+
+trait Hash[A] :: Eq[A] {
+  override def same(left: A, right: A): Bool @pure
+  def hash(value: A): Int @pure
+}
+
+private def stringHashValue(value: String): Int @pure = {
+  tailrec def loop(index: Int, acc: Int): Int =
+    if (index >= stringLength(value)) acc
+    else loop(index + 1, acc * 31 + charCode(stringCharAt(value, index)))
+  loop(0, 0)
+}
+
+expose ByteHash: Hash[Byte] {
+  override def same(left: Byte, right: Byte): Bool @pure = left == right
+  override def hash(value: Byte): Int @pure = value.toInt()
+}
+
+expose ShortHash: Hash[Short] {
+  override def same(left: Short, right: Short): Bool @pure = left == right
+  override def hash(value: Short): Int @pure = value.toInt()
+}
+
+expose IntHash: Hash[Int] {
+  override def same(left: Int, right: Int): Bool @pure = left == right
+  override def hash(value: Int): Int @pure = value
+}
+
+expose LongHash: Hash[Long] {
+  override def same(left: Long, right: Long): Bool @pure = left == right
+  override def hash(value: Long): Int @pure = value.toInt()
+}
+
+expose FloatHash: Hash[Float] {
+  override def same(left: Float, right: Float): Bool @pure = left == right
+  override def hash(value: Float): Int @pure = stringHashValue(show(value))
+}
+
+expose DoubleHash: Hash[Double] {
+  override def same(left: Double, right: Double): Bool @pure = left == right
+  override def hash(value: Double): Int @pure = stringHashValue(show(value))
+}
+
+expose CharHash: Hash[Char] {
+  override def same(left: Char, right: Char): Bool @pure = left == right
+  override def hash(value: Char): Int @pure = charCode(value)
+}
+
+expose BoolHash: Hash[Bool] {
+  override def same(left: Bool, right: Bool): Bool @pure = left == right
+  override def hash(value: Bool): Int @pure = if (value) 1 else 0
+}
+
+expose StringHash: Hash[String] {
+  override def same(left: String, right: String): Bool @pure = left == right
+  override def hash(value: String): Int @pure = stringHashValue(value)
+}

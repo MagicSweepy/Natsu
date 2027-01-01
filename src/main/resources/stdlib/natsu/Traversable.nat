@@ -1,0 +1,14 @@
+namespace natsu
+
+trait Traversable[F[_]] :: Functor[F], Foldable[F] {
+  override def map[A, B, E](fa: F[A], f: (A) -> B @E): F[B] @E
+
+  override def foldLeft[A, B, E](fa: F[A], init: B, f: (B, A) -> B @E): B @E
+
+  def traverse[G[_], A, B, E](app: Applicative[G],
+                             fa: F[A],
+                             f: (A) -> G[B] @E): G[F[B]] @E
+
+  def sequence[G[_], A](app: Applicative[G], values: F[G[A]]): G[F[A]] @pure =
+    traverse(app, values, (value) => value)
+}

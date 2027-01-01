@@ -167,7 +167,7 @@ class ExtensionTest {
 
             def [A] List[A].firstOrEmpty(): Option[A] = self.head()
 
-            def main(): Unit @io = println("${'$'}{of1(41).firstOrEmpty()}")
+            def main(): Unit @io = println("${'$'}{listOf(41).firstOrEmpty()}")
         """.trimIndent()
         val source = SourceFile("app.nat", text)
         val loaded = NatsuCompiler { namespace -> Stdlib.read(namespace) }.load(source)

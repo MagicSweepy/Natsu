@@ -1,0 +1,63 @@
+namespace natsu
+
+trait Ord[A] :: Eq[A] {
+  override def same(left: A, right: A): Bool @pure
+  def compare(left: A, right: A): Ordering @pure
+}
+
+private def orderingOf(value: Int): Ordering @pure =
+  if (value < 0) Less else if (value > 0) Greater else Equal
+
+expose ByteOrd: Ord[Byte] {
+  override def same(left: Byte, right: Byte): Bool @pure = left == right
+  override def compare(left: Byte, right: Byte): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose ShortOrd: Ord[Short] {
+  override def same(left: Short, right: Short): Bool @pure = left == right
+  override def compare(left: Short, right: Short): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose IntOrd: Ord[Int] {
+  override def same(left: Int, right: Int): Bool @pure = left == right
+  override def compare(left: Int, right: Int): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose LongOrd: Ord[Long] {
+  override def same(left: Long, right: Long): Bool @pure = left == right
+  override def compare(left: Long, right: Long): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose FloatOrd: Ord[Float] {
+  override def same(left: Float, right: Float): Bool @pure = left == right
+  override def compare(left: Float, right: Float): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose DoubleOrd: Ord[Double] {
+  override def same(left: Double, right: Double): Bool @pure = left == right
+  override def compare(left: Double, right: Double): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose CharOrd: Ord[Char] {
+  override def same(left: Char, right: Char): Bool @pure = left == right
+  override def compare(left: Char, right: Char): Ordering @pure =
+    if (left < right) Less else if (left > right) Greater else Equal
+}
+
+expose BoolOrd: Ord[Bool] {
+  override def same(left: Bool, right: Bool): Bool @pure = left == right
+  override def compare(left: Bool, right: Bool): Ordering @pure =
+    if (left == right) Equal else if (!left) Less else Greater
+}
+
+expose StringOrd: Ord[String] {
+  override def same(left: String, right: String): Bool @pure = left == right
+  override def compare(left: String, right: String): Ordering @pure =
+    orderingOf(stringCompare(left, right))
+}

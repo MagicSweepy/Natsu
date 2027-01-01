@@ -1,0 +1,19 @@
+3 false Some(one) none true
+Some(TWO) 2 false Some(TWO)
+3 Some(neg) Some(zero) None
+1 Some(second)
+3 Some(a) Some(B) Some(c)
+3 Some(a) Some(b) Some(c) None
+2 None Some(B) Some(c)
+Some(a!) Some(b!) Cons(a, Cons(b, Nil))
+3 true false
+3 true
+5 1 2
+3
+3 true 2
+6 true
+2 false true
+66
+true true Cons(s1, Cons(s2, Nil))
+0 0
+Some(yes) Some(2) Some(2)

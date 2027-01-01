@@ -1,0 +1,25 @@
+namespace natsu
+
+trait Semigroup[A] {
+  def combine(left: A, right: A): A @pure
+}
+
+expose IntAddSemigroup: Semigroup[Int] {
+  override def combine(left: Int, right: Int): Int @pure = left + right
+}
+
+expose IntMulSemigroup: Semigroup[Int] {
+  override def combine(left: Int, right: Int): Int @pure = left * right
+}
+
+expose BoolOrSemigroup: Semigroup[Bool] {
+  override def combine(left: Bool, right: Bool): Bool @pure = left || right
+}
+
+expose BoolAndSemigroup: Semigroup[Bool] {
+  override def combine(left: Bool, right: Bool): Bool @pure = left && right
+}
+
+expose StringSemigroup: Semigroup[String] {
+  override def combine(left: String, right: String): String @pure = left + right
+}

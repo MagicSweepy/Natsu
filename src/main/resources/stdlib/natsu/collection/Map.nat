@@ -1,0 +1,257 @@
+namespace natsu.collection
+
+using natsu.{Hash, None, Option, Some}
+
+private enum MapNode[K, V] {
+  case Empty
+  case Leaf(hash: Int, key: K, value: V)
+  case Collision(hash: Int, entries: List[(K, V)])
+  case Branch(children: List[(Int, MapNode[K, V])])
+}
+
+private class MapFrame[K, V](let children: List[(Int, MapNode[K, V])], let at: Int)
+
+private class MapDescend[K, V](let path: List[MapFrame[K, V]], let node: MapNode[K, V])
+
+private def normalize(value: Int): Int @pure = value & 2147483647
+
+private def nibble(hash: Int, unit: Int): Int @pure = (hash / unit) & 15
+
+private def childNode[K, V](children: List[(Int, MapNode[K, V])],
+                            at: Int): Option[MapNode[K, V]] @pure = {
+  tailrec def loop(rest: List[(Int, MapNode[K, V])]): Option[MapNode[K, V]] =
+    match (rest) {
+      case Nil -> None
+      case Cons(entry, tail) ->
+        if (entry.0 == at) Some(entry.1)
+        else if (entry.0 > at) None
+        else loop(tail)
+    }
+  loop(children)
+}
+
+private def insertChild[K, V](children: List[(Int, MapNode[K, V])],
+                              at: Int,
+                              node: MapNode[K, V]): List[(Int, MapNode[K, V])] @pure = {
+  tailrec def loop(rest: List[(Int, MapNode[K, V])],
+                   acc: List[(Int, MapNode[K, V])]): List[(Int, MapNode[K, V])] =
+    match (rest) {
+      case Nil -> acc.reverse().concat(Cons((at, node), Nil))
+      case Cons(entry, tail) -> {
+        if (entry.0 == at) acc.reverse().concat(Cons((at, node), tail))
+        else if (entry.0 < at) loop(tail, Cons(entry, acc))
+        else acc.reverse().concat(Cons((at, node), Cons(entry, tail)))
+      }
+    }
+  loop(children, Nil)
+}
+
+private def lookupEntries[K, V](hash: Hash[K],
+                                entries: List[(K, V)],
+                                key: K): Option[V] @pure = {
+  tailrec def loop(rest: List[(K, V)]): Option[V] =
+    match (rest) {
+      case Nil -> None
+      case Cons(entry, tail) ->
+        if (hash.same(entry.0, key)) Some(entry.1) else loop(tail)
+    }
+  loop(entries)
+}
+
+private def putEntry[K, V](hash: Hash[K],
+                           entries: List[(K, V)],
+                           key: K,
+                           value: V): List[(K, V)] @pure = {
+  tailrec def loop(rest: List[(K, V)], acc: List[(K, V)]): List[(K, V)] =
+    match (rest) {
+      case Nil -> acc.reverse().concat(Cons((key, value), Nil))
+      case Cons(entry, tail) ->
+        if (hash.same(entry.0, key)) {
+          acc.reverse().concat(Cons((key, value), tail))
+        } else loop(tail, Cons(entry, acc))
+    }
+  loop(entries, Nil)
+}
+
+private def wrapDigits[K, V](digits: List[Int], node: MapNode[K, V]): MapNode[K, V] @pure = {
+  tailrec def loop(rest: List[Int], current: MapNode[K, V]): MapNode[K, V] =
+    match (rest) {
+      case Nil -> current
+      case Cons(digit, remaining) -> loop(remaining, Branch(Cons((digit, current), Nil)))
+    }
+  loop(digits, node)
+}
+
+private def mergeNode[K, V](oldHash: Int,
+                            oldNode: MapNode[K, V],
+                            newHash: Int,
+                            newKey: K,
+                            newValue: V): MapNode[K, V] @pure = {
+  tailrec def diverge(unit: Int, digits: List[Int]): MapNode[K, V] = {
+    let oldDigit = nibble(oldHash, unit)
+    let newDigit = nibble(newHash, unit)
+    if (oldDigit == newDigit) diverge(unit * 16, Cons(oldDigit, digits))
+    else {
+      let leaf = Leaf(newHash, newKey, newValue)
+      let base =
+        if (oldDigit < newDigit) Branch(Cons((oldDigit, oldNode), Cons((newDigit, leaf), Nil)))
+        else Branch(Cons((newDigit, leaf), Cons((oldDigit, oldNode), Nil)))
+      wrapDigits(digits, base)
+    }
+  }
+  diverge(1, Nil)
+}
+
+private def insertNode[K, V](hash: Hash[K],
+                             root: MapNode[K, V],
+                             keyHash: Int,
+                             key: K,
+                             value: V): MapNode[K, V] @pure = {
+  tailrec def descend(current: MapNode[K, V],
+                      unit: Int,
+                      path: List[MapFrame[K, V]]): MapDescend[K, V] =
+    match (current) {
+      case Empty -> MapDescend(path, Leaf(keyHash, key, value))
+      case Leaf(otherHash, otherKey, otherValue) ->
+        if (otherHash == keyHash) {
+          if (hash.same(otherKey, key)) MapDescend(path, Leaf(keyHash, key, value))
+          else MapDescend(path, Collision(keyHash, Cons((otherKey, otherValue), Cons((key, value), Nil))))
+        } else MapDescend(path, mergeNode(otherHash, current, keyHash, key, value))
+      case Collision(otherHash, entries) ->
+        if (otherHash == keyHash) MapDescend(path, Collision(keyHash, putEntry(hash, entries, key, value)))
+        else MapDescend(path, mergeNode(otherHash, current, keyHash, key, value))
+      case Branch(children) -> {
+        let at = nibble(keyHash, unit)
+        match (childNode(children, at)) {
+          case None -> MapDescend(path, Branch(insertChild(children, at, Leaf(keyHash, key, value))))
+          case Some(found) -> descend(found, unit * 16, Cons(MapFrame(children, at), path))
+        }
+      }
+    }
+  tailrec def rebuild(path: List[MapFrame[K, V]], current: MapNode[K, V]): MapNode[K, V] =
+    match (path) {
+      case Nil -> current
+      case Cons(frame, rest) -> rebuild(rest, Branch(insertChild(frame.children, frame.at, current)))
+    }
+  let result = descend(root, 1, Nil)
+  rebuild(result.path, result.node)
+}
+
+private def lookupNode[K, V](hash: Hash[K],
+                             root: MapNode[K, V],
+                             keyHash: Int,
+                             key: K): Option[V] @pure = {
+  tailrec def loop(current: MapNode[K, V], unit: Int): Option[V] =
+    match (current) {
+      case Empty -> None
+      case Leaf(otherHash, otherKey, value) ->
+        if (otherHash == keyHash && hash.same(otherKey, key)) Some(value) else None
+      case Collision(otherHash, entries) ->
+        if (otherHash == keyHash) lookupEntries(hash, entries, key) else None
+      case Branch(children) -> {
+        let at = nibble(keyHash, unit)
+        match (childNode(children, at)) {
+          case None -> None
+          case Some(found) -> loop(found, unit * 16)
+        }
+      }
+    }
+  loop(root, 1)
+}
+
+private def entriesOf[K, V](root: MapNode[K, V]): List[(K, V)] @pure = {
+  tailrec def loop(stack: List[MapNode[K, V]], acc: List[(K, V)]): List[(K, V)] =
+    match (stack) {
+      case Nil -> acc.reverse()
+      case Cons(current, rest) -> match (current) {
+        case Empty -> loop(rest, acc)
+        case Leaf(hash, key, value) -> loop(rest, Cons((key, value), acc))
+        case Collision(hash, entries) -> loop(rest, entries.concat(acc))
+        case Branch(children) -> {
+          let nodes = children.map((entry) => entry.1)
+          loop(nodes.concat(rest), acc)
+        }
+      }
+    }
+  loop(Cons(root, Nil), Nil)
+}
+
+class Map[K, V](private let keyHash: Hash[K],
+                private let root: MapNode[K, V],
+                private let count: Int) { self =>
+  def size(): Int @pure = count
+
+  def isEmpty(): Bool @pure = count == 0
+
+  def get(key: K): Option[V] @pure =
+    lookupNode(keyHash, root, normalize(keyHash.hash(key)), key)
+
+  def contains(key: K): Bool @pure =
+    match (get(key)) {
+      case Some(value) -> true
+      case None -> false
+    }
+
+  def getOrElse(key: K, fallback: V): V @pure =
+    match (get(key)) {
+      case Some(value) -> value
+      case None -> fallback
+    }
+
+  def put(key: K, value: V): Map[K, V] @pure = {
+    let present = contains(key)
+    Map(keyHash,
+        insertNode(keyHash, root, normalize(keyHash.hash(key)), key, value),
+        if (present) count else count + 1)
+  }
+
+  def remove(key: K): Map[K, V] @pure = {
+    let initial: Map[K, V] = Map(keyHash, Empty, 0)
+    entries().filter((entry) => !keyHash.same(entry.0, key)).foldLeft(
+      initial,
+      (acc, entry) => acc.put(entry.0, entry.1))
+  }
+
+  def entries(): List[(K, V)] @pure = entriesOf(root)
+
+  def toList(): List[(K, V)] @pure = entries()
+
+  def keys(): List[K] @pure = entries().map((entry) => entry.0)
+
+  def values(): List[V] @pure = entries().map((entry) => entry.1)
+
+  def union(other: Map[K, V]): Map[K, V] @pure =
+    other.entries().foldLeft(self, (acc, entry) => acc.put(entry.0, entry.1))
+
+  def mapValues[B, E](f: (V) -> B @E): Map[K, B] @E = {
+    let initial: Map[K, B] = Map(keyHash, Empty, 0)
+    entries().foldLeft(initial, (acc, entry) => acc.put(entry.0, f(entry.1)))
+  }
+
+  def filter(p: (K, V) -> Bool @E): Map[K, V] @E = {
+    let initial: Map[K, V] = Map(keyHash, Empty, 0)
+    entries().foldLeft(initial, (acc, entry) =>
+      if (p(entry.0, entry.1)) acc.put(entry.0, entry.1) else acc)
+  }
+
+  def foldLeft[B, E](init: B, f: (B, K, V) -> B @E): B @E =
+    entries().foldLeft(init, (acc, entry) => f(acc, entry.0, entry.1))
+
+  def exists(p: (K, V) -> Bool @E): Bool @E =
+    entries().exists((entry) => p(entry.0, entry.1))
+
+  def forAll(p: (K, V) -> Bool @E): Bool @E =
+    entries().forAll((entry) => p(entry.0, entry.1))
+}
+
+def mapOf[K, V](hash: Hash[K], vararg entries: List[(K, V)]): Map[K, V] @pure =
+  Map.fromList(hash, entries)
+
+object Map {
+  def empty[K, V](hash: Hash[K]): Map[K, V] @pure = Map(hash, Empty, 0)
+
+  def fromList[K, V](hash: Hash[K], values: List[(K, V)]): Map[K, V] @pure = {
+    let initial: Map[K, V] = Map(hash, Empty, 0)
+    values.foldLeft(initial, (acc, entry) => acc.put(entry.0, entry.1))
+  }
+}

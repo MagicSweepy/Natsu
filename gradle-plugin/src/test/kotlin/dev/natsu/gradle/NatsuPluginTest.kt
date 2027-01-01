@@ -28,9 +28,9 @@ class NatsuPluginTest {
                 """
                 namespace sample
 
-                using natsu.collection.{of2}
+                using natsu.collection.{listOf}
 
-                def main(): Unit @io = println("${'$'}{of2(1, 2)}")
+                def main(): Unit @io = println("${'$'}{listOf(1, 2)}")
                 """.trimIndent(),
             )
 

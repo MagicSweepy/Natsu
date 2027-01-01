@@ -1,0 +1,45 @@
+namespace app
+
+using natsu.{BoolOrd, CharOrd, Equal, Failure, Greater, IntAddMonoid, IntAddSemigroup, IntEq, IntMulSemigroup, IntOrd, Less, ResultBifunctor, StringEq, StringMonoid, StringOrd, StringSemigroup, Success, andThen, compose, const, flip, id}
+using natsu.collection.{List, ListFoldable, ListMonoid, listOf}
+
+effect tick {
+  def tick(): Unit
+}
+
+def inc(value: Int): Int @pure = value + 1
+
+def twice(value: Int): Int @pure = value * 2
+
+def subtract(left: Int, right: Int): Int @pure = left - right
+
+def ticked(value: Int): Int @tick = {
+  tick()
+  value + 1
+}
+
+def composed(): Int = handle {
+  compose(ticked, ticked)(1)
+} with {
+  tick() -> resume(())
+}
+
+def main(): Unit @io = {
+  println("${id(8)} ${const(7, "x")} ${flip(subtract)(3, 10)}")
+  println("${compose(inc, twice)(3)} ${andThen(inc, twice)(3)}")
+  println("${composed()}")
+  println("${IntAddSemigroup.combine(2, 3)} ${IntMulSemigroup.combine(2, 3)} ${StringSemigroup.combine("a", "b")}")
+  println("${IntAddMonoid.combine(2, 3)} ${IntAddMonoid.empty()} ${StringMonoid.combine("", "") == ""}")
+  println("${IntAddMonoid.combineAll(listOf(1, 2, 3), ListFoldable)}")
+  println("${IntOrd.compare(1, 2)} ${IntOrd.compare(2, 2)} ${IntOrd.compare(3, 2)}")
+  println("${BoolOrd.compare(false, true)} ${StringOrd.compare("a", "b")} ${CharOrd.compare('x', 'y')}")
+  println("${IntEq.same(1, 1)} ${StringEq.same("a", "b")}")
+  println("${Less.reverse()} ${Equal.toInt()} ${Greater.isGreater()}")
+
+  let bimap = ResultBifunctor.bimap(Success(2), (x) => x + 1, (e) => e + "!")
+  let lmap = ResultBifunctor.lmap(Failure("bad"), (x) => x + 1)
+  let rmap = ResultBifunctor.rmap(Success(2), (e) => e + "!")
+  println("${bimap} ${lmap} ${rmap}")
+
+  println("${ListMonoid.combine(listOf(1), listOf(2, 3))}")
+}

@@ -118,7 +118,7 @@ expose ResultFoldable[E]: Foldable[[X] =>> Result[X, E]] {
 expose ResultMonad[E]: Monad[[X] =>> Result[X, E]] {
   def map[A, B, R](fa: Result[A, E], f: (A) -> B @R): Result[B, E] @R = fa.map(f)
 
-  def point[A](value: A): Result[A, E] @pure = Success(value)
+  def of[A](value: A): Result[A, E] @pure = Success(value)
 
   def ap[A, B](ff: Result[(A) -> B, E], fa: Result[A, E]): Result[B, E] @pure =
     match (ff) {
@@ -127,4 +127,36 @@ expose ResultMonad[E]: Monad[[X] =>> Result[X, E]] {
     }
 
   def flatMap[A, B, R](fa: Result[A, E], f: (A) -> Result[B, E] @R): Result[B, E] @R = fa.flatMap(f)
+}
+
+object ResultBifunctor :: Bifunctor[Result] {
+  override def bimap[A, B, C, D](fab: Result[A, B], f: (A) -> C, g: (B) -> D): Result[C, D] @pure =
+    match (fab) {
+      case Success(value) -> Success(f(value))
+      case Failure(error) -> Failure(g(error))
+    }
+}
+
+expose ResultTraversable[E]: Traversable[[X] =>> Result[X, E]] {
+  override def map[A, B, R](fa: Result[A, E], f: (A) -> B @R): Result[B, E] @R = fa.map(f)
+
+  override def foldLeft[A, B, R](fa: Result[A, E], init: B, f: (B, A) -> B @R): B @R =
+    match (fa) {
+      case Success(value) -> f(init, value)
+      case Failure(error) -> init
+    }
+
+  override def traverse[G[_], A, B, R](app: Applicative[G],
+                                     fa: Result[A, E],
+                                     f: (A) -> G[B] @R): G[Result[B, E]] @R =
+    match (fa) {
+      case Success(value) -> app.map(f(value), (b) => Success(b))
+      case Failure(error) -> app.of(Failure(error))
+    }
+
+  def sequence[G[_], A](app: Applicative[G], values: Result[G[A], E]): G[Result[A, E]] @pure =
+    match (values) {
+      case Success(value) -> app.map(value, (a) => Success(a))
+      case Failure(error) -> app.of(Failure(error))
+    }
 }

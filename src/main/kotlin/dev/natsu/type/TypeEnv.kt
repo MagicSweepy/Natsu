@@ -10,7 +10,8 @@ data class ValueInfo(val scheme: Scheme,
                      val resumeDepth: Int = 0,
                      val isLocalFunction: Boolean = false,
                      val capturesStateScope: Boolean = false,
-                     val capturesResumeScope: Boolean = false)
+                     val capturesResumeScope: Boolean = false,
+                     val vararg: Boolean = false)
 
 class TypeEnv(private val parent: TypeEnv?) {
     private val values = linkedMapOf<String, ValueInfo>()

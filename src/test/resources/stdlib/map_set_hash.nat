@@ -1,0 +1,98 @@
+namespace app
+
+using natsu.{BoolHash, CharHash, Hash, IntHash, StringHash}
+using natsu.collection.{List, Map, Set, mapOf, setOf}
+using natsu.effects.{runWriter, tell}
+
+expose ParityHash: Hash[Int] {
+  override def same(left: Int, right: Int): Bool @pure = left == right
+  override def hash(value: Int): Int @pure = value % 2
+}
+
+def mapWithLog(): (Map[Int, String], List[String]) = runWriter(() => {
+  let values = mapOf(IntHash, (1, "a"), (2, "b"))
+  values.mapValues((value) => {
+    tell(value)
+    value + "!"
+  })
+})
+
+def setWithLog(): (Set[Int], List[String]) = runWriter(() => {
+  let values = setOf(IntHash, 1, 2)
+  values.map(IntHash, (value) => {
+    tell("s${value}")
+    value * 2
+  })
+})
+
+def mapBasics(): Unit @io = {
+  let basic: Map[Int, String] = mapOf(IntHash, (1, "one"), (2, "two"), (3, "three"))
+  println("${basic.size()} ${basic.isEmpty()} ${basic.get(1)} ${basic.getOrElse(9, "none")} ${basic.contains(3)}")
+  let replaced = basic.put(2, "TWO")
+  let removed = replaced.remove(1)
+  println("${replaced.get(2)} ${removed.size()} ${removed.contains(1)} ${removed.get(2)}")
+
+  let negative = mapOf(IntHash, (-1, "neg"), (0, "zero"), (1, "one"))
+  println("${negative.size()} ${negative.get(-1)} ${negative.get(0)} ${negative.get(2)}")
+
+  let duplicate = mapOf(IntHash, (1, "first"), (1, "second"))
+  println("${duplicate.size()} ${duplicate.get(1)}")
+
+  let merged = mapOf(IntHash, (1, "a"), (2, "b")).union(
+    mapOf(IntHash, (2, "B"), (3, "c")))
+  println("${merged.size()} ${merged.get(1)} ${merged.get(2)} ${merged.get(3)}")
+
+  let collision = mapOf(ParityHash, (1, "a"), (3, "b"), (5, "c"))
+  let changed = collision.put(3, "B").remove(1)
+  println("${collision.size()} ${collision.get(1)} ${collision.get(3)} ${collision.get(5)} ${collision.get(2)}")
+  println("${changed.size()} ${changed.get(1)} ${changed.get(3)} ${changed.get(5)}")
+}
+
+def mapEffects(): Unit @io = {
+  let (mapped, mapLogs) = mapWithLog()
+  println("${mapped.get(1)} ${mapped.get(2)} ${mapLogs}")
+}
+
+def setBasics(): Unit @io = {
+  let setA = setOf(IntHash, 1, 2, 3)
+  let setB = setOf(IntHash, 3, 4, 5)
+  println("${setA.size()} ${setA.contains(2)} ${setA.contains(9)}")
+  let setMapped = setA.map(IntHash, (value) => value * 10)
+  println("${setMapped.size()} ${setMapped.contains(20)}")
+  println("${setA.union(setB).size()} ${setA.intersect(setB).size()} ${setA.diff(setB).size()}")
+  println("${setA.add(4).add(4).remove(2).size()}")
+
+  let collisionSet = setOf(ParityHash, 1, 3, 5)
+  println("${collisionSet.size()} ${collisionSet.contains(3)} ${collisionSet.remove(1).size()}")
+}
+
+def setAndMapFunctions(): Unit @io = {
+  let setA = setOf(IntHash, 1, 2, 3)
+  let expanded = setA.flatMap(IntHash, (value) => setOf(IntHash, value, value + 10))
+  println("${expanded.size()} ${expanded.contains(11)}")
+
+  let filtered = mapOf(IntHash, (1, 10), (2, 20), (3, 30)).filter((key, value) => value > 15)
+  println("${filtered.size()} ${filtered.contains(1)} ${filtered.contains(2)}")
+  let folded = mapOf(IntHash, (1, 10), (2, 20), (3, 30)).foldLeft(
+    0, (acc, key, value) => acc + key + value)
+  println("${folded}")
+
+  let (mappedSet, setLogs) = setWithLog()
+  println("${mappedSet.contains(2)} ${mappedSet.contains(4)} ${setLogs}")
+
+  let emptyMap: Map[Int, String] = mapOf(IntHash)
+  let emptySet: Set[Int] = setOf(IntHash)
+  println("${emptyMap.size()} ${emptySet.size()}")
+
+  let misc = mapOf(BoolHash, (true, "yes"), (false, "no"))
+  let chars = mapOf(CharHash, ('a', 1), ('b', 2))
+  let strings = mapOf(StringHash, ("a", 1), ("b", 2))
+  println("${misc.get(true)} ${chars.get('b')} ${strings.get("b")}")
+}
+
+def main(): Unit @io = {
+  mapBasics()
+  mapEffects()
+  setBasics()
+  setAndMapFunctions()
+}

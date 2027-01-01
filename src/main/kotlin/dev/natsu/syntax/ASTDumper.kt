@@ -432,6 +432,7 @@ class ASTDumper {
                     }
                     append("let ")
                 }
+                if (param.isVararg) append("vararg ")
                 append(param.name).append(": ").append(typeText(param.type))
             }
         }

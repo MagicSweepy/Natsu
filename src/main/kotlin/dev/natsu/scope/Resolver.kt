@@ -474,7 +474,7 @@ class Resolver(private val source: SourceFile,
 
     private fun resolveDeclaration(decl: Decl) {
         when (decl) {
-            is FunctionDecl -> resolveFunction(decl, values, emptyMap())
+            is FunctionDecl -> resolveFunction(decl, values, emptyMap(), allowVararg = true)
             is LetDecl      -> resolveLet(decl, values, emptyMap())
             is EffectDecl   -> resolveEffect(decl)
             is TraitDecl    -> resolveTrait(decl)
@@ -518,7 +518,11 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun resolveFunction(decl: FunctionDecl, enclosing: Scope, extraTypes: Map<String, Symbol>) {
+    private fun resolveFunction(decl: FunctionDecl,
+                                enclosing: Scope,
+                                extraTypes: Map<String, Symbol>,
+                                allowVararg: Boolean = false) {
+        validateVararg(decl, allowVararg)
         val typeParams = extraTypes + typeParamSymbols(decl.typeParams)
         val previousTypes = currentTypeParams
         currentTypeParams = typeParams
@@ -536,9 +540,32 @@ class Resolver(private val source: SourceFile,
         currentTypeParams = previousTypes
     }
 
+    private fun validateVararg(decl: FunctionDecl, allowVararg: Boolean) {
+        val varargs = decl.params.filter { it.isVararg }
+        if (varargs.isEmpty()) return
+        if (!allowVararg || decl.receiverType != null) {
+            diagnostics.error("Vararg parameters are only supported on top-level functions and non-inline type members", decl.span)
+        }
+        if (varargs.size > 1) {
+            diagnostics.error("Only one vararg parameter is allowed", decl.span)
+        }
+        if (!decl.params.last().isVararg) {
+            diagnostics.error("The vararg parameter must be the last parameter", decl.span)
+        }
+        if (decl.modifiers.isOperator || decl.modifiers.isInfix) {
+            diagnostics.error("Operator and infix functions cannot have a vararg parameter", decl.span)
+        }
+        if (decl.params.any { it.type is dev.natsu.syntax.ByNeedTypeAST }) {
+            diagnostics.error("By-name parameters cannot be combined with a vararg parameter", decl.span)
+        }
+    }
+
     private fun resolveEffect(decl: EffectDecl) {
         val typeParams = typeParamSymbols(decl.typeParams)
         decl.operations.forEach { operation ->
+            if (operation.params.any { it.isVararg }) {
+                diagnostics.error("Vararg parameters are not supported on effect operations", operation.span)
+            }
             operation.params.forEach { resolveType(it.type, typeParams) }
             resolveType(operation.returnType, typeParams)
         }
@@ -559,6 +586,9 @@ class Resolver(private val source: SourceFile,
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
         val typeParams = typeParamSymbols(decl.typeParams)
+        if (decl.params.any { it.isVararg }) {
+            diagnostics.error("Vararg parameters are not supported on constructors", decl.span)
+        }
 
         decl.params.forEach { resolveType(it.type, typeParams) }
         val constructorScope = Scope(values)
@@ -567,7 +597,7 @@ class Resolver(private val source: SourceFile,
 
         val scope = memberScopes["class:${decl.name}"] ?: Scope(values)
         decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
-        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        decl.members.forEach { resolveMember(it, scope, typeParams, allowVararg = !decl.modifiers.isInline) }
         access = previous
     }
 
@@ -582,7 +612,7 @@ class Resolver(private val source: SourceFile,
             localObjectScope(decl, enclosing)
         }
         decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
-        decl.members.forEach { resolveMember(it, scope, emptyMap()) }
+        decl.members.forEach { resolveMember(it, scope, emptyMap(), allowVararg = !decl.modifiers.isInline) }
         access = previous
     }
 
@@ -621,6 +651,9 @@ class Resolver(private val source: SourceFile,
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name)
         val typeParams = currentTypeParams + typeParamSymbols(decl.typeParams)
+        if (decl.params.any { it.isVararg }) {
+            diagnostics.error("Vararg parameters are not supported on exposes", decl.span)
+        }
 
         decl.params.forEach { resolveType(it.type, typeParams) }
         resolveType(decl.type, typeParams)
@@ -636,7 +669,7 @@ class Resolver(private val source: SourceFile,
                 scope.define(member(member.name, SymbolKind.VALUE, member.span, member.modifiers.visibility, decl.name))
             }
         }
-        decl.members.forEach { resolveMember(it, scope, typeParams) }
+        decl.members.forEach { resolveMember(it, scope, typeParams, allowVararg = false) }
         access = previous
     }
 
@@ -646,9 +679,12 @@ class Resolver(private val source: SourceFile,
         parent.arguments.forEach { resolveExpr(it.value, scope) }
     }
 
-    private fun resolveMember(decl: Decl, scope: Scope, typeParams: Map<String, Symbol>) {
+    private fun resolveMember(decl: Decl,
+                              scope: Scope,
+                              typeParams: Map<String, Symbol>,
+                              allowVararg: Boolean = true) {
         when (decl) {
-            is FunctionDecl -> resolveFunction(decl, scope, typeParams)
+            is FunctionDecl -> resolveFunction(decl, scope, typeParams, allowVararg)
             is LetDecl      -> resolveLet(decl, scope, typeParams)
             else            -> Unit
         }

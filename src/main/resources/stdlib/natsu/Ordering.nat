@@ -1,0 +1,42 @@
+namespace natsu
+
+enum Ordering { self =>
+  case Less
+  case Equal
+  case Greater
+
+  def isLess(): Bool @pure =
+    match (self) {
+      case Less -> true
+      case Equal -> false
+      case Greater -> false
+    }
+
+  def isEqual(): Bool @pure =
+    match (self) {
+      case Less -> false
+      case Equal -> true
+      case Greater -> false
+    }
+
+  def isGreater(): Bool @pure =
+    match (self) {
+      case Less -> false
+      case Equal -> false
+      case Greater -> true
+    }
+
+  def toInt(): Int @pure =
+    match (self) {
+      case Less -> -1
+      case Equal -> 0
+      case Greater -> 1
+    }
+
+  def reverse(): Ordering @pure =
+    match (self) {
+      case Less -> Greater
+      case Equal -> Equal
+      case Greater -> Less
+    }
+}

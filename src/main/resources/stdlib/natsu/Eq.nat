@@ -1,0 +1,45 @@
+namespace natsu
+
+trait Eq[A] {
+  def same(left: A, right: A): Bool @pure
+}
+
+expose ByteEq: Eq[Byte] {
+  override def same(left: Byte, right: Byte): Bool @pure = left == right
+}
+
+expose ShortEq: Eq[Short] {
+  override def same(left: Short, right: Short): Bool @pure = left == right
+}
+
+expose IntEq: Eq[Int] {
+  override def same(left: Int, right: Int): Bool @pure = left == right
+}
+
+expose LongEq: Eq[Long] {
+  override def same(left: Long, right: Long): Bool @pure = left == right
+}
+
+expose FloatEq: Eq[Float] {
+  override def same(left: Float, right: Float): Bool @pure = left == right
+}
+
+expose DoubleEq: Eq[Double] {
+  override def same(left: Double, right: Double): Bool @pure = left == right
+}
+
+expose CharEq: Eq[Char] {
+  override def same(left: Char, right: Char): Bool @pure = left == right
+}
+
+expose BoolEq: Eq[Bool] {
+  override def same(left: Bool, right: Bool): Bool @pure = left == right
+}
+
+expose StringEq: Eq[String] {
+  override def same(left: String, right: String): Bool @pure = left == right
+}
+
+expose UnitEq: Eq[Unit] {
+  override def same(left: Unit, right: Unit): Bool @pure = true
+}

@@ -440,10 +440,13 @@ class Parser(private val source: SourceFile,
             }
         }
 
+        val isVararg = atKeyword("vararg")
+        if (isVararg) advance()
+
         val name = parseTypeName("parameter name").text
         expect(TokenKind.COLON, "':' before parameter type")
         val type = parseParameterType()
-        return Parameter(name, type, isField, visibility, Span(start, type.span.end))
+        return Parameter(name, type, isField, visibility, Span(start, type.span.end), isVararg)
     }
 
     private fun parseParameterType(): TypeAST {

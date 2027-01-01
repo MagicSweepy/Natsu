@@ -65,6 +65,7 @@ import dev.natsu.type.TVar
 import dev.natsu.type.Type
 import dev.natsu.type.TypeCheckResult
 import dev.natsu.type.TypeOps
+import dev.natsu.type.VarargCall
 
 class CoreLowering(private val resolved: ResolveResult, private val checked: TypeCheckResult) {
     private companion object {
@@ -843,6 +844,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val builder = Builder(env)
         lowerNumericConversion(expression, env)?.let { return it }
         lowerInlineConstructorCall(expression, env)?.let { return it }
+        checked.varargCalls[expression]?.let { return lowerVarargCall(expression, it, env) }
         val callee = expression.callee
         val extensionField = callee as? FieldAccessExpr
         val extension = extensionField?.let { checked.extensionSelections[it] }
@@ -896,6 +898,31 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 CStrictArgument(builder.atom(argument.value))
             }
         }
+        return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+    }
+
+    private fun lowerVarargCall(expression: CallExpr,
+                                call: VarargCall,
+                                env: Map<String, Local>): CExpr {
+        val builder = Builder(env)
+        val callee = expression.callee
+        val method = (callee as? VariableExpr)?.let { env[it.name] as? Local.Method }
+        val target = if (callee is VariableExpr && method != null) {
+            builder.atom(CSelect(CSelfAtom(method.receiver, callee.span), callee.name, typeOf(callee), callee.span))
+        } else {
+            builder.atom(callee)
+        }
+        val fixed = expression.arguments.take(call.fixedCount).map { builder.atom(lower(it.value, env)) }
+        val extras = expression.arguments.drop(call.fixedCount).map { builder.atom(lower(it.value, env)) }
+        var tail: CAtom = CVarAtom("natsu.collection#Nil", call.listType, expression.span)
+        val consType = TFun(listOf(call.elementType, call.listType), call.listType, ClosedRow(emptySet()))
+        extras.asReversed().forEach { element ->
+            val cons = CApply(CVarAtom("natsu.collection#Cons", consType, expression.span),
+                              listOf(CStrictArgument(element), CStrictArgument(tail)),
+                              call.listType, expression.span)
+            tail = builder.atom(cons)
+        }
+        val arguments = (fixed + tail).map { CStrictArgument(it) }
         return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
     }
 

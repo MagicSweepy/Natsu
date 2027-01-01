@@ -1,0 +1,29 @@
+namespace natsu.collection
+
+using natsu.{Foldable, Functor, Option}
+
+trait Seq[A] {
+  def isEmpty(): Bool @pure
+  def length(): Int @pure
+  def head(): Option[A] @pure
+  def tail(): Seq[A] @pure
+  def getOrElse(index: Int, fallback: A): A @pure
+  def map[B, E](f: (A) -> B @E): Seq[B] @E
+  def filter(p: (A) -> Bool @E): Seq[A] @E
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E
+  def foldRight[B, E](init: B, f: (A, B) -> B @E): B @E
+  def take(count: Int): Seq[A] @pure
+  def drop(count: Int): Seq[A] @pure
+  def reverse(): Seq[A] @pure
+  def iterator(): Iterator[A] @pure
+  def toList(): List[A] @pure
+}
+
+object SeqFunctor :: Functor[Seq] {
+  override def map[A, B, E](fa: Seq[A], f: (A) -> B @E): Seq[B] @E = fa.map(f)
+}
+
+object SeqFoldable :: Foldable[Seq] {
+  override def foldLeft[A, B, E](fa: Seq[A], init: B, f: (B, A) -> B @E): B @E =
+    fa.foldLeft(init, f)
+}

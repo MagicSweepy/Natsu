@@ -18,9 +18,9 @@ class ModuleLoaderTest {
                 """
                 namespace app
 
-                using natsu.collection.{of2}
+                using natsu.collection.{listOf}
 
-                def main(): Unit @io = println("${'$'}{of2(1, 2)}")
+                def main(): Unit @io = println("${'$'}{listOf(1, 2)}")
                 """.trimIndent()))
             TestPlatform.assertNoErrors(loaded)
             assertEquals("Cons(1, Cons(2, Nil))\n", TestPlatform.runLoaded(loaded).output)
@@ -53,6 +53,63 @@ class ModuleLoaderTest {
                 """.trimIndent()))
             TestPlatform.assertNoErrors(loaded)
             assertEquals("7\n", TestPlatform.runLoaded(loaded).output)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `merges a class and companion object from sibling files`() {
+        val directory = Files.createTempDirectory("natsu-companion").toFile()
+        try {
+            val module = File(directory, "demo").apply { mkdirs() }
+            File(module, "Foo.nat").writeText(
+                "namespace demo\n\nclass Foo(let value: Int)\n",
+                Charsets.UTF_8,
+            )
+            File(module, "Bar.nat").writeText(
+                "namespace demo\n\nobject Foo {\n  def create(value: Int): Foo = Foo(value)\n}\n",
+                Charsets.UTF_8,
+            )
+            val loaded = Frontend(ModuleLoader.directory(directory)::read).load(SourceFile("app.nat",
+                """
+                namespace app
+
+                using demo.{Foo}
+
+                def main(): Unit @io = println("${'$'}{Foo.create(3).value}")
+                """.trimIndent()))
+            TestPlatform.assertNoErrors(loaded)
+            assertEquals("3\n", TestPlatform.runLoaded(loaded).output)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `reports duplicate declarations across sibling files`() {
+        val directory = Files.createTempDirectory("natsu-duplicate").toFile()
+        try {
+            val module = File(directory, "demo").apply { mkdirs() }
+            File(module, "A.nat").writeText(
+                "namespace demo\n\ndef helper(): Int = 1\n",
+                Charsets.UTF_8,
+            )
+            File(module, "B.nat").writeText(
+                "namespace demo\n\ndef helper(): Int = 2\n",
+                Charsets.UTF_8,
+            )
+            val loaded = Frontend(ModuleLoader.directory(directory)::read).load(SourceFile("app.nat",
+                """
+                namespace app
+
+                using demo.helper
+
+                def main(): Unit @io = println("${'$'}{helper()}")
+                """.trimIndent()))
+            assertTrue(loaded.hasErrors)
+            TestPlatform.assertDiagnostic(loaded.diagnostics.flatMap { it.diagnostics },
+                                          "Duplicate declaration of 'helper'")
         } finally {
             directory.deleteRecursively()
         }

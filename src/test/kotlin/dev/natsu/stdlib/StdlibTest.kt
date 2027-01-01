@@ -72,4 +72,13 @@ class StdlibTest {
 
     @Test
     fun `result methods`() = assertAgree("result_methods")
+
+    @Test
+    fun `functional foundations`() = assertAgree("functional_foundations")
+
+    @Test
+    fun `seq abstraction and traversable instances`() = assertAgree("seq_traversable")
+
+    @Test
+    fun `map set and hashing`() = assertAgree("map_set_hash")
 }

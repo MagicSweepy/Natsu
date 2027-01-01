@@ -55,6 +55,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private val signatureNames = linkedMapOf<String, FunctionSignature>()
     val letSchemes = linkedMapOf<String, Scheme>()
     val byNameParameters = linkedMapOf<String, List<Boolean>>()
+    val varargParameters = linkedMapOf<String, Boolean>()
     private val moduleValueSchemes = linkedMapOf<String, Scheme?>()
 
     private companion object {
@@ -427,7 +428,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                     is ClassDecl  -> if (classes[decl.name] == null)
                         classes[decl.name] = importedClassInfo(decl, module.namespace)
                     is TraitDecl  -> if (traits[decl.name] == null) traits[decl.name] = importedTraitInfo(decl)
-                    is EnumDecl   -> if (enums[decl.name] == null) enums[decl.name] = importedEnumInfo(decl)
+                    is EnumDecl   -> if (enums[decl.name] == null)
+                        enums[decl.name] = importedEnumInfo(decl, module.namespace)
                     is ObjectDecl -> if (objects[decl.name] == null)
                         objects[decl.name] = importedObjectInfo(decl, module.namespace)
                     else          -> Unit
@@ -477,7 +479,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return TraitInfo(decl.name, params, methods, parents)
     }
 
-    private fun importedEnumInfo(decl: EnumDecl): EnumInfo {
+    private fun importedEnumInfo(decl: EnumDecl, namespace: String): EnumInfo {
         val (params, scope) = typeParameters(decl.typeParams)
         val rows = RowScope(fresh, null)
         val enumType = appliedType(decl.name, params)
@@ -488,7 +490,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
         val methods = importedMethods(decl.members, scope, params)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
-        return EnumInfo(decl.name, params, cases, methods, parents)
+        return EnumInfo(decl.name, params, cases, methods, parents, namespace)
     }
 
     private fun importedObjectInfo(decl: ObjectDecl, namespace: String): ObjectInfo {
@@ -561,7 +563,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                                               implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract || member.modifiers.isOverride,
                                               member.modifiers.isOverride,
                                               member.modifiers.isOperator,
-                                              member.modifiers.isInfix)
+                                              member.modifiers.isInfix,
+                                              member.params.lastOrNull()?.isVararg == true)
         }
         return methods
     }
@@ -599,7 +602,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
         val methods = buildMethods(decl.members, scope, params, decl.name)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
-        enums[decl.name] = EnumInfo(decl.name, params, cases, methods, parents)
+        enums[decl.name] = EnumInfo(decl.name, params, cases, methods, parents, moduleScope.namespace)
     }
 
     private fun buildClass(decl: ClassDecl) {
@@ -702,7 +705,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
                 methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null,
                     implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract ||
-                        member.modifiers.isOverride, member.modifiers.isOverride, member.modifiers.isOperator, member.modifiers.isInfix)
+                        member.modifiers.isOverride, member.modifiers.isOverride, member.modifiers.isOperator, member.modifiers.isInfix,
+                    member.params.lastOrNull()?.isVararg == true)
             }
         }
         return methods
@@ -808,10 +812,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
             when (decl) {
                 is FunctionDecl -> {
                     val signature = buildSignature(decl, TypeScope(null), emptyList(), null, isMethod = false)
+                    val vararg = decl.params.lastOrNull()?.isVararg == true
                     if (decl.receiverType == null) {
-                        globalEnv.define(decl.name, ValueInfo(signature.scheme))
+                        globalEnv.define(decl.name, ValueInfo(signature.scheme, vararg = vararg))
                     }
                     byNameParameters[qualify(moduleScope.namespace, decl.name)] = parameterFlags(decl)
+                    varargParameters[qualify(moduleScope.namespace, decl.name)] = vararg
                 }
                 is LetDecl      -> buildLet(decl)
                 is ExposeDecl   -> Unit
@@ -867,7 +873,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 return@forEach
             val scheme = importedValueScheme(symbol) ?: importedTypeValueScheme(symbol)
             if (scheme != null) {
-                globalEnv.define(symbol.name, ValueInfo(scheme))
+                val vararg = varargParameters[qualify(symbol.namespace, symbol.name)] == true
+                globalEnv.define(symbol.name, ValueInfo(scheme, vararg = vararg))
             } else {
                 val variable = fresh.typeVar(0)
                 globalEnv.define(symbol.name, ValueInfo(Scheme(listOf(variable), emptyList(), variable)))
@@ -914,6 +921,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private fun importedFunctionScheme(decl: FunctionDecl, namespace: String): Scheme {
         val (params, scope) = typeParameters(decl.typeParams)
         byNameParameters[qualify(namespace, decl.name)] = parameterFlags(decl)
+        varargParameters[qualify(namespace, decl.name)] = decl.params.lastOrNull()?.isVararg == true
         importedSignatures[decl]?.let { imported ->
             return importedScheme(imported, emptyList(), params)
         }

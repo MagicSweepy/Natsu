@@ -298,13 +298,6 @@ class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
 
     private fun mergeSources(namespace: String, files: List<Pair<SourceFile, ModuleAST>>): MergedModule? {
         if (files.size == 1) return MergedModule(files.first().first, files.first().second, null)
-        val names = linkedSetOf<String>()
-        files.forEach { (_, module) ->
-            module.declarations.forEach { declaration ->
-                val name = declarationName(declaration)
-                if (name != null && !names.add(name)) return null
-            }
-        }
         val builder = StringBuilder()
         val segments = arrayListOf<ModuleSourceSegment>()
         files.forEachIndexed { index, (file, module) ->

@@ -7,12 +7,21 @@ primitives = ["Byte", "Short", "Int", "Long", "Float", "Double"]
 namespace = "natsu"
 files = [
   "natsu/Applicative.nat",
+  "natsu/Bifunctor.nat",
+  "natsu/Eq.nat",
   "natsu/Foldable.nat",
+  "natsu/Function.nat",
   "natsu/Functor.nat",
+  "natsu/Hash.nat",
   "natsu/Monad.nat",
+  "natsu/Monoid.nat",
   "natsu/Numeric.nat",
   "natsu/Option.nat",
+  "natsu/Ord.nat",
+  "natsu/Ordering.nat",
   "natsu/Result.nat",
+  "natsu/Semigroup.nat",
+  "natsu/Traversable.nat",
 ]
 
 [[modules]]
@@ -20,6 +29,9 @@ namespace = "natsu.collection"
 files = [
   "natsu/collection/Iterator.nat",
   "natsu/collection/List.nat",
+  "natsu/collection/Map.nat",
+  "natsu/collection/Seq.nat",
+  "natsu/collection/Set.nat",
 ]
 
 [[modules]]
