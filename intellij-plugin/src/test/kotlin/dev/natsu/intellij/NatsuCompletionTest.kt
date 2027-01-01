@@ -87,6 +87,44 @@ class NatsuCompletionTest : BasePlatformTestCase() {
         assertTrue("keywords in $strings", "handle" !in strings)
     }
 
+    fun testSymbolicMembersAreSuggested() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                class Box(let &: Int) {
+                  def ?(): Int = &
+                }
+
+                def main(): Unit = {
+                  let box = Box(1)
+                  box.<caret>
+                }
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("? in $strings", "?" in strings)
+        assertTrue("& in $strings", "&" in strings)
+    }
+
+    fun testSymbolicTypeParameterIsSuggested() {
+        myFixture.configureByText(
+            "test.nat",
+            """
+                namespace app
+
+                def identity[&](value: <caret>): Unit = ()
+            """.trimIndent(),
+        )
+        myFixture.completeBasic()
+        val strings = myFixture.lookupElementStrings ?: emptyList()
+
+        assertTrue("& in $strings", "&" in strings)
+    }
+
     fun testMemberSymbolsRespectTypedPrefix() {
         myFixture.configureByText(
             "test.nat",

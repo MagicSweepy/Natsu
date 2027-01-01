@@ -122,13 +122,6 @@ class NatsuCompletionContributor : CompletionContributor() {
 
     private fun identifierRange(text: String, offset: Int): Pair<Int, Int> {
         val position = offset.coerceIn(0, text.length)
-        var start = position
-        while (start > 0 && isIdentifierPart(text[start - 1])) start--
-        var end = position
-        while (end < text.length && isIdentifierPart(text[end])) end++
-        return start to end
+        return NatsuIdentifiers.rangeAt(text, position) ?: (position to position)
     }
-
-    private fun isIdentifierPart(char: Char?): Boolean =
-        char != null && (char.isLetterOrDigit() || char == '_')
 }

@@ -58,6 +58,7 @@ import dev.natsu.syntax.TuplePattern
 import dev.natsu.syntax.TupleTypeAST
 import dev.natsu.syntax.TypeAST
 import dev.natsu.syntax.TypeLambdaAST
+import dev.natsu.syntax.TypeParam
 import dev.natsu.syntax.UnaryExpr
 import dev.natsu.syntax.UnitLiteralExpr
 import dev.natsu.syntax.UnitTypeAST
@@ -91,7 +92,7 @@ class Resolver(private val source: SourceFile,
     private var moduleId = file
     private var access = AccessContext("", file, file)
     private var topLevelIndex = -1
-    private var currentTypeParams: Set<String> = emptySet()
+    private var currentTypeParams: Map<String, Symbol> = emptyMap()
     private lateinit var currentModule: ModuleAST
     private val parsedOrigins = HashMap<String, ModuleAST>()
     private val importExports: List<ModuleExport> by lazy {
@@ -450,8 +451,8 @@ class Resolver(private val source: SourceFile,
 
     private fun resolveDeclaration(decl: Decl) {
         when (decl) {
-            is FunctionDecl -> resolveFunction(decl, values, emptySet())
-            is LetDecl      -> resolveLet(decl, values, emptySet())
+            is FunctionDecl -> resolveFunction(decl, values, emptyMap())
+            is LetDecl      -> resolveLet(decl, values, emptyMap())
             is EffectDecl   -> resolveEffect(decl)
             is TraitDecl    -> resolveTrait(decl)
             is ClassDecl    -> resolveClass(decl)
@@ -461,7 +462,13 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun resolveLet(decl: LetDecl, scope: Scope, typeParams: Set<String>) {
+    private fun typeParamSymbol(parameter: TypeParam): Symbol =
+        Symbol(parameter.name, SymbolKind.TYPE, parameter.span, namespace = namespace, module = moduleId, file = file)
+
+    private fun typeParamSymbols(parameters: List<TypeParam>): Map<String, Symbol> =
+        parameters.associate { it.name to typeParamSymbol(it) }
+
+    private fun resolveLet(decl: LetDecl, scope: Scope, typeParams: Map<String, Symbol>) {
         decl.type?.let { resolveType(it, typeParams) }
         val previousIndex = topLevelIndex
         if (decl.isTopLevel) {
@@ -488,8 +495,8 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun resolveFunction(decl: FunctionDecl, enclosing: Scope, extraTypes: Set<String>) {
-        val typeParams = extraTypes + decl.typeParams.map { it.name }
+    private fun resolveFunction(decl: FunctionDecl, enclosing: Scope, extraTypes: Map<String, Symbol>) {
+        val typeParams = extraTypes + typeParamSymbols(decl.typeParams)
         val previousTypes = currentTypeParams
         currentTypeParams = typeParams
         decl.receiverType?.let { resolveType(it, typeParams) }
@@ -507,7 +514,7 @@ class Resolver(private val source: SourceFile,
     }
 
     private fun resolveEffect(decl: EffectDecl) {
-        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val typeParams = typeParamSymbols(decl.typeParams)
         decl.operations.forEach { operation ->
             operation.params.forEach { resolveType(it.type, typeParams) }
             resolveType(operation.returnType, typeParams)
@@ -517,7 +524,7 @@ class Resolver(private val source: SourceFile,
     private fun resolveTrait(decl: TraitDecl) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
-        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val typeParams = typeParamSymbols(decl.typeParams)
         decl.parents.forEach { resolveParent(it, typeParams, Scope(values)) }
         val scope = memberScopes["trait:${decl.name}"] ?: Scope(values)
         decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
@@ -528,7 +535,7 @@ class Resolver(private val source: SourceFile,
     private fun resolveClass(decl: ClassDecl) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
-        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val typeParams = typeParamSymbols(decl.typeParams)
 
         decl.params.forEach { resolveType(it.type, typeParams) }
         val constructorScope = Scope(values)
@@ -545,14 +552,14 @@ class Resolver(private val source: SourceFile,
         val previous = access
         val parents = if (enclosing === values) supertypesOf(decl.name) else localSupertypes(decl)
         access = AccessContext(namespace, moduleId, file, decl.name, parents)
-        decl.parents.forEach { resolveParent(it, emptySet(), enclosing) }
+        decl.parents.forEach { resolveParent(it, emptyMap(), enclosing) }
         val scope = if (enclosing === values) {
             memberScopes["object:${decl.name}"] ?: localObjectScope(decl, enclosing)
         } else {
             localObjectScope(decl, enclosing)
         }
         decl.selfAlias?.let { alias -> scope.define(Symbol(alias, SymbolKind.PARAMETER, decl.span)) }
-        decl.members.forEach { resolveMember(it, scope, emptySet()) }
+        decl.members.forEach { resolveMember(it, scope, emptyMap()) }
         access = previous
     }
 
@@ -576,7 +583,7 @@ class Resolver(private val source: SourceFile,
     private fun resolveEnum(decl: EnumDecl) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name, supertypesOf(decl.name))
-        val typeParams = decl.typeParams.map { it.name }.toSet()
+        val typeParams = typeParamSymbols(decl.typeParams)
         decl.cases.forEach { case ->
             case.fields.forEach { resolveType(it.type, typeParams) }
         }
@@ -590,7 +597,7 @@ class Resolver(private val source: SourceFile,
     private fun resolveExpose(decl: ExposeDecl, enclosing: Scope = values) {
         val previous = access
         access = AccessContext(namespace, moduleId, file, decl.name)
-        val typeParams = currentTypeParams + decl.typeParams.map { it.name }.toSet()
+        val typeParams = currentTypeParams + typeParamSymbols(decl.typeParams)
 
         decl.params.forEach { resolveType(it.type, typeParams) }
         resolveType(decl.type, typeParams)
@@ -609,13 +616,13 @@ class Resolver(private val source: SourceFile,
         access = previous
     }
 
-    private fun resolveParent(parent: ParentRef, typeParams: Set<String>, scope: Scope) {
+    private fun resolveParent(parent: ParentRef, typeParams: Map<String, Symbol>, scope: Scope) {
         checkNamedType(parent.name, parent.name.span, typeParams)
         parent.typeArguments.forEach { resolveType(it, typeParams) }
         parent.arguments.forEach { resolveExpr(it.value, scope) }
     }
 
-    private fun resolveMember(decl: Decl, scope: Scope, typeParams: Set<String>) {
+    private fun resolveMember(decl: Decl, scope: Scope, typeParams: Map<String, Symbol>) {
         when (decl) {
             is FunctionDecl -> resolveFunction(decl, scope, typeParams)
             is LetDecl      -> resolveLet(decl, scope, typeParams)
@@ -1139,7 +1146,7 @@ class Resolver(private val source: SourceFile,
         }
     }
 
-    private fun checkType(name: String, span: Span, typeParams: Set<String> = currentTypeParams) {
+    private fun checkType(name: String, span: Span, typeParams: Map<String, Symbol> = currentTypeParams) {
         if (name in BUILTIN_TYPES || name in PRELUDE_TYPES)
             return
         val local = types.lookup(name)
@@ -1164,14 +1171,16 @@ class Resolver(private val source: SourceFile,
             "Unknown type '$name'",
             span,
             code = "unknown-type",
-            fixes = nameFixes(name, span, typeCandidates(typeParams), valueContext = false),
+            fixes = nameFixes(name, span, typeCandidates(typeParams.keys), valueContext = false),
         )
     }
 
-    private fun checkNamedType(name: QualifiedName, span: Span, typeParams: Set<String>) {
+    private fun checkNamedType(name: QualifiedName, span: Span, typeParams: Map<String, Symbol>) {
         if (name.parts.size == 1) {
             val local = name.parts[0]
-            if (local !in typeParams) {
+            if (local in typeParams) {
+                typeParams[local]?.let { target -> references.add(Reference(file, span, target)) }
+            } else {
                 checkType(local, span, typeParams)
             }
             return
@@ -1226,7 +1235,7 @@ class Resolver(private val source: SourceFile,
         return Span(start, end)
     }
 
-    private fun resolveType(type: TypeAST, typeParams: Set<String>) {
+    private fun resolveType(type: TypeAST, typeParams: Map<String, Symbol>) {
         when (type) {
             is NamedTypeAST     -> {
                 checkNamedType(type.name, type.name.span, typeParams)
@@ -1241,14 +1250,14 @@ class Resolver(private val source: SourceFile,
             is UnitTypeAST      -> Unit
             is WildcardTypeAST  -> Unit
             is TypeLambdaAST    -> {
-                val inner = typeParams + type.params.map { it.name }
+                val inner = typeParams + typeParamSymbols(type.params)
                 resolveType(type.body, inner)
             }
             is ByNeedTypeAST    -> resolveType(type.type, typeParams)
         }
     }
 
-    private fun resolveEffectAnnotation(annotation: EffectAnnotation, typeParams: Set<String>) {
+    private fun resolveEffectAnnotation(annotation: EffectAnnotation, typeParams: Map<String, Symbol>) {
         annotation.labels.forEach { label ->
             label.arguments.forEach { resolveType(it, typeParams) }
             if (label.name in BUILTIN_EFFECTS)
@@ -1260,6 +1269,9 @@ class Resolver(private val source: SourceFile,
                 }
             } else if (symbol.kind != SymbolKind.EFFECT) {
                 diagnostics.error("'${label.name}' is not an effect", annotation.span, code = "not-an-effect")
+            } else {
+                val nameSpan = Span(label.span.start, (label.span.start + label.name.length).coerceAtMost(source.text.length))
+                references.add(Reference(file, nameSpan, symbol))
             }
         }
     }

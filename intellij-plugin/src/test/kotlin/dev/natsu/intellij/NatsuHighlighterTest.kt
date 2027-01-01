@@ -52,9 +52,37 @@ class NatsuHighlighterTest : BasePlatformTestCase() {
 
         assertEquals(code, tokens.joinToString("") { it.second })
         assertTrue(tokens.any { it.first == NatsuTokenTypes.KEYWORD && it.second == "operator" })
-        assertTrue(tokens.any { it.first == NatsuTokenTypes.OPERATOR && it.second == "+" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.FUNCTION_NAME && it.second == "+" })
         assertTrue(tokens.any { it.first == NatsuTokenTypes.FUNCTION_NAME && it.second == "?" })
         assertTrue(tokens.any { it.first == NatsuTokenTypes.TYPE_NAME && it.second == "¥" })
+    }
+
+    fun testHighlightLexerClassifiesOperatorTokenNames() {
+        val code = """
+            class **(let *: Int, let &&: Int)
+
+            operator def +(a: **, b: **): ** = a
+
+            def main(): Unit = {
+              let box: ** = **(1, 2)
+              box.*
+              let result = 1 * 2
+            }
+        """.trimIndent()
+        val lexer = NatsuHighlightLexer()
+        lexer.start(code)
+        val tokens = mutableListOf<Pair<IElementType, String>>()
+        while (lexer.tokenType != null) {
+            val type = lexer.tokenType!!
+            tokens += type to code.substring(lexer.tokenStart, lexer.tokenEnd)
+            lexer.advance()
+        }
+
+        assertEquals(code, tokens.joinToString("") { it.second })
+        assertTrue(tokens.count { it.first == NatsuTokenTypes.TYPE_NAME && it.second == "*" } >= 2)
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.FUNCTION_NAME && it.second == "+" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.IDENTIFIER && it.second == "&&" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.OPERATOR && it.second == "*" })
     }
 
     fun testNatFileUsesPluginLanguage() {

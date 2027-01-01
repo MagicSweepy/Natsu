@@ -256,6 +256,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return null
     }
 
+    fun operationSymbol(effectName: String, operationName: String): Symbol? {
+        moduleScope.effectOperations[effectName]?.firstOrNull { it.name == operationName }?.let { return it }
+        return (moduleScope.values.lookupLocalAll() + moduleScope.imports.allValues())
+            .firstOrNull { it.kind == SymbolKind.OPERATION && it.name == operationName && it.owner == effectName }
+    }
+
     fun constructorScheme(name: String): Scheme? {
         enums.values.forEach { enum ->
             enum.cases.firstOrNull { it.name == name }?.let { return it.scheme }

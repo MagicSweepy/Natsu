@@ -60,6 +60,25 @@ class NatsuHighlightLexer : LexerBase() {
 
     private fun buildTokens(text: String): List<RawToken> {
         val compilerTokens = CompilerLexer(SourceFile("highlight.nat", text), DiagnosticPool()).lex()
+        val occurrences = NatsuIdentifiers.occurrences(compilerTokens, text)
+        val tokenStartIndex = HashMap<Int, Int>()
+        compilerTokens.forEachIndexed { index, token -> tokenStartIndex[token.span.start] = index }
+        val symbolicNameKinds = HashMap<Int, IElementType>()
+        occurrences.forEach { occurrence ->
+            val firstIndex = tokenStartIndex[occurrence.start] ?: return@forEach
+            val kind = symbolicNameKind(compilerTokens.getOrNull(firstIndex - 1))
+            var index = firstIndex
+            while (index < compilerTokens.size) {
+                val token = compilerTokens[index]
+                if (token.span.start >= occurrence.end) break
+                if (token.span.end <= occurrence.end) {
+                    if (token.kind !in SYMBOLIC_TOKENS) break
+                    symbolicNameKinds[token.span.start] = kind
+                }
+                if (token.span.end >= occurrence.end) break
+                index++
+            }
+        }
         val result = ArrayList<RawToken>()
         var cursor = 0
         var previous: Token? = null
@@ -69,7 +88,7 @@ class NatsuHighlightLexer : LexerBase() {
             val end = token.span.end.coerceIn(0, text.length)
             if (start > cursor) appendGap(text, cursor, start, result)
             if (end > start) {
-                result.add(RawToken(classify(token, previous), start, end))
+                result.add(RawToken(classify(token, previous, symbolicNameKinds[token.span.start]), start, end))
                 if (token.kind != TokenKind.NEWLINE) previous = token
             }
             cursor = maxOf(cursor, end)
@@ -78,22 +97,40 @@ class NatsuHighlightLexer : LexerBase() {
         return result
     }
 
-    private fun classify(token: Token, previous: Token?): IElementType = when (token.kind) {
-        TokenKind.KEYWORD -> NatsuTokenTypes.KEYWORD
-        TokenKind.IDENTIFIER,
-        TokenKind.SYMBOL_IDENTIFIER -> classifyIdentifier(token, previous)
-        TokenKind.INT_LITERAL,
-        TokenKind.FLOAT_LITERAL -> NatsuTokenTypes.NUMBER
-        TokenKind.CHAR_LITERAL -> NatsuTokenTypes.CHAR
-        TokenKind.STRING_START,
-        TokenKind.STRING_TEXT,
-        TokenKind.STRING_INTERP_START,
-        TokenKind.STRING_INTERP_END,
-        TokenKind.STRING_END -> NatsuTokenTypes.STRING
-        TokenKind.AT -> NatsuTokenTypes.ANNOTATION
-        TokenKind.NEWLINE -> NatsuTokenTypes.WHITESPACE
-        else -> NatsuTokenTypes.OPERATOR
+    private fun symbolicNameKind(previous: Token?): IElementType = when {
+        previous?.kind == TokenKind.KEYWORD && previous.text == "def" -> NatsuTokenTypes.FUNCTION_NAME
+        previous?.kind == TokenKind.KEYWORD && previous.text in TYPE_DECLARATION_KEYWORDS -> NatsuTokenTypes.TYPE_NAME
+        previous?.kind == TokenKind.AT -> NatsuTokenTypes.ANNOTATION
+        else -> NatsuTokenTypes.IDENTIFIER
     }
+
+    private fun classify(token: Token, previous: Token?, symbolicNameKind: IElementType?): IElementType =
+        when (token.kind) {
+            TokenKind.KEYWORD -> NatsuTokenTypes.KEYWORD
+            TokenKind.IDENTIFIER -> classifyIdentifier(token, previous)
+            TokenKind.SYMBOL_IDENTIFIER -> symbolicNameKind ?: classifyIdentifier(token, previous)
+            TokenKind.PLUS,
+            TokenKind.MINUS,
+            TokenKind.STAR,
+            TokenKind.SLASH,
+            TokenKind.PERCENT,
+            TokenKind.BANG,
+            TokenKind.AMPERSAND,
+            TokenKind.PIPE,
+            TokenKind.ANDAND,
+            TokenKind.OROR -> symbolicNameKind ?: NatsuTokenTypes.OPERATOR
+            TokenKind.INT_LITERAL,
+            TokenKind.FLOAT_LITERAL -> NatsuTokenTypes.NUMBER
+            TokenKind.CHAR_LITERAL -> NatsuTokenTypes.CHAR
+            TokenKind.STRING_START,
+            TokenKind.STRING_TEXT,
+            TokenKind.STRING_INTERP_START,
+            TokenKind.STRING_INTERP_END,
+            TokenKind.STRING_END -> NatsuTokenTypes.STRING
+            TokenKind.AT -> NatsuTokenTypes.ANNOTATION
+            TokenKind.NEWLINE -> NatsuTokenTypes.WHITESPACE
+            else -> NatsuTokenTypes.OPERATOR
+        }
 
     private fun classifyIdentifier(token: Token, previous: Token?): IElementType = when {
         previous?.kind == TokenKind.AT -> NatsuTokenTypes.ANNOTATION
@@ -154,5 +191,18 @@ class NatsuHighlightLexer : LexerBase() {
 
     private companion object {
         val TYPE_DECLARATION_KEYWORDS = setOf("class", "trait", "enum", "object", "effect", "expose")
+        val SYMBOLIC_TOKENS = setOf(
+            TokenKind.SYMBOL_IDENTIFIER,
+            TokenKind.PLUS,
+            TokenKind.MINUS,
+            TokenKind.STAR,
+            TokenKind.SLASH,
+            TokenKind.PERCENT,
+            TokenKind.BANG,
+            TokenKind.AMPERSAND,
+            TokenKind.PIPE,
+            TokenKind.ANDAND,
+            TokenKind.OROR,
+        )
     }
 }

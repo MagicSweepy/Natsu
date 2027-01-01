@@ -42,4 +42,122 @@ class NatsuGotoDeclarationTest : BasePlatformTestCase() {
         assertTrue(targets!!.isNotEmpty())
         assertEquals(code.indexOf("def String.exclaim"), targets[0].textRange.startOffset)
     }
+
+    fun testGotoDeclarationFindsSymbolicMethod() {
+        val code = """
+            namespace app
+
+            class Box(let &: Int) {
+              def ?(): Int = &
+            }
+
+            def main(): Int = {
+              let box = Box(1)
+              box.?<caret>()
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(code.indexOf("def ?"), targets[0].textRange.startOffset)
+    }
+
+    fun testGotoDeclarationFindsSymbolicTypeParameter() {
+        val code = """
+            namespace app
+
+            def identity[&](value: &<caret>): & = value
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(
+            code.indexOf("def identity[") + "def identity[".length,
+            targets[0].textRange.startOffset,
+        )
+    }
+
+    fun testGotoDeclarationFindsSymbolicPatternVariable() {
+        val code = """
+            namespace app
+
+            def bump(value: Int): Int =
+              match (value) {
+                case * -> *<caret> + 1
+              }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(code.indexOf("case *") + "case ".length, targets[0].textRange.startOffset)
+    }
+
+    fun testGotoDeclarationFindsSymbolicEffectLabel() {
+        val code = """
+            namespace app
+
+            effect & {
+              def *(value: Int): Int
+            }
+
+            def answer(): Int @&<caret> = *(41)
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(code.indexOf("effect &"), targets[0].textRange.startOffset)
+    }
+
+    fun testGotoDeclarationFindsSymbolicHandlerOperation() {
+        val code = """
+            namespace app
+
+            effect & {
+              def *(value: Int): Int
+            }
+
+            def answer(): Int @& = *(41)
+
+            def main(): Unit @io = {
+              let result = handle { answer() } with {
+                *<caret>(value) -> resume(value + 1)
+              }
+              println("${'$'}{result}")
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(code.indexOf("def *"), targets[0].textRange.startOffset)
+    }
 }

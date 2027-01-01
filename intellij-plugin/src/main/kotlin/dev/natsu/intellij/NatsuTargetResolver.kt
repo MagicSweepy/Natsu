@@ -16,11 +16,8 @@ internal object NatsuTargetResolver {
     fun resolve(element: PsiElement): Target? {
         val file = element.containingFile ?: return null
         if (!file.name.endsWith(".nat", ignoreCase = true)) return null
-        val name = if (NatsuIdentifiers.isIdentifier(element.text)) {
-            element.text
-        } else {
-            NatsuIdentifiers.at(file.text, element.textRange.startOffset)
-        } ?: return null
+        val offset = element.textRange.startOffset
+        val name = NatsuIdentifiers.at(file.text, offset) ?: return null
         val path = file.virtualFile?.path ?: return null
         val source = SourceFile(path, file.text)
         val loaded = try {
@@ -30,14 +27,13 @@ internal object NatsuTargetResolver {
         } ?: return null
         val root = loaded.root ?: return null
         val service = NatsuIdeService()
+        val localDefinitions = service.localDefinitions(source, offset)
         val definitions = service.definitions(root, name)
-        val offset = element.textRange.startOffset
-        val definition = definitions.firstOrNull {
-            it.file == path && offset >= it.span.start && offset <= it.span.end
-        }
+        val definition = service.referenceDefinition(loaded, path, offset, name)
+            ?: localDefinitions.firstOrNull { it.name == name && offset in it.span.start..it.span.end }
+            ?: definitions.firstOrNull { it.file == path && offset >= it.span.start && offset <= it.span.end }
             ?: definitions.firstOrNull()
-            ?: service.localDefinitions(source, element.textRange.startOffset)
-                .firstOrNull { it.name == name }
+            ?: localDefinitions.firstOrNull { it.name == name }
             ?: return null
         val targetFile = NatsuPsiFiles.resolve(file, definition.file) ?: return null
         val declarationLeaf = findDeclarationLeaf(targetFile, definition, name) ?: return null
@@ -47,6 +43,9 @@ internal object NatsuTargetResolver {
     private fun findDeclarationLeaf(file: PsiFile, definition: IdeDefinition, name: String): PsiElement? {
         val start = definition.span.start.coerceIn(0, file.textLength)
         val end = definition.span.end.coerceIn(start, file.textLength)
+        NatsuIdentifiers.findOccurrence(file.text, start, end, name)?.let { occurrence ->
+            file.findElementAt(occurrence.start.coerceIn(0, file.textLength))?.let { return it }
+        }
         var offset = start
         while (offset < end) {
             val element = file.findElementAt(offset) ?: break

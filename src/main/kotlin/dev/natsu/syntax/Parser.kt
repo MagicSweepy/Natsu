@@ -442,7 +442,7 @@ class Parser(private val source: SourceFile,
             match(TokenKind.MINUS) -> Variance.CONTRAVARIANT
             else                   -> Variance.INVARIANT
         }
-        val name = expectIdentifier("type parameter name").text
+        val name = parseTypeName("type parameter name").text
         val kindParams = ArrayList<KindParam>()
         if (match(TokenKind.LBRACKET)) {
             skipNewlines()
@@ -546,7 +546,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseEffect(modifiers: Modifiers): EffectDecl {
         val start = expectKeyword("effect").span.start
-        val name = expectIdentifier("effect name").text
+        val name = parseTypeName("effect name").text
         val typeParams = if (at(TokenKind.LBRACKET)) parseTypeParams() else emptyList()
         skipNewlines()
         val operations = arrayListOf<OperationDecl>()
@@ -576,7 +576,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseOperation(): OperationDecl {
         val start = expectKeyword("def").span.start
-        val name = expectIdentifier("operation name").text
+        val name = parseTypeName("operation name").text
         val params = parseParameterList(isConstructor = false)
         expect(TokenKind.COLON, "':' before operation return type")
         val returnType = parseType()
@@ -689,7 +689,7 @@ class Parser(private val source: SourceFile,
 
     private fun parseCase(): CaseDecl {
         val start = expectKeyword("case").span.start
-        val name = expectIdentifier("constructor name").text
+        val name = parseTypeName("constructor name").text
         val fields = if (at(TokenKind.LPAREN)) parseCaseFields() else emptyList()
         return CaseDecl(name, fields, Span(start, lastConsumedEnd()))
     }
@@ -716,8 +716,9 @@ class Parser(private val source: SourceFile,
 
     private fun parseCaseField(): Field {
         val start = current().span.start
-        val name = if (at(TokenKind.IDENTIFIER) && peek(1).kind == TokenKind.COLON) {
-            val fieldName = advance().text
+        val afterName = skipSafeName(index)
+        val name = if (afterName != null && tokens.getOrNull(afterName)?.kind == TokenKind.COLON) {
+            val fieldName = parseTypeName("field name").text
             advance()
             fieldName
         } else {
@@ -909,6 +910,11 @@ class Parser(private val source: SourceFile,
         return false
     }
 
+    private fun atArgumentLabel(): Boolean {
+        val afterName = skipSafeName(index) ?: return false
+        return tokens.getOrNull(afterName)?.kind == TokenKind.EQUAL
+    }
+
     private fun skipSafeName(lookahead: Int): Int? {
         val token = tokens.getOrNull(lookahead) ?: return null
         if (token.kind == TokenKind.IDENTIFIER) return lookahead + 1
@@ -1035,8 +1041,8 @@ class Parser(private val source: SourceFile,
         if (!at(TokenKind.RPAREN)) {
             while (true) {
                 val start = current().span.start
-                val name = if (at(TokenKind.IDENTIFIER) && peek(1).kind == TokenKind.EQUAL) {
-                    val argumentName = advance().text
+                val name = if (atArgumentLabel()) {
+                    val argumentName = parseTypeName("argument name").text
                     advance()
                     argumentName
                 } else {
@@ -1235,13 +1241,13 @@ class Parser(private val source: SourceFile,
 
     private fun parseHandlerClause(): HandlerClause {
         val start = current().span.start
-        val operation = expectIdentifier("operation name").text
+        val operation = parseTypeName("operation name").text
         expect(TokenKind.LPAREN, "operation parameter list '('")
         val params = arrayListOf<String>()
         skipNewlines()
         if (!at(TokenKind.RPAREN)) {
             while (true) {
-                params.add(expectIdentifier("operation parameter name").text)
+                params.add(parseTypeName("operation parameter name").text)
                 if (match(TokenKind.COMMA)) {
                     skipNewlines()
                     if (at(TokenKind.RPAREN)) break
@@ -1352,7 +1358,17 @@ class Parser(private val source: SourceFile,
                 }
                 else            -> fail(token, "Expected a pattern, found ${token.describe()}")
             }
-            else                     -> fail(token, "Expected a pattern, found ${token.describe()}")
+            else                     -> if (isSafeSymbolToken(token)) {
+                val name = parseTypeName("pattern name")
+                if (at(TokenKind.LPAREN)) {
+                    val arguments = parsePatternArguments()
+                    ConstructorPattern(name.text, arguments, Span(name.span.start, lastConsumedEnd()))
+                } else {
+                    VariablePattern(name.text, name.span)
+                }
+            } else {
+                fail(token, "Expected a pattern, found ${token.describe()}")
+            }
         }
     }
 
@@ -1552,7 +1568,7 @@ class Parser(private val source: SourceFile,
             while (!at(TokenKind.RPAREN) && !at(TokenKind.EOF)) {
                 if (match(TokenKind.PIPE)) {
                     skipNewlines()
-                    rowVariable = expectIdentifier("effect row variable").text
+                    rowVariable = parseTypeName("effect row variable").text
                     break
                 }
                 labels.add(parseEffectLabel())
@@ -1572,14 +1588,14 @@ class Parser(private val source: SourceFile,
             return EffectAnnotation(false, labels, rowVariable, Span(start, lastConsumedEnd()))
         }
 
-        val label = expectIdentifier("effect name")
+        val label = parseTypeName("effect name")
         if (label.text.first().isUpperCase()) {
             return EffectAnnotation(false, emptyList(), label.text, Span(start, lastConsumedEnd()))
         }
         return EffectAnnotation(false, listOf(parseEffectLabel(label)), null, Span(start, lastConsumedEnd()))
     }
 
-    private fun parseEffectLabel(): EffectLabel = parseEffectLabel(expectIdentifier("effect name"))
+    private fun parseEffectLabel(): EffectLabel = parseEffectLabel(parseTypeName("effect name"))
 
     private fun parseEffectLabel(identifier: Token): EffectLabel {
         val arguments = if (at(TokenKind.LBRACKET)) parseTypeArguments() else emptyList()
@@ -1609,24 +1625,35 @@ class Parser(private val source: SourceFile,
     private fun isModifierToken(token: Token): Boolean
         = token.kind == TokenKind.KEYWORD && token.text in MODIFIER_KEYWORDS
 
-    private fun atConstructorPattern(): Boolean
-        = atDottedConstructorPattern() ||
-            (at(TokenKind.IDENTIFIER) && current().text.first().isUpperCase() && peek(1).kind == TokenKind.LPAREN)
+    private fun atConstructorPattern(): Boolean {
+        if (atDottedConstructorPattern()) return true
+        if (at(TokenKind.IDENTIFIER) && current().text.first().isUpperCase() && peek(1).kind == TokenKind.LPAREN)
+            return true
+        if (isSafeSymbolToken(current())) {
+            val afterName = skipSafeName(index) ?: return false
+            return tokens.getOrNull(afterName)?.kind == TokenKind.LPAREN
+        }
+        return false
+    }
 
     private fun atDottedConstructorPattern(): Boolean {
         if (!at(TokenKind.IDENTIFIER))
             return false
-        var lookahead = index
-        var last = tokens[lookahead]
+        var lookahead = skipSafeName(index) ?: return false
+        if (tokens.getOrNull(lookahead)?.kind != TokenKind.DOT)
+            return false
         var segments = 1
-        while (lookahead + 2 < tokens.size &&
-               tokens[lookahead + 1].kind == TokenKind.DOT &&
-               tokens[lookahead + 2].kind == TokenKind.IDENTIFIER) {
-            lookahead += 2
-            last = tokens[lookahead]
+        var lastStart = index
+        while (tokens.getOrNull(lookahead)?.kind == TokenKind.DOT) {
+            val after = skipSafeName(lookahead + 1) ?: break
+            lastStart = lookahead + 1
             segments++
+            lookahead = after
         }
-        return segments > 1 && last.text.firstOrNull()?.isUpperCase() == true
+        if (segments <= 1) return false
+        val last = tokens[lastStart]
+        return isSafeSymbolToken(last) ||
+            (last.kind == TokenKind.IDENTIFIER && last.text.firstOrNull()?.isUpperCase() == true)
     }
 
     private fun looksLikeLambda(): Boolean {

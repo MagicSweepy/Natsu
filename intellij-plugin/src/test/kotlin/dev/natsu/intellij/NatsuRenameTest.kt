@@ -198,6 +198,203 @@ class NatsuRenameTest : BasePlatformTestCase() {
         assertTrue(conflicts.get(declaration).isNotEmpty())
     }
 
+    fun testRenamesSymbolicFunctionAndCalls() {
+        val code = """
+            namespace app
+
+            def ?(): Int = 1
+
+            def main(): Int = ?()
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def ?") + "def ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "ask", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def ask"))
+        assertTrue(updated.contains("ask()"))
+    }
+
+    fun testRenamesSymbolicClassAndTypeUses() {
+        val code = """
+            namespace app
+
+            class ¥(let value: Int)
+
+            def identity(value: ¥): ¥ = value
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("class ¥") + "class ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "Shade", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("class Shade"))
+        assertTrue(updated.contains("value: Shade"))
+        assertTrue(updated.contains("): Shade"))
+    }
+
+    fun testRenamesMultiTokenSymbolicClass() {
+        val code = """
+            namespace app
+
+            class **(let value: Int)
+
+            def main(): Int = {
+              let box: ** = **(1)
+              box.value
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("class **") + "class ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "Pair", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("class Pair"))
+        assertTrue(updated.contains("box: Pair = Pair(1)"))
+    }
+
+    fun testRenamesSymbolicTypeParameter() {
+        val code = """
+            namespace app
+
+            def identity[&](value: &): & = value
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def identity[") + "def identity[".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "T", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("def identity[T](value: T): T = value"))
+    }
+
+    fun testRenamesSymbolicPatternVariable() {
+        val code = """
+            namespace app
+
+            def bump(value: Int): Int =
+              match (value) {
+                case * -> * + 1
+              }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("case *") + "case ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "n", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("case n -> n + 1"))
+    }
+
+    fun testRenamesSymbolicEnumCase() {
+        val code = """
+            namespace app
+
+            enum Choice {
+              case *
+              case &(value: Int)
+            }
+
+            def pick(choice: Choice): Int =
+              match (choice) {
+                case *() -> 1
+                case &(value) -> value
+              }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("case *") + "case ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "Star", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("case Star"))
+        assertTrue(updated.contains("case Star()"))
+    }
+
+    fun testRenamesSymbolicField() {
+        val code = """
+            namespace app
+
+            class Box(let &: Int)
+
+            def main(): Int = {
+              let box = Box(1)
+              box.&
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("let &") + "let ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "value", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("class Box(let value: Int)"))
+        assertTrue(updated.contains("box.value"))
+    }
+
+    fun testRenamesSymbolicEffectAndOperation() {
+        val code = """
+            namespace app
+
+            effect & {
+              def *(value: Int): Int
+            }
+
+            def answer(): Int @& = *(41)
+
+            def main(): Unit @io = {
+              let result = handle { answer() } with {
+                *(value) -> resume(value + 1)
+              }
+              println("${'$'}{result}")
+            }
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+
+        val effect = file.findElementAt(code.indexOf("effect &") + "effect ".length)
+        assertNotNull(effect)
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(effect!!, "tick", emptyArray(), null)
+        }
+        assertTrue(myFixture.editor.document.text.contains("effect tick"))
+        assertTrue(myFixture.editor.document.text.contains("@tick"))
+
+        val operation = file.findElementAt(
+            myFixture.editor.document.text.indexOf("def *") + "def ".length,
+        )
+        assertNotNull(operation)
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(operation!!, "ask", emptyArray(), null)
+        }
+        assertTrue(myFixture.editor.document.text.contains("def ask(value: Int): Int"))
+        assertTrue(myFixture.editor.document.text.contains("ask(41)"))
+        assertTrue(myFixture.editor.document.text.contains("ask(value) ->"))
+    }
+
     fun testRenameIsUndoable() {
         val code = """
             namespace app

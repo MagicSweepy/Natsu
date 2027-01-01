@@ -1812,6 +1812,10 @@ class TypeChecker(private val universe: TypeUniverse,
                 diagnostics.error("Unknown effect operation '${clause.operation}'", clause.span)
             } else {
                 operations[clause.operation] = operation
+                universe.operationSymbol(operation.effect, clause.operation)?.let { symbol ->
+                    val nameSpan = Span(clause.span.start, clause.span.start + clause.operation.length)
+                    memberReferenceList.add(Reference(universe.moduleScope.file, nameSpan, symbol))
+                }
                 if (actionClosed && actionLabels.none { it.name == operation.effect }) {
                     diagnostics.warning("unused handler clause for operation '${clause.operation}'", clause.span)
                 }

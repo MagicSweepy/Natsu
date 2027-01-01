@@ -74,17 +74,18 @@ class NatsuRenamePsiElementProcessor : RenamePsiElementProcessor() {
         val target = NatsuTargetResolver.resolve(element) ?: return
         if (target.definition.file.startsWith("stdlib/")) return
         val edits = HashMap<PsiFile, MutableList<Pair<TextRange, String>>>()
-        fun addEdit(leaf: PsiElement) {
-            edits.getOrPut(leaf.containingFile) { arrayListOf() }.add(leaf.textRange to newName)
+        fun addEdit(file: PsiFile, startOffset: Int, fallback: PsiElement) {
+            val range = NatsuIdentifiers.rangeAt(file.text, startOffset)
+            val textRange = if (range != null) TextRange(range.first, range.second) else fallback.textRange
+            edits.getOrPut(file) { arrayListOf() }.add(textRange to newName)
         }
-        addEdit(target.declarationLeaf)
+        addEdit(target.file, target.declarationLeaf.textRange.startOffset, target.declarationLeaf)
         val service = NatsuIdeService()
         for (usage in NatsuProject.usages(service, target)) {
             val usageFile = NatsuPsiFiles.resolve(target.file, usage.file) ?: continue
-            val usageLeaf = usageFile.findElementAt(
-                usage.span.start.coerceIn(0, usageFile.textLength),
-            ) ?: continue
-            addEdit(usageLeaf)
+            val usageStart = usage.span.start.coerceIn(0, usageFile.textLength)
+            val usageLeaf = usageFile.findElementAt(usageStart) ?: continue
+            addEdit(usageFile, usageStart, usageLeaf)
         }
         val documentManager = FileDocumentManager.getInstance()
         val psiDocumentManager = PsiDocumentManager.getInstance(element.project)

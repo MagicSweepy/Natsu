@@ -20,6 +20,7 @@ import dev.natsu.syntax.CallExpr
 import dev.natsu.syntax.CaseDecl
 import dev.natsu.syntax.CatchExpr
 import dev.natsu.syntax.ClassDecl
+import dev.natsu.syntax.ConstructorPattern
 import dev.natsu.syntax.Decl
 import dev.natsu.syntax.DeclStatement
 import dev.natsu.syntax.EffectDecl
@@ -33,16 +34,22 @@ import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
+import dev.natsu.syntax.LiteralPattern
 import dev.natsu.syntax.MatchExpr
 import dev.natsu.syntax.ObjectDecl
 import dev.natsu.syntax.OperationDecl
+import dev.natsu.syntax.OrPattern
+import dev.natsu.syntax.Pattern
 import dev.natsu.syntax.Span
 import dev.natsu.syntax.Syntax
 import dev.natsu.syntax.ThrowExpr
 import dev.natsu.syntax.TraitDecl
 import dev.natsu.syntax.TupleExpr
 import dev.natsu.syntax.TupleIndexExpr
+import dev.natsu.syntax.TuplePattern
 import dev.natsu.syntax.UnaryExpr
+import dev.natsu.syntax.VariablePattern
+import dev.natsu.syntax.WildcardPattern
 import java.io.File
 
 enum class IdeSymbolKind {
@@ -219,6 +226,35 @@ class NatsuIdeService {
             }
     }
 
+    fun referenceDefinition(loaded: Frontend.LoadResult,
+                            path: String,
+                            offset: Int,
+                            name: String? = null): IdeDefinition? {
+        var best: Pair<Int, IdeDefinition>? = null
+        loaded.modules.forEach { module ->
+            val map = module.sourceMap
+            val references = module.resolved.moduleScope.references + module.checked.memberReferences
+            references.forEach { reference ->
+                if (name != null && reference.target.name != name) return@forEach
+                val usage = map?.translate(reference.file, reference.span) ?: (reference.file to reference.span)
+                if (usage.first != path) return@forEach
+                if (offset !in usage.second.start..usage.second.end) return@forEach
+                val target = map?.translate(reference.target.file, reference.target.span)
+                    ?: (reference.target.file to reference.target.span)
+                val definition = IdeDefinition(
+                    reference.target.name,
+                    completionKind(reference.target.kind),
+                    target.first,
+                    target.second,
+                    reference.target.owner,
+                )
+                val length = usage.second.end - usage.second.start
+                if (best == null || length < best!!.first) best = length to definition
+            }
+        }
+        return best?.second
+    }
+
     fun usages(loaded: Frontend.LoadResult, definition: IdeDefinition): List<IdeUsage> {
         val result = arrayListOf<IdeUsage>()
         loaded.modules.forEach { module ->
@@ -307,6 +343,16 @@ class NatsuIdeService {
         fun add(name: String, kind: IdeSymbolKind, span: Span) {
             if (name.isNotEmpty()) symbols.putIfAbsent(name to kind, LocalSymbol(name, kind, span))
         }
+        fun addPattern(pattern: Pattern) {
+            when (pattern) {
+                is VariablePattern    -> add(pattern.name, IdeSymbolKind.LOCAL, pattern.span)
+                is ConstructorPattern -> pattern.arguments.forEach(::addPattern)
+                is TuplePattern       -> pattern.elements.forEach(::addPattern)
+                is OrPattern          -> pattern.alternatives.firstOrNull()?.let(::addPattern)
+                is LiteralPattern,
+                is WildcardPattern    -> Unit
+            }
+        }
         fun contains(span: Span): Boolean = limit in span.start..span.end
 
         lateinit var visitDeclaration: (Decl) -> Unit
@@ -324,11 +370,15 @@ class NatsuIdeService {
                         declaration.body?.let { visitExpression(it) }
                     }
                     is LetDecl -> {
+                        declaration.pattern?.let(::addPattern)
                         declaration.initializer?.let { visitExpression(it) }
                         declaration.byHandler?.initial?.let { visitExpression(it) }
                     }
-                    is EffectDecl -> declaration.operations.forEach { operation ->
-                        if (contains(operation.span)) operation.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                    is EffectDecl -> {
+                        declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
+                        declaration.operations.forEach { operation ->
+                            if (contains(operation.span)) operation.params.forEach { add(it.name, IdeSymbolKind.PARAMETER, it.span) }
+                        }
                     }
                     is TraitDecl -> {
                         declaration.typeParams.forEach { add(it.name, IdeSymbolKind.TYPE, it.span) }
@@ -359,7 +409,13 @@ class NatsuIdeService {
                     is BlockExpr -> expression.statements.forEach { statement ->
                         if (statement.span.end <= limit || (includeCurrent && contains(statement.span))) {
                             when (val declaration = (statement as? DeclStatement)?.declaration) {
-                                is LetDecl -> add(declaration.name, IdeSymbolKind.VALUE, declaration.span)
+                                is LetDecl -> {
+                                    if (declaration.pattern != null) {
+                                        addPattern(declaration.pattern)
+                                    } else {
+                                        add(declaration.name, IdeSymbolKind.VALUE, declaration.span)
+                                    }
+                                }
                                 is FunctionDecl -> add(declaration.name, IdeSymbolKind.FUNCTION, declaration.span)
                                 else -> Unit
                             }
@@ -402,6 +458,7 @@ class NatsuIdeService {
                         if (contains(expression.scrutinee.span)) visitExpression(expression.scrutinee)
                         expression.branches.forEach { branch ->
                             if (!contains(branch.span)) return@forEach
+                            branch.pattern?.let(::addPattern)
                             branch.guard?.let { if (contains(it.span)) visitExpression(it) }
                             if (contains(branch.body.span)) visitExpression(branch.body)
                         }
