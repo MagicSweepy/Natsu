@@ -1,6 +1,8 @@
 # Bundled standard library sources. Keep this in sync with the .nat files under this directory.
 version = 1
 
+primitives = ["Byte", "Short", "Int", "Long", "Float", "Double"]
+
 [[modules]]
 namespace = "natsu"
 files = [
@@ -18,6 +20,13 @@ namespace = "natsu.collection"
 files = [
   "natsu/collection/Iterator.nat",
   "natsu/collection/List.nat",
+]
+
+[[modules]]
+namespace = "natsu.core"
+prelude = true
+files = [
+  "natsu/core/Primitive.nat",
 ]
 
 [[modules]]

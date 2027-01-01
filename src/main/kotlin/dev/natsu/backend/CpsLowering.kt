@@ -191,7 +191,7 @@ class CpsLowering(private val program: CoreProgram) {
         }
     }
 
-    private val builtins = Builtins.names
+    private val builtins = Builtins.byName.keys
     private val effectOperations: Set<String> = linkedSetOf<String>().also { operations ->
         program.effects.forEach { effect -> effect.operations.forEach { operations.add(it.name) } }
     }

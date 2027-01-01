@@ -1,6 +1,7 @@
 package dev.natsu.ide
 
 import dev.natsu.compiler.Frontend
+import dev.natsu.compiler.PrimitiveTypes
 import dev.natsu.diagnostic.DiagnosticPool
 import dev.natsu.scope.ModuleCatalog
 import dev.natsu.scope.Symbol
@@ -32,6 +33,7 @@ import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.LiteralPattern
@@ -109,14 +111,18 @@ class NatsuIdeService {
             SymbolKind.EXTERNAL,
         )
         val BUILTIN_TYPE_NAMES = listOf(
-            "Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char",
-            "Unit", "Nothing", "List", "io", "exn",
+            "Bool", "String", "Char", "Unit", "Nothing", "List", "io", "exn",
         )
     }
 
     fun visibleSymbols(module: Frontend.LoadedModule): List<IdeCompletion> =
         moduleSymbols(module).filterNot { it.isExtension }.map { symbol ->
-            IdeCompletion(symbol.name, completionKind(symbol.kind), symbol.namespace.ifEmpty { null })
+            val kind = if (symbol.kind == SymbolKind.CLASS && PrimitiveTypes.isPrimitive(symbol.name)) {
+                IdeSymbolKind.TYPE
+            } else {
+                completionKind(symbol.kind)
+            }
+            IdeCompletion(symbol.name, kind, symbol.namespace.ifEmpty { null })
         }
 
     fun visibleTypeSymbols(module: Frontend.LoadedModule): List<IdeCompletion> {
@@ -468,6 +474,10 @@ class NatsuIdeService {
                         expression.arguments.forEach { if (contains(it.value.span)) visitExpression(it.value) }
                     }
                     is BinaryExpr -> {
+                        if (contains(expression.left.span)) visitExpression(expression.left)
+                        if (contains(expression.right.span)) visitExpression(expression.right)
+                    }
+                    is InfixExpr -> {
                         if (contains(expression.left.span)) visitExpression(expression.left)
                         if (contains(expression.right.span)) visitExpression(expression.right)
                     }

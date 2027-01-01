@@ -26,6 +26,7 @@ import dev.natsu.syntax.FloatLiteralExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.IntLiteralExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LambdaParameter
@@ -105,6 +106,9 @@ class TypeChecker(private val universe: TypeUniverse,
     private val operatorSelectionMap = IdentityHashMap<BinaryExpr, OperatorSelection>()
     val operatorSelections: Map<BinaryExpr, OperatorSelection>
         get() = operatorSelectionMap
+    private val infixSelectionMap = IdentityHashMap<InfixExpr, OperatorSelection>()
+    val infixSelections: Map<InfixExpr, OperatorSelection>
+        get() = infixSelectionMap
 
     fun check(): Map<String, Type> {
         checkTopLevel()
@@ -318,6 +322,7 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun checkClassMembers(decl: ClassDecl) {
         val info = universe.classes[decl.name] ?: return
+        if (decl.modifiers.isInline) checkInlineClassShape(decl)
         val memberEnv = env.child()
         defineInheritedMembers(info.parents, memberEnv)
         info.fields.forEach { (name, field) -> memberEnv.define(name, ValueInfo(mono(field.type))) }
@@ -359,8 +364,27 @@ class TypeChecker(private val universe: TypeUniverse,
         currentTypes = previousTypes
     }
 
+    private fun checkInlineClassShape(decl: ClassDecl) {
+        if (decl.typeParams.isNotEmpty()) {
+            diagnostics.error("Inline classes cannot declare type parameters", decl.span)
+        }
+        if (decl.params.size != 1 || !decl.params.single().isField) {
+            diagnostics.error("Inline classes must declare exactly one field constructor parameter", decl.span)
+        }
+        if (decl.parents.isNotEmpty()) {
+            diagnostics.error("Inline classes cannot have parent classes or traits", decl.span)
+        }
+        if (decl.members.any { it is LetDecl }) {
+            diagnostics.error("Inline classes cannot declare additional fields", decl.span)
+        }
+        if (decl.modifiers.isAbstract || decl.modifiers.isOpen) {
+            diagnostics.error("Inline classes cannot be abstract or open", decl.span)
+        }
+    }
+
     private fun checkObjectMembers(decl: ObjectDecl) {
         val info = universe.objects[decl.name] ?: return
+        if (decl.modifiers.isInline) checkInlineObjectShape(decl)
         checkObjectParents(decl, info)
         val memberEnv = env.child()
         defineInheritedMembers(info.parents, memberEnv)
@@ -384,6 +408,39 @@ class TypeChecker(private val universe: TypeUniverse,
         checkTraitParents(info.methods, info.parents, decl.span)
         checkObjectAbstractImplementations(decl, info)
         currentClass = previousClass
+    }
+
+    private fun checkInlineObjectShape(decl: ObjectDecl) {
+        if (decl.parents.isNotEmpty()) {
+            diagnostics.error("Inline objects cannot have parent classes or traits", decl.span)
+        }
+        if (decl.members.any { it is LetDecl }) {
+            diagnostics.error("Inline objects cannot have fields; use computed getter methods", decl.span)
+        }
+        if (universe.classes.containsKey(decl.name) || universe.traits.containsKey(decl.name) ||
+            universe.enums.containsKey(decl.name)) {
+            diagnostics.error("Inline object '${decl.name}' cannot share its name with a class, trait, or enum", decl.span)
+        }
+    }
+
+    private fun checkInlineExposeShape(decl: ExposeDecl) {
+        if (decl.hasParameterList || decl.params.isNotEmpty()) {
+            diagnostics.error("Inline exposes cannot have parameter lists or parameters", decl.span)
+        }
+        if (decl.typeParams.isNotEmpty()) {
+            diagnostics.error("Inline exposes cannot declare type parameters", decl.span)
+        }
+        if (decl.members.any { it is LetDecl }) {
+            diagnostics.error("Inline exposes cannot have fields; use computed getter methods", decl.span)
+        }
+    }
+
+    private fun isInlineObjectType(type: Type): Boolean =
+        TypeOps.prune(type).let { pruned -> pruned is TConst && universe.objects[pruned.name]?.isInline == true }
+
+    private fun isInlineExposeTargetType(type: Type): Boolean {
+        val owner = ownerName(type) ?: return false
+        return universe.exposes.values.any { expose -> expose.isInline && ownerName(expose.target) == owner }
     }
 
     private fun checkObjectParents(decl: ObjectDecl, info: ObjectInfo) {
@@ -536,7 +593,8 @@ class TypeChecker(private val universe: TypeUniverse,
                        member.body != null,
                        member.modifiers.isOpen || member.modifiers.isAbstract,
                        member.modifiers.isOverride,
-                       member.modifiers.isOperator)
+                       member.modifiers.isOperator,
+                       member.modifiers.isInfix)
         }
         val info = ObjectInfo(decl.name, fields, methods, parents)
         localObjectInfos[decl.name] = info
@@ -609,6 +667,7 @@ class TypeChecker(private val universe: TypeUniverse,
 
     private fun checkExposeMembers(decl: ExposeDecl) {
         val exposeInfo = universe.exposes[decl.name] ?: return
+        if (decl.modifiers.isInline) checkInlineExposeShape(decl)
         val typeScope = typeScopeFor(exposeInfo.typeParams)
         val memberEnv = env.child()
         decl.params.forEach { parameter ->
@@ -669,7 +728,8 @@ class TypeChecker(private val universe: TypeUniverse,
             val method = decl.members.filterIsInstance<FunctionDecl>().first { it.name == name }
             methods[name] = MethodInfo(
                 typeParams, signature.scheme, method.modifiers.visibility, method.body != null,
-                isOperator = method.modifiers.isOperator)
+                isOperator = method.modifiers.isOperator,
+                isInfix = method.modifiers.isInfix)
         }
         checkExposeInterface(ExposeInfo(decl.name, typeParams, paramTypes, target, methods), decl.span)
     }
@@ -993,6 +1053,7 @@ class TypeChecker(private val universe: TypeUniverse,
         is CallExpr          -> inferCall(expression, env, level)
         is UnaryExpr         -> inferUnary(expression, env, level)
         is BinaryExpr        -> inferBinary(expression, env, level)
+        is InfixExpr         -> inferInfix(expression, env, level)
         is AssignExpr        -> inferAssign(expression, env, level)
         is BlockExpr         -> inferBlock(expression, env, level)
         is IfExpr            -> inferIf(expression, env, level)
@@ -1396,6 +1457,12 @@ class TypeChecker(private val universe: TypeUniverse,
             }
             BinaryOperator.EQUAL,
             BinaryOperator.NOT_EQUAL     -> {
+                if (isInlineObjectType(left.type) || isInlineObjectType(right.type)) {
+                    diagnostics.error("Inline object values cannot be compared for equality", expression.span)
+                }
+                if (isInlineExposeTargetType(left.type) || isInlineExposeTargetType(right.type)) {
+                    diagnostics.error("Inline expose targets cannot be compared for equality", expression.span)
+                }
                 unifyAt(left.type, right.type, expression.span)
                 return Inferred(TConst("Bool"), row)
             }
@@ -1403,6 +1470,12 @@ class TypeChecker(private val universe: TypeUniverse,
             BinaryOperator.LESS_EQUAL,
             BinaryOperator.GREATER,
             BinaryOperator.GREATER_EQUAL -> {
+                if (isInlineObjectType(left.type) || isInlineObjectType(right.type)) {
+                    diagnostics.error("Inline object values cannot be compared", expression.span)
+                }
+                if (isInlineExposeTargetType(left.type) || isInlineExposeTargetType(right.type)) {
+                    diagnostics.error("Inline expose targets cannot be compared", expression.span)
+                }
                 unifyAt(left.type, right.type, expression.span)
                 return Inferred(TConst("Bool"), row)
             }
@@ -1433,6 +1506,98 @@ class TypeChecker(private val universe: TypeUniverse,
         }
     }
 
+    private fun inferInfix(expression: InfixExpr, env: TypeEnv, level: Int): Inferred {
+        val left = infer(expression.left, env, level)
+        val right = infer(expression.right, env, level)
+        val row = combineRows(listOf(left.row, right.row))
+        if (isNothing(left.type) || isNothing(right.type))
+            return Inferred(TConst("Nothing"), row)
+        val selection = resolveInfix(expression, left, right, level)
+        if (selection != null) {
+            infixSelectionMap[expression] = selection
+            return Inferred(selection.type.result,
+                            combineRows(listOf(left.row, right.row, selection.type.row)))
+        }
+        diagnostics.error(
+            "No infix function '${expression.name}' for ${TypePrinter.print(left.type)} and ${TypePrinter.print(right.type)}",
+            expression.nameSpan,
+        )
+        return Inferred(TConst("Nothing"), row)
+    }
+
+    private fun resolveInfix(expression: InfixExpr,
+                             left: Inferred,
+                             right: Inferred,
+                             level: Int): OperatorSelection? {
+        val member = infixMemberType(left.type, expression.name, right.type, level, expression.span)
+        if (member != null) {
+            val selection = OperatorSelection(OperatorCallKind.MEMBER, expression.name, null, member)
+            recordInfixReference(expression, selection, left.type)
+            return selection
+        }
+        val extensionMatches = universe.visibleExtensions(expression.name)
+            .filter { it.symbol.isInfix }
+            .mapNotNull { visible ->
+                val functionType = instantiate(visible.scheme, level) as? TFun ?: return@mapNotNull null
+                if (functionType.params.size != 2) return@mapNotNull null
+                if (!unifier.tryUnifyAll(listOf(functionType.params[0] to left.type,
+                                                functionType.params[1] to right.type))) {
+                    return@mapNotNull null
+                }
+                OperatorSelection(OperatorCallKind.EXTENSION, expression.name, visible.symbol, functionType)
+            }
+        if (extensionMatches.isNotEmpty()) {
+            if (extensionMatches.size > 1) {
+                diagnostics.error(
+                    "Ambiguous infix function '${expression.name}' for ${TypePrinter.print(left.type)} and ${TypePrinter.print(right.type)}",
+                    expression.span,
+                )
+            }
+            val selected = extensionMatches.first()
+            recordInfixReference(expression, selected, left.type)
+            return selected
+        }
+        val topLevelMatches = universe.visibleTopLevelInfix(expression.name)
+            .mapNotNull { visible ->
+                val functionType = instantiate(visible.scheme, level) as? TFun ?: return@mapNotNull null
+                if (functionType.params.size != 2) return@mapNotNull null
+                if (!unifier.tryUnifyAll(listOf(functionType.params[0] to left.type,
+                                                functionType.params[1] to right.type))) {
+                    return@mapNotNull null
+                }
+                OperatorSelection(OperatorCallKind.TOP_LEVEL, expression.name, visible.symbol, functionType)
+            }
+        if (topLevelMatches.isNotEmpty()) {
+            if (topLevelMatches.size > 1) {
+                diagnostics.error(
+                    "Ambiguous infix function '${expression.name}' for ${TypePrinter.print(left.type)} and ${TypePrinter.print(right.type)}",
+                    expression.span,
+                )
+            }
+            val selected = topLevelMatches.first()
+            recordInfixReference(expression, selected, left.type)
+            return selected
+        }
+        return null
+    }
+
+    private fun recordInfixReference(expression: InfixExpr,
+                                     selection: OperatorSelection,
+                                     leftType: Type) {
+        val symbol = when (selection.kind) {
+            OperatorCallKind.MEMBER -> {
+                val owner = when (val pruned = TypeOps.prune(leftType)) {
+                    is TConst -> pruned.name
+                    is TApp -> ownerName(pruned)
+                    else -> null
+                }
+                owner?.let { universe.memberSymbol(it, expression.name) }
+            }
+            else -> selection.symbol
+        } ?: return
+        memberReferenceList.add(Reference(universe.moduleScope.file, expression.nameSpan, symbol))
+    }
+
     private fun operatorSymbol(operator: BinaryOperator): String? = when (operator) {
         BinaryOperator.ADD       -> "+"
         BinaryOperator.SUBTRACT  -> "-"
@@ -1452,7 +1617,6 @@ class TypeChecker(private val universe: TypeUniverse,
         val pruned = TypeOps.prune(type)
         if (pruned is TVar) return true
         if (pruned !is TConst) return false
-        if (pruned.name in setOf("Byte", "Short", "Int", "Long", "Float", "Double")) return true
         return stringAllowed && pruned.name == "String"
     }
 
@@ -2063,7 +2227,22 @@ class TypeChecker(private val universe: TypeUniverse,
                                    name: String,
                                    argumentType: Type,
                                    level: Int,
-                                   span: Span): TFun? {
+                                   span: Span): TFun? =
+        callableMemberType(type, name, argumentType, level, span) { it.isOperator }
+
+    private fun infixMemberType(type: Type,
+                                name: String,
+                                argumentType: Type,
+                                level: Int,
+                                span: Span): TFun? =
+        callableMemberType(type, name, argumentType, level, span) { it.isInfix }
+
+    private fun callableMemberType(type: Type,
+                                   name: String,
+                                   argumentType: Type,
+                                   level: Int,
+                                   span: Span,
+                                   accept: (MethodInfo) -> Boolean): TFun? {
         val pruned = TypeOps.prune(type)
         val owner = when (pruned) {
             is TConst -> pruned.name
@@ -2073,7 +2252,7 @@ class TypeChecker(private val universe: TypeUniverse,
         val arguments = argumentsOf(pruned)
 
         fun match(method: MethodInfo, ownerName: String, args: List<Type>): TFun? {
-            if (!method.isOperator) return null
+            if (!accept(method)) return null
             val methodType = instantiateMethod(method, args, level) as? TFun ?: return null
             if (methodType.params.size != 1) return null
             if (!unifier.tryUnifyAll(listOf(methodType.params[0] to argumentType))) return null
@@ -2085,27 +2264,27 @@ class TypeChecker(private val universe: TypeUniverse,
             info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
             info.parents.forEach { parent ->
                 val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
-                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+                callableMemberType(substituted, name, argumentType, level, span, accept)?.let { return it }
             }
         }
         universe.enums[owner]?.let { info ->
             info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
             info.parents.forEach { parent ->
                 val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
-                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+                callableMemberType(substituted, name, argumentType, level, span, accept)?.let { return it }
             }
         }
         universe.traits[owner]?.let { info ->
             info.methods[name]?.let { method -> match(method, info.name, arguments)?.let { return it } }
             info.parents.forEach { parent ->
                 val substituted = TypeOps.substitute(parent, parameterMap(info.typeParams, arguments), emptyMap())
-                operatorMemberType(substituted, name, argumentType, level, span)?.let { return it }
+                callableMemberType(substituted, name, argumentType, level, span, accept)?.let { return it }
             }
         }
         universe.objects[owner]?.let { info ->
             info.methods[name]?.let { method -> match(method, info.name, emptyList())?.let { return it } }
             info.parents.forEach { parent ->
-                operatorMemberType(parent, name, argumentType, level, span)?.let { return it }
+                callableMemberType(parent, name, argumentType, level, span, accept)?.let { return it }
             }
         }
         return null
@@ -2634,6 +2813,10 @@ class TypeChecker(private val universe: TypeUniverse,
             }
             is UnaryExpr         -> collectReferences(expression.operand, target)
             is BinaryExpr        -> {
+                collectReferences(expression.left, target)
+                collectReferences(expression.right, target)
+            }
+            is InfixExpr         -> {
                 collectReferences(expression.left, target)
                 collectReferences(expression.right, target)
             }

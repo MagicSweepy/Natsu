@@ -37,7 +37,10 @@ val KEYWORDS: Set<String> = setOf(
     "extern",
     "lazy",
     "tailrec",
-    "operator")
+    "operator",
+    "infix",
+    "inline",
+    "noninline")
 
 enum class TokenKind {
     EOF,

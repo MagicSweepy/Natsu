@@ -13,9 +13,10 @@ object Resolve {
                 module: ModuleAST,
                 modules: ModuleTable = ModuleTable.EMPTY,
                 sourceMap: ModuleSourceMap? = null,
-                catalog: ModuleCatalog = ModuleCatalog.EMPTY): ResolveResult {
+                catalog: ModuleCatalog = ModuleCatalog.EMPTY,
+                preludeNamespaces: Set<String> = emptySet()): ResolveResult {
         val diagnostics = DiagnosticPool()
-        val scope = Resolver(source, diagnostics, modules, sourceMap, catalog).resolve(module)
+        val scope = Resolver(source, diagnostics, modules, sourceMap, catalog, preludeNamespaces).resolve(module)
         return ResolveResult(scope, diagnostics.items)
     }
 }

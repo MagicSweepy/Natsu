@@ -1,0 +1,100 @@
+namespace natsu.core
+
+abstract class Number {
+  abstract def toByte(): Byte
+  abstract def toShort(): Short
+  abstract def toInt(): Int
+  abstract def toLong(): Long
+  abstract def toFloat(): Float
+  abstract def toDouble(): Double
+}
+
+class Byte :: Number { self =>
+  operator def +(other: Byte): Byte @pure = __numericAdd(self, other)
+  operator def -(other: Byte): Byte @pure = __numericSubtract(self, other)
+  operator def *(other: Byte): Byte @pure = __numericMultiply(self, other)
+  operator def /(other: Byte): Byte @pure = __numericDivide(self, other)
+  operator def %(other: Byte): Byte @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}
+
+class Short :: Number { self =>
+  operator def +(other: Short): Short @pure = __numericAdd(self, other)
+  operator def -(other: Short): Short @pure = __numericSubtract(self, other)
+  operator def *(other: Short): Short @pure = __numericMultiply(self, other)
+  operator def /(other: Short): Short @pure = __numericDivide(self, other)
+  operator def %(other: Short): Short @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}
+
+class Int :: Number { self =>
+  operator def +(other: Int): Int @pure = __numericAdd(self, other)
+  operator def -(other: Int): Int @pure = __numericSubtract(self, other)
+  operator def *(other: Int): Int @pure = __numericMultiply(self, other)
+  operator def /(other: Int): Int @pure = __numericDivide(self, other)
+  operator def %(other: Int): Int @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}
+
+class Long :: Number { self =>
+  operator def +(other: Long): Long @pure = __numericAdd(self, other)
+  operator def -(other: Long): Long @pure = __numericSubtract(self, other)
+  operator def *(other: Long): Long @pure = __numericMultiply(self, other)
+  operator def /(other: Long): Long @pure = __numericDivide(self, other)
+  operator def %(other: Long): Long @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}
+
+class Float :: Number { self =>
+  operator def +(other: Float): Float @pure = __numericAdd(self, other)
+  operator def -(other: Float): Float @pure = __numericSubtract(self, other)
+  operator def *(other: Float): Float @pure = __numericMultiply(self, other)
+  operator def /(other: Float): Float @pure = __numericDivide(self, other)
+  operator def %(other: Float): Float @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}
+
+class Double :: Number { self =>
+  operator def +(other: Double): Double @pure = __numericAdd(self, other)
+  operator def -(other: Double): Double @pure = __numericSubtract(self, other)
+  operator def *(other: Double): Double @pure = __numericMultiply(self, other)
+  operator def /(other: Double): Double @pure = __numericDivide(self, other)
+  operator def %(other: Double): Double @pure = __numericRemainder(self, other)
+
+  override def toByte(): Byte @pure = __numericToByte(self)
+  override def toShort(): Short @pure = __numericToShort(self)
+  override def toInt(): Int @pure = __numericToInt(self)
+  override def toLong(): Long @pure = __numericToLong(self)
+  override def toFloat(): Float @pure = __numericToFloat(self)
+  override def toDouble(): Double @pure = __numericToDouble(self)
+}

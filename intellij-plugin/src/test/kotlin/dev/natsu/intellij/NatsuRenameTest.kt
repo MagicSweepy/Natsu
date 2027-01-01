@@ -198,6 +198,27 @@ class NatsuRenameTest : BasePlatformTestCase() {
         assertTrue(conflicts.get(declaration).isNotEmpty())
     }
 
+    fun testRenamesInfixFunctionAndCalls() {
+        val code = """
+            namespace app
+
+            infix def combine(left: Int, right: Int): Int = left * 10 + right
+
+            def main(): Unit @io = println("${'$'}{1 combine 2}")
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val declaration = file.findElementAt(code.indexOf("def combine") + "def ".length)
+        assertNotNull(declaration)
+
+        WriteCommandAction.runWriteCommandAction(project) {
+            NatsuRenamePsiElementProcessor().renameElement(declaration!!, "join", emptyArray(), null)
+        }
+
+        val updated = myFixture.editor.document.text
+        assertTrue(updated.contains("infix def join"))
+        assertTrue(updated.contains("1 join 2"))
+    }
+
     fun testRenamesSymbolicFunctionAndCalls() {
         val code = """
             namespace app

@@ -1,5 +1,6 @@
 package dev.natsu.core
 
+import dev.natsu.compiler.PrimitiveTypes
 import dev.natsu.scope.ResolveResult
 import dev.natsu.syntax.ASTNode
 import dev.natsu.syntax.AssignExpr
@@ -25,6 +26,7 @@ import dev.natsu.syntax.FloatLiteralExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.IntLiteralExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
@@ -48,19 +50,64 @@ import dev.natsu.syntax.UnitLiteralExpr
 import dev.natsu.syntax.VariableExpr
 import dev.natsu.syntax.VariablePattern
 import dev.natsu.syntax.WildcardPattern
+import dev.natsu.type.ClosedRow
+import dev.natsu.type.OpenRow
 import dev.natsu.type.OperatorCallKind
 import dev.natsu.type.OperatorSelection
+import dev.natsu.type.Row
+import dev.natsu.type.RowVar
 import dev.natsu.type.TApp
 import dev.natsu.type.TConst
 import dev.natsu.type.TFun
+import dev.natsu.type.TLambda
+import dev.natsu.type.TTuple
+import dev.natsu.type.TVar
 import dev.natsu.type.Type
 import dev.natsu.type.TypeCheckResult
 import dev.natsu.type.TypeOps
 
 class CoreLowering(private val resolved: ResolveResult, private val checked: TypeCheckResult) {
+    private companion object {
+        val NUMERIC_CONVERSION_BUILTINS = mapOf(
+            "toByte" to "__numericToByte",
+            "toShort" to "__numericToShort",
+            "toInt" to "__numericToInt",
+            "toLong" to "__numericToLong",
+            "toFloat" to "__numericToFloat",
+            "toDouble" to "__numericToDouble",
+        )
+    }
+
     private val module = resolved.moduleScope.module
     private val universe = checked.universe
     private var fresh = 0
+    private var currentInlineSelfName: String? = null
+
+    private data class InlineClassInfo(val name: String,
+                                       val namespace: String,
+                                       val fieldName: String,
+                                       val fieldType: Type,
+                                       val methods: Set<String>,
+                                       val isObject: Boolean = false)
+
+    private val inlineClasses: Map<String, InlineClassInfo> = buildMap {
+        universe.classes.values.filter { it.isInline }.forEach { info ->
+            val field = info.fields.entries.singleOrNull() ?: return@forEach
+            put(info.name, InlineClassInfo(info.name, info.namespace, field.key, field.value.type, info.methods.keys))
+        }
+        universe.objects.values.filter { it.isInline }.forEach { info ->
+            put(info.name, InlineClassInfo(info.name, info.namespace, "", TConst("Unit"), info.methods.keys, isObject = true))
+        }
+    }
+
+    private data class InlineExposeInfo(val name: String,
+                                        val namespace: String,
+                                        val target: Type,
+                                        val methods: Set<String>)
+
+    private val inlineExposes: Map<String, InlineExposeInfo> = universe.exposes.values
+        .filter { it.isInline }
+        .associate { info -> info.name to InlineExposeInfo(info.name, info.namespace, info.target, info.methods.keys) }
 
     private val moduleFunctions: Map<String, List<Boolean>> = module.declarations
         .filterIsInstance<FunctionDecl>()
@@ -133,17 +180,124 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         declarations.forEach { declaration ->
             when (declaration) {
                 is FunctionDecl -> declaration.body?.let { functions.add(lowerFunction(declaration)) }
-                is ClassDecl    -> classes.add(lowerClass(declaration))
+                is ClassDecl    -> if (declaration.modifiers.isInline) {
+                    functions.addAll(lowerInlineClassMethods(declaration))
+                } else if (!PrimitiveTypes.isPrimitive(declaration.name) &&
+                           !(namespace == "natsu.core" && declaration.name == "Number")) {
+                    classes.add(lowerClass(declaration))
+                }
                 is TraitDecl    -> traits.add(lowerTrait(declaration))
                 is EnumDecl     -> enums.add(lowerEnum(declaration))
                 is EffectDecl   -> effects.add(lowerEffect(declaration))
-                is ObjectDecl   -> objects.add(lowerObject(declaration))
-                is ExposeDecl   -> exposes.add(lowerExpose(declaration))
+                is ObjectDecl   -> if (declaration.modifiers.isInline) {
+                    functions.addAll(lowerInlineObjectMethods(declaration))
+                } else {
+                    objects.add(lowerObject(declaration))
+                }
+                is ExposeDecl   -> {
+                    exposes.add(lowerExpose(declaration))
+                    if (declaration.modifiers.isInline) {
+                        functions.addAll(lowerInlineExposeMethods(declaration))
+                    }
+                }
                 is LetDecl      -> values.add(lowerValue(declaration))
                 else            -> Unit
             }
         }
         return CoreProgram(functions, classes, traits, enums, effects, objects, exposes, values)
+    }
+
+    private fun lowerInlineClassMethods(declaration: ClassDecl): List<CFunction> {
+        val info = inlineClasses[declaration.name] ?: return emptyList()
+        return declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body != null) {
+                lowerInlineClassMethod(declaration, member, info)
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun lowerInlineObjectMethods(declaration: ObjectDecl): List<CFunction> {
+        val info = inlineClasses[declaration.name] ?: return emptyList()
+        return declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body != null) {
+                lowerInlineObjectMethod(declaration, member, info)
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun lowerInlineObjectMethod(declaration: ObjectDecl,
+                                        method: FunctionDecl,
+                                        info: InlineClassInfo): CFunction {
+        val bodyAst = method.body ?: throw unsupported(method, "inline object method without body")
+        val signature = universe.signatureOf(method)
+            ?: checked.localFunctionSignatures[method]
+            ?: throw unsupported(method, "missing inline object method signature in core lowering")
+        val receiverName = freshName("inlineSelf")
+        val parameters = listOf(CParam(receiverName, TConst("Unit"), false)) +
+            parameters(method.params, signature.paramTypes)
+        var bodyEnv: Map<String, Local> = declaration.members.filterIsInstance<FunctionDecl>()
+            .associate { member -> member.name to Local.Method(TConst(declaration.name)) }
+        declaration.selfAlias?.let { alias ->
+            bodyEnv = bodyEnv + (alias to Local.Plain(receiverName))
+        }
+        bodyEnv = bodyEnv + parametersEnv(method.params)
+        val previousSelf = currentInlineSelfName
+        currentInlineSelfName = receiverName
+        val body = try {
+            lower(bodyAst, bodyEnv)
+        } finally {
+            currentInlineSelfName = previousSelf
+        }
+        return CFunction(inlineMethodTargetName(info, method.name),
+                         signature.typeParams,
+                         signature.scheme.rowVars,
+                         parameters,
+                         eraseType(signature.resultType),
+                         eraseRow(signature.row),
+                         body,
+                         method.span,
+                         method.modifiers.isTailrec,
+                         method.modifiers.isInline)
+    }
+
+    private fun lowerInlineClassMethod(declaration: ClassDecl,
+                                       method: FunctionDecl,
+                                       info: InlineClassInfo): CFunction {
+        val bodyAst = method.body ?: throw unsupported(method, "inline class method without body")
+        val signature = universe.signatureOf(method)
+            ?: checked.localFunctionSignatures[method]
+            ?: throw unsupported(method, "missing inline class method signature in core lowering")
+        val receiverName = freshName("inlineSelf")
+        val parameters = listOf(CParam(receiverName, eraseType(TConst(declaration.name)), false)) +
+            parameters(method.params, signature.paramTypes)
+        var bodyEnv: Map<String, Local> = declaration.members.filterIsInstance<FunctionDecl>()
+            .associate { member -> member.name to Local.Method(TConst(declaration.name)) }
+        bodyEnv = bodyEnv + (info.fieldName to Local.Plain(receiverName))
+        declaration.selfAlias?.let { alias ->
+            bodyEnv = bodyEnv + (alias to Local.Plain(receiverName))
+        }
+        bodyEnv = bodyEnv + parametersEnv(method.params)
+        val previousSelf = currentInlineSelfName
+        currentInlineSelfName = receiverName
+        val body = try {
+            lower(bodyAst, bodyEnv)
+        } finally {
+            currentInlineSelfName = previousSelf
+        }
+        return CFunction(inlineMethodTargetName(info, method.name),
+                         signature.typeParams,
+                         signature.scheme.rowVars,
+                         parameters,
+                         eraseType(signature.resultType),
+                         eraseRow(signature.row),
+                         body,
+                         method.span,
+                         method.modifiers.isTailrec,
+                         method.modifiers.isInline)
     }
 
     private fun lowerFunction(declaration: FunctionDecl): CFunction {
@@ -153,7 +307,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val receiverType = declaration.receiverType?.let {
             signature.receiverType ?: throw unsupported(declaration, "missing receiver type in core lowering")
         }
-        val params = listOfNotNull(receiverType?.let { CParam("self", it, false) }) +
+        val params = listOfNotNull(receiverType?.let { CParam("self", eraseType(it), false) }) +
             parameters(declaration.params, signature.paramTypes)
         val bodyEnv = (if (receiverType != null) mapOf("self" to Local.Plain("self")) else emptyMap()) +
             parametersEnv(declaration.params)
@@ -161,11 +315,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                          signature.typeParams,
                          signature.scheme.rowVars,
                          params,
-                         signature.resultType,
-                         signature.row,
+                         eraseType(signature.resultType),
+                         eraseRow(signature.row),
                          lower(body, bodyEnv),
                          declaration.span,
-                         declaration.modifiers.isTailrec)
+                         declaration.modifiers.isTailrec,
+                         declaration.modifiers.isInline)
     }
 
     private fun lowerClass(declaration: ClassDecl): CClass {
@@ -173,7 +328,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val constructorTypes = (info?.constructor?.type as? TFun)?.params.orEmpty()
         val parameters = declaration.params.mapIndexed { index, parameter ->
             CClassParam(parameter.name,
-                        constructorTypes.getOrNull(index) ?: TConst("Unit"),
+                        eraseType(constructorTypes.getOrNull(index) ?: TConst("Unit")),
                         parameter.type is ByNeedTypeAST,
                         parameter.isField)
         }
@@ -195,7 +350,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         declaration.members.forEach { member ->
             if (member is LetDecl && member.pattern == null && member.byHandler == null) {
                 val initializer = member.initializer ?: return@forEach
-                val type = info?.fields?.get(member.name)?.type ?: typeOf(initializer)
+                val type = eraseType(info?.fields?.get(member.name)?.type ?: typeOf(initializer))
                 fields.add(CField(member.name, lower(initializer, fieldEnv), member.modifiers.isLazy, type, member.span))
                 fieldEnv = fieldEnv + (member.name to Local.Plain(member.name))
             }
@@ -235,7 +390,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             val fieldTypes = info?.cases?.getOrNull(index)?.fieldTypes.orEmpty()
             CEnumCase(globalValue(case.name),
                       case.fields.mapIndexed { fieldIndex, field ->
-                          CParam(field.name ?: "", fieldTypes.getOrNull(fieldIndex) ?: TConst("Unit"))
+                          CParam(field.name ?: "", eraseType(fieldTypes.getOrNull(fieldIndex) ?: TConst("Unit")))
                       },
                       case.span)
         }
@@ -272,6 +427,36 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         return CObject(globalValue(declaration.name), parent, traits, fields, methods, declaration.span)
     }
 
+    private fun lowerInlineExposeMethods(declaration: ExposeDecl): List<CFunction> {
+        val info = inlineExposes[declaration.name] ?: return emptyList()
+        return declaration.members.mapNotNull { member ->
+            if (member is FunctionDecl && member.body != null) {
+                lowerInlineExposeMethod(member, info)
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun lowerInlineExposeMethod(method: FunctionDecl, info: InlineExposeInfo): CFunction {
+        val bodyAst = method.body ?: throw unsupported(method, "inline expose method without body")
+        val signature = universe.signatureOf(method)
+            ?: checked.localFunctionSignatures[method]
+            ?: throw unsupported(method, "missing inline expose method signature in core lowering")
+        val parameters = parameters(method.params, signature.paramTypes)
+        val bodyEnv = parametersEnv(method.params)
+        return CFunction(inlineExposeMethodTargetName(info, method.name),
+                         signature.typeParams,
+                         signature.scheme.rowVars,
+                         parameters,
+                         eraseType(signature.resultType),
+                         eraseRow(signature.row),
+                         lower(bodyAst, bodyEnv),
+                         method.span,
+                         method.modifiers.isTailrec,
+                         method.modifiers.isInline)
+    }
+
     private fun lowerExpose(declaration: ExposeDecl): CExpose {
         val info = universe.exposes[declaration.name]
         val parameters = exposeParameters(declaration)
@@ -284,7 +469,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        parameters,
                        declaration.hasParameterList,
                        members,
-                       info?.target ?: TConst(declaration.name),
+                       eraseType(info?.target ?: TConst(declaration.name)),
                        declaration.span)
     }
 
@@ -372,6 +557,63 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         else      -> null
     }
 
+    private fun inlineInfoForName(name: String): InlineClassInfo? =
+        inlineClasses[name]
+            ?: inlineClasses[name.substringAfterLast('#').substringAfterLast('.')]
+
+    private fun inlineInfoForType(type: Type): InlineClassInfo? =
+        nominalName(type)?.let { inlineInfoForName(it) }
+
+    private fun inlineInfoFor(expression: Expr): InlineClassInfo? =
+        checked.expressionTypes[expression]?.let { inlineInfoForType(it) }
+
+    private fun inlineMethodTargetName(info: InlineClassInfo, methodName: String): String {
+        val prefix = if (info.isObject) "__inline_object_" else "__inline_"
+        return qualify(info.namespace, "$prefix${hexName(info.name)}_${hexName(methodName)}")
+    }
+
+    private fun inlineExposeMethodTargetName(info: InlineExposeInfo, methodName: String): String =
+        qualify(info.namespace, "__inline_expose_${hexName(info.name)}_${hexName(methodName)}")
+
+    private fun hexName(name: String): String =
+        name.toByteArray(Charsets.UTF_8).joinToString("") { byte -> "%02x".format(byte) }
+
+    private fun eraseType(type: Type, seen: MutableSet<String> = hashSetOf()): Type {
+        val pruned = TypeOps.prune(type)
+        return when (pruned) {
+            is TConst -> {
+                val info = inlineInfoForName(pruned.name)
+                if (info == null || !seen.add(info.name)) {
+                    pruned
+                } else {
+                    try {
+                        if (info.isObject) TConst("Unit") else eraseType(info.fieldType, seen)
+                    } finally {
+                        seen.remove(info.name)
+                    }
+                }
+            }
+            is TApp -> TApp(eraseType(pruned.const, seen), pruned.args.map { eraseType(it, seen) })
+            is TFun -> TFun(pruned.params.map { eraseType(it, seen) },
+                            eraseType(pruned.result, seen),
+                            eraseRow(pruned.row, seen))
+            is TTuple -> TTuple(pruned.elements.map { eraseType(it, seen) })
+            is TLambda -> TLambda(pruned.params, eraseType(pruned.body, seen))
+            is TVar -> pruned
+        }
+    }
+
+    private fun eraseRow(row: Row, seen: MutableSet<String> = hashSetOf()): Row =
+        when (val pruned = TypeOps.pruneRow(row)) {
+            is ClosedRow -> ClosedRow(pruned.labels.map { label ->
+                label.copy(arguments = label.arguments.map { eraseType(it, seen) })
+            }.toSet())
+            is OpenRow -> OpenRow(pruned.labels.map { label ->
+                label.copy(arguments = label.arguments.map { eraseType(it, seen) })
+            }.toSet(), eraseRow(pruned.tail, seen))
+            is RowVar -> pruned
+        }
+
     private fun lowerMethod(declaration: FunctionDecl, outer: Map<String, Local>): CMethod {
         val body = declaration.body ?: throw unsupported(declaration, "method without body in core lowering")
         val signature = universe.signatureOf(declaration)
@@ -383,11 +625,13 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        signature.typeParams,
                        signature.scheme.rowVars,
                        parameters,
-                       signature.resultType,
-                       signature.row,
+                       eraseType(signature.resultType),
+                       eraseRow(signature.row),
                        lower(body, env),
                        declaration.span,
-                       declaration.modifiers.isTailrec)
+                       declaration.modifiers.isTailrec,
+                       declaration.modifiers.isInline,
+                       declaration.modifiers.isOpen || declaration.modifiers.isOverride)
     }
 
     private fun lowerSignature(declaration: FunctionDecl): CMethodSignature {
@@ -397,8 +641,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                                 signature.typeParams,
                                 signature.scheme.rowVars,
                                 parameters(declaration.params, signature.paramTypes),
-                                signature.resultType,
-                                signature.row,
+                                eraseType(signature.resultType),
+                                eraseRow(signature.row),
                                 declaration.span)
     }
 
@@ -436,9 +680,14 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             if (qualified != null) {
                 CAtomExpr(CVarAtom(qualify(qualified.namespace, qualified.name), typeOf(expression), expression.span))
             } else {
-                val builder = Builder(env)
-                val receiver = builder.atom(expression.receiver)
-                builder.finish(CSelect(receiver, expression.name, typeOf(expression), expression.span))
+                val inline = inlineInfoFor(expression.receiver)
+                if (inline != null && expression.name == inline.fieldName) {
+                    lower(expression.receiver, env)
+                } else {
+                    val builder = Builder(env)
+                    val receiver = builder.atom(expression.receiver)
+                    builder.finish(CSelect(receiver, expression.name, typeOf(expression), expression.span))
+                }
             }
         }
         is CallExpr          -> lowerCall(expression, env)
@@ -457,6 +706,12 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 val right = builder.atom(expression.right)
                 builder.finish(CBinary(expression.operator, left, right, typeOf(expression), expression.span))
             }
+        }
+        is InfixExpr         -> {
+            val selection = checked.infixSelections[expression]
+                ?: throw unsupported(expression.span, "missing infix selection")
+            lowerBinaryCall(expression.left, expression.right, selection, env,
+                            typeOf(expression), expression.span)
         }
         is AssignExpr        -> lowerAssign(expression, env)
         is BlockExpr         -> lowerBlock(expression, env)
@@ -485,49 +740,109 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     private fun lowerOperator(expression: BinaryExpr,
                               selection: OperatorSelection,
                               env: Map<String, Local>): CExpr {
+        if (selection.kind == OperatorCallKind.MEMBER && isPrimitiveNumericType(rawTypeOf(expression.left))) {
+            val builder = Builder(env)
+            val left = builder.atom(expression.left)
+            val right = builder.atom(expression.right)
+            return builder.finish(CBinary(expression.operator, left, right, typeOf(expression), expression.span))
+        }
+        if (selection.kind == OperatorCallKind.MEMBER) {
+            val inline = inlineInfoFor(expression.left)
+            if (inline != null && selection.name in inline.methods) {
+                val builder = Builder(env)
+                val receiver = builder.atom(expression.left)
+                val target = inlineMethodTargetName(inline, selection.name)
+                val arguments = listOf(CStrictArgument(receiver),
+                                       CDeferredArgument(lower(expression.right, env)))
+                return builder.finish(CApply(CVarAtom(target, selection.type, expression.span),
+                                             arguments,
+                                             typeOf(expression),
+                                             expression.span))
+            }
+        }
+        return lowerBinaryCall(expression.left, expression.right, selection, env,
+                               typeOf(expression), expression.span)
+    }
+
+    private fun isPrimitiveNumericType(type: Type): Boolean {
+        val pruned = TypeOps.prune(type)
+        return pruned is TConst && PrimitiveTypes.isPrimitive(pruned.name)
+    }
+
+    private fun lowerNumericConversion(expression: CallExpr, env: Map<String, Local>): CExpr? {
+        val callee = expression.callee as? FieldAccessExpr ?: return null
+        val builtin = NUMERIC_CONVERSION_BUILTINS[callee.name] ?: return null
+        if (expression.arguments.isNotEmpty()) return null
+        if (!isPrimitiveNumericType(rawTypeOf(callee.receiver))) return null
+        val builder = Builder(env)
+        val receiver = builder.atom(callee.receiver)
+        val target = CVarAtom(builtin, typeOf(callee), expression.span)
+        return builder.finish(CApply(target, listOf(CStrictArgument(receiver)),
+                                     typeOf(expression), expression.span))
+    }
+
+    private fun lowerBinaryCall(left: Expr,
+                                right: Expr,
+                                selection: OperatorSelection,
+                                env: Map<String, Local>,
+                                resultType: Type,
+                                span: dev.natsu.syntax.Span): CExpr {
         val builder = Builder(env)
         return when (selection.kind) {
             OperatorCallKind.MEMBER -> {
-                val receiver = builder.atom(expression.left)
-                val target = builder.atom(CSelect(receiver, selection.name, selection.type, expression.span))
-                builder.finish(CApply(target,
-                                     listOf(CDeferredArgument(lower(expression.right, env))),
-                                     typeOf(expression),
-                                     expression.span))
+                val inline = inlineInfoFor(left)
+                if (inline != null && selection.name in inline.methods) {
+                    val receiver = builder.atom(left)
+                    val targetName = inlineMethodTargetName(inline, selection.name)
+                    builder.finish(CApply(CVarAtom(targetName, selection.type, span),
+                                         listOf(CStrictArgument(receiver),
+                                                CDeferredArgument(lower(right, env))),
+                                         resultType,
+                                         span))
+                } else {
+                    val receiver = builder.atom(left)
+                    val target = builder.atom(CSelect(receiver, selection.name, selection.type, span))
+                    builder.finish(CApply(target,
+                                         listOf(CDeferredArgument(lower(right, env))),
+                                         resultType,
+                                         span))
+                }
             }
             OperatorCallKind.EXTENSION -> {
                 val symbol = selection.symbol ?: error("Missing operator symbol")
                 val targetName = qualify(symbol.namespace, symbol.name)
-                val target = CVarAtom(targetName, selection.type, expression.span)
+                val target = CVarAtom(targetName, selection.type, span)
                 val flags = universe.byNameParameters[targetName] ?: listOf(false, false)
-                val arguments = arrayListOf<CArgument>(CStrictArgument(builder.atom(expression.left)))
+                val arguments = arrayListOf<CArgument>(CStrictArgument(builder.atom(left)))
                 if (flags.getOrNull(1) == true) {
-                    arguments.add(CDeferredArgument(lower(expression.right, env)))
+                    arguments.add(CDeferredArgument(lower(right, env)))
                 } else {
-                    arguments.add(CStrictArgument(builder.atom(expression.right)))
+                    arguments.add(CStrictArgument(builder.atom(right)))
                 }
-                builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+                builder.finish(CApply(target, arguments, resultType, span))
             }
             OperatorCallKind.TOP_LEVEL -> {
                 val symbol = selection.symbol ?: error("Missing operator symbol")
                 val targetName = qualify(symbol.namespace, symbol.name)
-                val target = CVarAtom(targetName, selection.type, expression.span)
+                val target = CVarAtom(targetName, selection.type, span)
                 val flags = universe.byNameParameters[targetName] ?: listOf(false, false)
                 val arguments = arrayListOf<CArgument>()
-                listOf(expression.left, expression.right).forEachIndexed { index, argument ->
+                listOf(left, right).forEachIndexed { index, argument ->
                     if (flags.getOrNull(index) == true) {
                         arguments.add(CDeferredArgument(lower(argument, env)))
                     } else {
                         arguments.add(CStrictArgument(builder.atom(argument)))
                     }
                 }
-                builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+                builder.finish(CApply(target, arguments, resultType, span))
             }
         }
     }
 
     private fun lowerCall(expression: CallExpr, env: Map<String, Local>): CExpr {
         val builder = Builder(env)
+        lowerNumericConversion(expression, env)?.let { return it }
+        lowerInlineConstructorCall(expression, env)?.let { return it }
         val callee = expression.callee
         val extensionField = callee as? FieldAccessExpr
         val extension = extensionField?.let { checked.extensionSelections[it] }
@@ -546,6 +861,23 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                 }
             }
             return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
+        }
+        if (callee is FieldAccessExpr) {
+            val inlineExpose = inlineExposeReference(callee.receiver, env)
+            if (inlineExpose != null && callee.name in inlineExpose.methods) {
+                return lowerInlineExposeCall(expression, callee, inlineExpose, builder, env)
+            }
+            val inline = inlineInfoFor(callee.receiver)
+            if (inline != null && callee.name in inline.methods) {
+                return lowerInlineMethodCall(expression, callee, inline, builder, env)
+            }
+        }
+        if (callee is VariableExpr) {
+            val inlineMethod = env[callee.name] as? Local.Method
+            val inline = inlineMethod?.let { inlineInfoForType(it.receiver) }
+            if (inlineMethod != null && inline != null && currentInlineSelfName != null) {
+                return lowerInlineSiblingCall(expression, callee, inlineMethod, inline, builder, env)
+            }
         }
         val method = (callee as? VariableExpr)?.let { env[it.name] as? Local.Method }
         val target = if (callee is VariableExpr && method != null) {
@@ -567,6 +899,78 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         return builder.finish(CApply(target, arguments, typeOf(expression), expression.span))
     }
 
+    private fun lowerInlineConstructorCall(expression: CallExpr, env: Map<String, Local>): CExpr? {
+        val callee = expression.callee as? VariableExpr ?: return null
+        if (env.containsKey(callee.name) || moduleFunctions.containsKey(callee.name)) return null
+        val info = inlineInfoForName(callee.name) ?: return null
+        if (info.isObject) return null
+        val resultName = nominalName(rawTypeOf(expression)) ?: return null
+        if (inlineInfoForName(resultName)?.name != info.name) return null
+        if (expression.arguments.size != 1) return null
+        return lower(expression.arguments[0].value, env)
+    }
+
+    private fun lowerInlineMethodCall(expression: CallExpr,
+                                      callee: FieldAccessExpr,
+                                      info: InlineClassInfo,
+                                      builder: Builder,
+                                      env: Map<String, Local>): CExpr {
+        val receiver = builder.atom(callee.receiver)
+        val targetName = inlineMethodTargetName(info, callee.name)
+        val arguments = arrayListOf<CArgument>(CStrictArgument(receiver))
+        expression.arguments.forEach { argument ->
+            arguments.add(CDeferredArgument(lower(argument.value, env)))
+        }
+        return builder.finish(CApply(CVarAtom(targetName, typeOf(callee), callee.span),
+                                     arguments,
+                                     typeOf(expression),
+                                     expression.span))
+    }
+
+    private fun inlineExposeReference(receiver: Expr, env: Map<String, Local>): InlineExposeInfo? {
+        val variable = receiver as? VariableExpr ?: return null
+        if (variable.name in env) return null
+        val info = inlineExposes[variable.name] ?: return null
+        val raw = checked.expressionTypes[receiver] ?: return null
+        if (nominalName(raw) != nominalName(info.target)) return null
+        return info
+    }
+
+    private fun lowerInlineExposeCall(expression: CallExpr,
+                                      callee: FieldAccessExpr,
+                                      info: InlineExposeInfo,
+                                      builder: Builder,
+                                      env: Map<String, Local>): CExpr {
+        val targetName = inlineExposeMethodTargetName(info, callee.name)
+        val arguments = expression.arguments.map { argument ->
+            CDeferredArgument(lower(argument.value, env))
+        }
+        return builder.finish(CApply(CVarAtom(targetName, typeOf(callee), callee.span),
+                                     arguments,
+                                     typeOf(expression),
+                                     expression.span))
+    }
+
+    private fun lowerInlineSiblingCall(expression: CallExpr,
+                                       callee: VariableExpr,
+                                       method: Local.Method,
+                                       info: InlineClassInfo,
+                                       builder: Builder,
+                                       env: Map<String, Local>): CExpr {
+        val selfName = currentInlineSelfName
+            ?: throw unsupported(expression, "inline class method call outside inline class method")
+        val receiver = CVarAtom(selfName, eraseType(method.receiver), callee.span)
+        val targetName = inlineMethodTargetName(info, callee.name)
+        val arguments = arrayListOf<CArgument>(CStrictArgument(receiver))
+        expression.arguments.forEach { argument ->
+            arguments.add(CDeferredArgument(lower(argument.value, env)))
+        }
+        return builder.finish(CApply(CVarAtom(targetName, typeOf(callee), callee.span),
+                                     arguments,
+                                     typeOf(expression),
+                                     expression.span))
+    }
+
     private fun lowerString(expression: StringLiteralExpr, env: Map<String, Local>): CExpr {
         val builder = Builder(env)
         val parts = expression.parts.map { part ->
@@ -586,19 +990,19 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
     }
 
     private fun lowerLambda(expression: LambdaExpr, env: Map<String, Local>): CLambdaAtom {
-        val functionType = TypeOps.prune(typeOf(expression)) as? TFun
+        val functionType = TypeOps.prune(rawTypeOf(expression)) as? TFun
         val parameters = if (expression.implicitParams) {
             val params = functionType?.params.orEmpty()
             when (params.size) {
                 0    -> emptyList()
-                1    -> listOf(CParam("it", params[0]))
+                1    -> listOf(CParam("it", eraseType(params[0])))
                 else -> throw unsupported(expression.span, "trailing lambda with multiple implicit parameters")
             }
         } else {
             expression.params.map { parameter ->
                 val type = checked.lambdaParameterTypes[parameter]
                     ?: throw unsupported(parameter.span, "missing lambda parameter type in core lowering")
-                CParam(parameter.name, type)
+                CParam(parameter.name, eraseType(type))
             }
         }
         val inner = env + parameters.map { it.name to Local.Plain(it.name) }
@@ -639,6 +1043,9 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
 
     private fun variable(expression: VariableExpr, env: Map<String, Local>): CExpr {
         val type = typeOf(expression)
+        if (expression.name !in env && inlineInfoFor(expression)?.isObject == true) {
+            return CAtomExpr(CUnitAtom(type, expression.span))
+        }
         return when (val local = env[expression.name]) {
             is Local.State    -> CStateGet(local.name, type, expression.span)
             is Local.Plain    -> if (local.byName) {
@@ -712,10 +1119,10 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
             val members = declaration.members.mapNotNull { member ->
                 if (member is FunctionDecl && member.body != null) lowerMethod(member, parameterEnv) else null
             }
-            val target = universe.exposes[declaration.name]?.target
+            val target = eraseType(universe.exposes[declaration.name]?.target
                 ?: (declaration.type as? dev.natsu.syntax.NamedTypeAST)
                     ?.let { TConst(globalType(it.name.text.substringAfterLast('.'))) }
-                ?: TConst("Unit")
+                ?: TConst("Unit"))
             val literal = CExposeLiteral(declaration.name, parameters, declaration.hasParameterList, members, target, target, declaration.span)
             val inner = env + (declaration.name to Local.Plain(name))
             CLet(name, literal, rest(statements, index, inner, declaration.span), declaration.span)
@@ -763,8 +1170,8 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
                        signature.typeParams,
                        signature.scheme.rowVars,
                        parameters,
-                       signature.resultType,
-                       signature.row,
+                       eraseType(signature.resultType),
+                       eraseRow(signature.row),
                        lower(body, bodyEnv),
                        rest(statements, index, restEnv, function.span),
                        function.modifiers.isTailrec,
@@ -847,7 +1254,7 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
 
     private fun parameters(params: List<Parameter>, types: List<Type>): List<CParam>
         = params.mapIndexed { index, parameter ->
-            CParam(parameter.name, types.getOrElse(index) { TConst("Unit") }, parameter.type is ByNeedTypeAST)
+            CParam(parameter.name, eraseType(types.getOrElse(index) { TConst("Unit") }), parameter.type is ByNeedTypeAST)
         }
 
     private fun parametersEnv(params: List<Parameter>): Map<String, Local>
@@ -871,13 +1278,15 @@ class CoreLowering(private val resolved: ResolveResult, private val checked: Typ
         val types = universe.exposes[declaration.name]?.paramTypes
             ?: checked.localExposeParameters[declaration]
         return declaration.params.mapIndexed { index, parameter ->
-            CParam(parameter.name, types?.getOrNull(index) ?: TConst("Unit"), parameter.type is ByNeedTypeAST)
+            CParam(parameter.name, eraseType(types?.getOrNull(index) ?: TConst("Unit")), parameter.type is ByNeedTypeAST)
         }
     }
 
-    private fun typeOf(expression: Expr): Type
+    private fun rawTypeOf(expression: Expr): Type
         = checked.expressionTypes[expression]
             ?: throw unsupported(expression.span, "missing inferred type for core lowering")
+
+    private fun typeOf(expression: Expr): Type = eraseType(rawTypeOf(expression))
 
     private fun freshName(source: String): String = "$source#${fresh++}"
 

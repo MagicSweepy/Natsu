@@ -18,6 +18,7 @@ class Builtin(
     val arity: Int,
     val withSpan: Boolean = false,
     val scheme: (Fresh) -> Scheme,
+    val internal: Boolean = false,
 )
 
 object Builtins {
@@ -67,9 +68,32 @@ object Builtins {
         Builtin("intToDouble", 1, scheme = monomorphic(listOf(TConst("Int")), TConst("Double"), pure)),
         Builtin("doubleToInt", 1, scheme = monomorphic(listOf(TConst("Double")), TConst("Int"), pure)),
         Builtin("intToString", 2, scheme = monomorphic(listOf(TConst("Int"), TConst("Int")), TConst("String"), pure)),
+        numericBinary("__numericAdd"),
+        numericBinary("__numericSubtract"),
+        numericBinary("__numericMultiply"),
+        numericBinary("__numericDivide"),
+        numericBinary("__numericRemainder"),
+        numericConversion("__numericToByte", "Byte"),
+        numericConversion("__numericToShort", "Short"),
+        numericConversion("__numericToInt", "Int"),
+        numericConversion("__numericToLong", "Long"),
+        numericConversion("__numericToFloat", "Float"),
+        numericConversion("__numericToDouble", "Double"),
     )
+
+    private fun numericBinary(name: String): Builtin = Builtin(name, 2, scheme = { fresh ->
+        val type = fresh.typeVar(0)
+        Scheme(listOf(type), emptyList(), TFun(listOf(type, type), type, pure))
+    }, internal = true)
+
+    private fun numericConversion(name: String, result: String): Builtin = Builtin(name, 1, scheme = { fresh ->
+        val type = fresh.typeVar(0)
+        Scheme(listOf(type), emptyList(), TFun(listOf(type), TConst(result), pure))
+    }, internal = true)
 
     val byName: Map<String, Builtin> = all.associateBy { it.name }
 
-    val names: Set<String> = byName.keys
+    val internalNames: Set<String> = byName.values.filter { it.internal }.map { it.name }.toSet()
+
+    val names: Set<String> = byName.keys - internalNames
 }

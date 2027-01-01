@@ -16,6 +16,11 @@ object Stdlib {
 
     fun namespaces(): List<String> = manifest.modules.map { module -> module.namespace }.sorted()
 
+    fun preludeNamespaces(): List<String> =
+        manifest.modules.filter { it.prelude }.map { it.namespace }.sorted()
+
+    val primitiveTypes: Set<String> by lazy { manifest.primitives.toSet() }
+
     fun read(namespace: String): List<SourceFile> {
         val module = manifest.modules.firstOrNull { it.namespace == namespace } ?: return emptyList()
         return module.files.map { entry -> SourceFile("$ROOT/$entry", resourceText(entry)) }

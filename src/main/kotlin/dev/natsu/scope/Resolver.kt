@@ -1,6 +1,7 @@
 package dev.natsu.scope
 
 import dev.natsu.builtin.Builtins
+import dev.natsu.compiler.PrimitiveTypes
 import dev.natsu.diagnostic.DiagnosticEdit
 import dev.natsu.diagnostic.DiagnosticFix
 import dev.natsu.diagnostic.DiagnosticPool
@@ -32,6 +33,7 @@ import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.FunctionTypeAST
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.IntLiteralExpr
 import dev.natsu.syntax.KEYWORDS
 import dev.natsu.syntax.LambdaExpr
@@ -73,7 +75,8 @@ class Resolver(private val source: SourceFile,
                private val diagnostics: DiagnosticPool,
                private val modules: ModuleTable,
                private val sourceMap: ModuleSourceMap? = null,
-               private val catalog: ModuleCatalog = ModuleCatalog.EMPTY) {
+               private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
+               private val preludeNamespaces: Set<String> = emptySet()) {
     private val file = source.path
     private val values = Scope(null)
     private val types = Scope(null)
@@ -112,7 +115,7 @@ class Resolver(private val source: SourceFile,
         const val RESUME = "resume"
 
         val BUILTIN_VALUES = Builtins.names
-        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
+        val BUILTIN_TYPES = setOf("Bool", "String", "Char", "Unit", "Nothing")
         val PRELUDE_TYPES = setOf("List")
         val BUILTIN_EFFECTS = setOf("io", "exn")
 
@@ -126,6 +129,7 @@ class Resolver(private val source: SourceFile,
         access = AccessContext(namespace, moduleId, file)
 
         collectImports(module.usings)
+        collectPreludeImports()
         module.declarations.forEachIndexed { index, decl -> declare(decl, index) }
         collectSupertypes(module.declarations)
         buildMemberScopes(module.declarations)
@@ -207,12 +211,21 @@ class Resolver(private val source: SourceFile,
         return symbols.distinct().filter { importable(it) }
     }
 
+    private fun collectPreludeImports() {
+        preludeNamespaces.forEach { prelude ->
+            if (prelude == namespace) return@forEach
+            val module = modules.find(prelude) ?: return@forEach
+            module.types.lookupLocalAll().forEach { imports.add(it) }
+        }
+    }
+
     private fun declare(decl: Decl, index: Int) {
         when (decl) {
             is FunctionDecl -> defineValue(
                 topLevel(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility,
                          isExtension = decl.receiverType != null,
-                         isOperator = decl.modifiers.isOperator),
+                         isOperator = decl.modifiers.isOperator,
+                         isInfix = decl.modifiers.isInfix),
             )
             is LetDecl      -> {
                 if (decl.pattern != null) {
@@ -234,9 +247,16 @@ class Resolver(private val source: SourceFile,
             is TraitDecl    -> defineType(topLevel(decl.name, SymbolKind.TRAIT, decl.span, decl.modifiers.visibility))
             is ClassDecl    -> {
                 defineType(topLevel(decl.name, SymbolKind.CLASS, decl.span, decl.modifiers.visibility))
-                defineValue(topLevel(decl.name, SymbolKind.CONSTRUCTOR, decl.span, decl.constructorVisibility))
+                if (!PrimitiveTypes.isPrimitive(decl.name)) {
+                    defineValue(topLevel(decl.name, SymbolKind.CONSTRUCTOR, decl.span, decl.constructorVisibility))
+                }
             }
-            is ObjectDecl   -> defineValue(topLevel(decl.name, SymbolKind.OBJECT, decl.span, decl.modifiers.visibility))
+            is ObjectDecl   -> {
+                defineValue(topLevel(decl.name, SymbolKind.OBJECT, decl.span, decl.modifiers.visibility))
+                if (decl.modifiers.isInline) {
+                    defineType(topLevel(decl.name, SymbolKind.TYPE, decl.span, decl.modifiers.visibility))
+                }
+            }
             is EnumDecl     -> {
                 defineType(topLevel(decl.name, SymbolKind.ENUM, decl.span, decl.modifiers.visibility))
                 val cases = decl.cases.map { case ->
@@ -272,12 +292,13 @@ class Resolver(private val source: SourceFile,
                          visibility: Visibility = Visibility.PUBLIC,
                          owner: String? = null,
                          isExtension: Boolean = false,
-                         isOperator: Boolean = false): Symbol {
+                         isOperator: Boolean = false,
+                         isInfix: Boolean = false): Symbol {
         if (visibility == Visibility.PROTECTED) {
             diagnostics.error("Top-level declarations cannot be protected", span)
         }
         return Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = true,
-                      isExtension = isExtension, isOperator = isOperator)
+                      isExtension = isExtension, isOperator = isOperator, isInfix = isInfix)
     }
 
     private fun member(name: String,
@@ -285,9 +306,10 @@ class Resolver(private val source: SourceFile,
                        span: Span,
                        visibility: Visibility,
                        owner: String,
-                       isOperator: Boolean = false): Symbol =
+                       isOperator: Boolean = false,
+                       isInfix: Boolean = false): Symbol =
         Symbol(name, kind, span, visibility, namespace, moduleId, file, owner, isTopLevel = false,
-               isOperator = isOperator)
+               isOperator = isOperator, isInfix = isInfix)
 
     private fun defineValue(symbol: Symbol) {
         val existing = values.lookupLocal(symbol.name)
@@ -427,7 +449,8 @@ class Resolver(private val source: SourceFile,
             is FunctionDecl -> addMember(
                 scope, members,
                 member(decl.name, SymbolKind.FUNCTION, decl.span, decl.modifiers.visibility, owner,
-                       isOperator = decl.modifiers.isOperator),
+                       isOperator = decl.modifiers.isOperator,
+                       isInfix = decl.modifiers.isInfix),
             )
             is LetDecl      -> {
                 if (decl.pattern == null) {
@@ -607,7 +630,8 @@ class Resolver(private val source: SourceFile,
         decl.members.forEach { member ->
             if (member is FunctionDecl) {
                 scope.define(member(member.name, SymbolKind.FUNCTION, member.span, member.modifiers.visibility, decl.name,
-                                   isOperator = member.modifiers.isOperator))
+                                   isOperator = member.modifiers.isOperator,
+                                   isInfix = member.modifiers.isInfix))
             } else if (member is LetDecl && member.pattern == null) {
                 scope.define(member(member.name, SymbolKind.VALUE, member.span, member.modifiers.visibility, decl.name))
             }
@@ -647,6 +671,10 @@ class Resolver(private val source: SourceFile,
             }
             is UnaryExpr        -> resolveExpr(expression.operand, scope)
             is BinaryExpr       -> {
+                resolveExpr(expression.left, scope)
+                resolveExpr(expression.right, scope)
+            }
+            is InfixExpr        -> {
                 resolveExpr(expression.left, scope)
                 resolveExpr(expression.right, scope)
             }
@@ -924,15 +952,28 @@ class Resolver(private val source: SourceFile,
                             }
                         }
                         is FunctionDecl -> {
+                            if (decl.modifiers.isInfix) {
+                                diagnostics.error("Infix functions must be top-level or members", decl.span)
+                            }
+                            if (decl.modifiers.isInline) {
+                                diagnostics.error("Inline functions must be top-level or members", decl.span)
+                            }
                             scope.define(Symbol(decl.name, SymbolKind.FUNCTION, decl.span,
-                                                isOperator = decl.modifiers.isOperator))
+                                                isOperator = decl.modifiers.isOperator,
+                                                isInfix = decl.modifiers.isInfix))
                             resolveFunction(decl, scope, currentTypeParams)
                         }
                         is ObjectDecl   -> {
+                            if (decl.modifiers.isInline) {
+                                diagnostics.error("Inline objects must be top-level", decl.span)
+                            }
                             scope.define(Symbol(decl.name, SymbolKind.OBJECT, decl.span))
                             resolveObject(decl, scope)
                         }
                         is ExposeDecl   -> {
+                            if (decl.modifiers.isInline) {
+                                diagnostics.error("Inline exposes must be top-level", decl.span)
+                            }
                             scope.define(Symbol(decl.name, SymbolKind.EXPOSE, decl.span))
                             resolveExpose(decl, scope)
                         }
@@ -998,6 +1039,8 @@ class Resolver(private val source: SourceFile,
             return null
         if (name in BUILTIN_VALUES)
             return null
+        if (name in Builtins.internalNames && namespace in preludeNamespaces)
+            return null
         diagnostics.error(
             "Unknown name '$name'",
             span,
@@ -1022,6 +1065,7 @@ class Resolver(private val source: SourceFile,
         imports.allTypes().forEach { candidates.add(it.name) }
         candidates.addAll(typeParams)
         candidates.addAll(BUILTIN_TYPES)
+        candidates.addAll(PrimitiveTypes.names)
         candidates.addAll(PRELUDE_TYPES)
         return candidates
     }

@@ -22,7 +22,9 @@ data class CMethod(val name: String,
                    val row: Row,
                    val body: CExpr,
                    val span: Span,
-                   val tailrec: Boolean = false)
+                   val tailrec: Boolean = false,
+                   val isInline: Boolean = false,
+                   val isOpen: Boolean = false)
 
 data class CMethodSignature(val name: String,
                             val typeParams: List<TVar>,
@@ -90,7 +92,8 @@ data class CFunction(val name: String,
                      val row: Row,
                      val body: CExpr,
                      val span: Span,
-                     val tailrec: Boolean = false)
+                     val tailrec: Boolean = false,
+                     val isInline: Boolean = false)
 
 data class CLetFun(val name: String,
                    val typeParams: List<TVar>,

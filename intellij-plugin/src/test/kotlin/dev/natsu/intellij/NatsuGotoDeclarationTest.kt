@@ -43,6 +43,26 @@ class NatsuGotoDeclarationTest : BasePlatformTestCase() {
         assertEquals(code.indexOf("def String.exclaim"), targets[0].textRange.startOffset)
     }
 
+    fun testGotoDeclarationFindsInfixFunction() {
+        val code = """
+            namespace app
+
+            infix def combine(left: Int, right: Int): Int = left * 10 + right
+
+            def main(): Unit @io = println("${'$'}{1 comb<caret>ine 2}")
+        """.trimIndent()
+        val file = myFixture.configureByText("test.nat", code)
+        val targets = NatsuGotoDeclarationHandler().getGotoDeclarationTargets(
+            file,
+            myFixture.editor.caretModel.offset,
+            myFixture.editor,
+        )
+
+        assertNotNull(targets)
+        assertTrue(targets!!.isNotEmpty())
+        assertEquals(code.indexOf("def combine"), targets[0].textRange.startOffset)
+    }
+
     fun testGotoDeclarationFindsSymbolicMethod() {
         val code = """
             namespace app

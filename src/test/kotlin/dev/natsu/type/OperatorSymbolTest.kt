@@ -285,7 +285,7 @@ class OperatorSymbolTest {
     }
 
     @Test
-    fun `keeps builtin operators ahead of operator declarations`() {
+    fun `member numeric operators win over top-level operator declarations`() {
         assertBackendsAgree(
             """
             namespace demo

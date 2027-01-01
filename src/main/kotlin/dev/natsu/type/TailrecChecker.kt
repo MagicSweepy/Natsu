@@ -18,6 +18,7 @@ import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.MatchExpr
@@ -71,6 +72,10 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
             is FieldAccessExpr   -> scanExpr(expression.receiver)
             is UnaryExpr         -> scanExpr(expression.operand)
             is BinaryExpr        -> {
+                scanExpr(expression.left)
+                scanExpr(expression.right)
+            }
+            is InfixExpr         -> {
                 scanExpr(expression.left)
                 scanExpr(expression.right)
             }
@@ -167,6 +172,10 @@ class TailrecChecker(private val diagnostics: DiagnosticPool) {
             is FieldAccessExpr   -> walk(expression.receiver, false, name, decl)
             is UnaryExpr         -> walk(expression.operand, false, name, decl)
             is BinaryExpr        -> {
+                walk(expression.left, false, name, decl)
+                walk(expression.right, false, name, decl)
+            }
+            is InfixExpr         -> {
                 walk(expression.left, false, name, decl)
                 walk(expression.right, false, name, decl)
             }

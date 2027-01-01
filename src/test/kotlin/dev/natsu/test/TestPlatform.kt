@@ -2,7 +2,9 @@ package dev.natsu.test
 
 import dev.natsu.backend.JvmBackend
 import dev.natsu.compiler.Frontend
+import dev.natsu.compiler.StdlibPrelude
 import dev.natsu.repl.Repl
+import dev.natsu.core.CoreInliner
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreProgram
 import dev.natsu.diagnostic.Diagnostic
@@ -40,7 +42,8 @@ object TestPlatform {
                 libraries: List<ResolveResult> = emptyList()): ResolveResult {
         val source = SourceFile(path, text)
         val parsed = Syntax.parse(source)
-        return Resolve.resolve(source, parsed.module, table(libraries))
+        return Resolve.resolve(source, parsed.module, table(libraries),
+                               preludeNamespaces = StdlibPrelude.namespaces)
     }
 
     fun check(text: String,
@@ -50,7 +53,8 @@ object TestPlatform {
         val parsed = Syntax.parse(source)
         assertNoErrors(parsed.diagnostics)
         val table = table(libraries)
-        val resolved = Resolve.resolve(source, parsed.module, table)
+        val resolved = Resolve.resolve(source, parsed.module, table,
+                                       preludeNamespaces = StdlibPrelude.namespaces)
         assertNoErrors(resolved.diagnostics)
         return TypeCheck.check(resolved, table)
     }
@@ -59,11 +63,13 @@ object TestPlatform {
         val source = SourceFile(path, text)
         val parsed = Syntax.parse(source)
         assertNoErrors(parsed.diagnostics)
-        val resolved = Resolve.resolve(source, parsed.module)
+        val table = table(emptyList())
+        val resolved = Resolve.resolve(source, parsed.module, table,
+                                       preludeNamespaces = StdlibPrelude.namespaces)
         assertNoErrors(resolved.diagnostics)
-        val checked = TypeCheck.check(resolved)
+        val checked = TypeCheck.check(resolved, table)
         assertNoErrors(checked.diagnostics)
-        return CoreLowering(resolved, checked).lower()
+        return CoreInliner(StdlibPrelude.program.append(CoreLowering(resolved, checked).lower())).run()
     }
 
     fun load(sources: Map<String, String>, root: String): Frontend.LoadResult {
@@ -75,13 +81,16 @@ object TestPlatform {
         val source = SourceFile("test.nat", text)
         val parsed = Syntax.parse(source)
         assertNoErrors(parsed.diagnostics)
-        val resolved = Resolve.resolve(source, parsed.module)
+        val table = table(emptyList())
+        val resolved = Resolve.resolve(source, parsed.module, table,
+                                       preludeNamespaces = StdlibPrelude.namespaces)
         assertNoErrors(resolved.diagnostics)
-        val checked = TypeCheck.check(resolved)
+        val checked = TypeCheck.check(resolved, table)
         assertNoErrors(checked.diagnostics)
+        val program = CoreInliner(StdlibPrelude.program.append(CoreLowering(resolved, checked).lower())).run()
         val bytes = ByteArrayOutputStream()
         val out = PrintStream(bytes, true, "UTF-8")
-        val interpreter = Interpreter(resolved, checked, out, BufferedReader(StringReader(input)))
+        val interpreter = Interpreter(program, out, BufferedReader(StringReader(input)))
         val error = try {
             interpreter.execute()
             null
@@ -238,9 +247,12 @@ object TestPlatform {
     fun occurrences(text: String, needle: String): Int
         = Regex(Regex.escape(needle)).findAll(text).count()
 
-    private fun table(libraries: List<ResolveResult>): ModuleTable
-        = if (libraries.isEmpty()) ModuleTable.EMPTY
-          else ModuleTable(libraries.associate { it.moduleScope.namespace to it.moduleScope })
+    private fun table(libraries: List<ResolveResult>): ModuleTable {
+        val scopes = linkedMapOf<String, dev.natsu.scope.ModuleScope>()
+        StdlibPrelude.resolved.forEach { scopes[it.moduleScope.namespace] = it.moduleScope }
+        libraries.forEach { scopes[it.moduleScope.namespace] = it.moduleScope }
+        return if (scopes.isEmpty()) ModuleTable.EMPTY else ModuleTable(scopes)
+    }
 
     private fun output(bytes: ByteArrayOutputStream): String
         = bytes.toString("UTF-8").replace("\r\n", "\n")

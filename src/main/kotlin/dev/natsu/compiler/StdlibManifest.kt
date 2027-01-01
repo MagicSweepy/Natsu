@@ -4,8 +4,8 @@ import org.tomlj.Toml
 import org.tomlj.TomlArray
 import org.tomlj.TomlTable
 
-internal data class StdlibManifest(val modules: List<Module>) {
-    data class Module(val namespace: String, val files: List<String>)
+internal data class StdlibManifest(val modules: List<Module>, val primitives: List<String>) {
+    data class Module(val namespace: String, val files: List<String>, val prelude: Boolean = false)
 
     companion object {
         const val VERSION = 1L
@@ -43,10 +43,29 @@ internal data class StdlibManifest(val modules: List<Module>) {
                     check(files.add(path)) { "Stdlib source '$path' is listed more than once" }
                     moduleFiles.add(path)
                 }
-                modules.add(Module(namespace, moduleFiles))
+                val prelude = when (val value = table.get("prelude")) {
+                    null    -> false
+                    is Boolean -> value
+                    else    -> error("$context 'prelude' must be a boolean")
+                }
+                modules.add(Module(namespace, moduleFiles, prelude))
             }
             check(modules.isNotEmpty()) { "Stdlib manifest must declare at least one module" }
-            return StdlibManifest(modules)
+            return StdlibManifest(modules, primitives(document))
+        }
+
+        private fun primitives(document: TomlTable): List<String> {
+            val entries = document.get("primitives") as? TomlArray ?: return emptyList()
+            val result = ArrayList<String>(entries.size())
+            val seen = LinkedHashSet<String>()
+            for (index in 0 until entries.size()) {
+                val name = entries.get(index) as? String
+                    ?: error("Stdlib manifest primitives[$index] must be a string")
+                check(name.isNotBlank()) { "Stdlib manifest primitive names cannot be empty" }
+                check(seen.add(name)) { "Stdlib manifest declares primitive '$name' more than once" }
+                result.add(name)
+            }
+            return result
         }
 
         private fun version(document: TomlTable): Long {

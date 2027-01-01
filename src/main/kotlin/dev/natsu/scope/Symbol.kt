@@ -13,4 +13,5 @@ data class Symbol(val name: String,
                   val owner: String? = null,
                   val isTopLevel: Boolean = false,
                   val isExtension: Boolean = false,
-                  val isOperator: Boolean = false)
+                  val isOperator: Boolean = false,
+                  val isInfix: Boolean = false)

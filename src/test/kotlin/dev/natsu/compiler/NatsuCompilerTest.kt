@@ -43,7 +43,7 @@ class NatsuCompilerTest {
         assertTrue(compiled.classes.keys.any { it.endsWith("natsu/gen/app/Module") }, compiled.classes.keys.toString())
         assertTrue(compiled.classes.keys.any { it.endsWith("natsu/gen/lib/Module") }, compiled.classes.keys.toString())
         assertTrue(compiled.program.functions.any { it.name == "app#main" })
-        assertEquals(2, compiled.modules.size)
+        assertEquals(3, compiled.modules.size)
     }
 
     @Test

@@ -13,7 +13,8 @@ class MethodInfo(val classParams: List<TVar>,
                  val hasBody: Boolean = false,
                  val isOpen: Boolean = false,
                  val isOverride: Boolean = false,
-                 val isOperator: Boolean = false)
+                 val isOperator: Boolean = false,
+                 val isInfix: Boolean = false)
 
 class ClassInfo(val name: String,
                 val typeParams: List<TVar>,
@@ -22,12 +23,16 @@ class ClassInfo(val name: String,
                 val parents: List<Type>,
                 val constructor: Scheme?,
                 val isAbstract: Boolean,
-                val isOpen: Boolean = false)
+                val isOpen: Boolean = false,
+                val isInline: Boolean = false,
+                val namespace: String = "")
 
 class ObjectInfo(val name: String,
                  val fields: Map<String, FieldInfo>,
                  val methods: Map<String, MethodInfo>,
-                 val parents: List<Type>)
+                 val parents: List<Type>,
+                 val isInline: Boolean = false,
+                 val namespace: String = "")
 
 class TraitInfo(val name: String,
                 val typeParams: List<TVar>,
@@ -49,7 +54,9 @@ class ExposeInfo(val name: String,
                  val typeParams: List<TVar>,
                  val paramTypes: List<Type>,
                  val target: Type,
-                 val methods: Map<String, MethodInfo>)
+                 val methods: Map<String, MethodInfo>,
+                 val isInline: Boolean = false,
+                 val namespace: String = "")
 
 class EffectInfo(val name: String,
                  val typeParams: List<TVar>,

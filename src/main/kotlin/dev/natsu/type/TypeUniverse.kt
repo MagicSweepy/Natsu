@@ -3,6 +3,8 @@ package dev.natsu.type
 import dev.natsu.builtin.Builtins
 import dev.natsu.diagnostic.DiagnosticPool
 import dev.natsu.scope.ModuleScope
+import dev.natsu.compiler.PrimitiveTypes
+import dev.natsu.compiler.Stdlib
 import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Symbol
 import dev.natsu.scope.SymbolKind
@@ -56,7 +58,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
     private val moduleValueSchemes = linkedMapOf<String, Scheme?>()
 
     private companion object {
-        val BUILTIN_TYPES = setOf("Byte", "Short", "Int", "Long", "Float", "Double", "Bool", "String", "Char", "Unit", "Nothing")
+        val BUILTIN_TYPES = setOf("Bool", "String", "Char", "Unit", "Nothing")
+        val PRELUDE_NAMESPACES = Stdlib.preludeNamespaces().toSet()
     }
 
     fun build(): TypeUniverse {
@@ -121,6 +124,57 @@ class TypeUniverse(val moduleScope: ModuleScope,
                     result.add(VisibleOperator(symbol, importedFunctionScheme(declaration, symbol.namespace)))
                 }
             }
+        val seen = result.map { it.symbol.namespace to it.symbol.name }.toHashSet()
+        PRELUDE_NAMESPACES.forEach { namespace ->
+            val module = modules.find(namespace) ?: return@forEach
+            val symbol = module.values.lookupLocal(name) ?: return@forEach
+            if (!symbol.isOperator || symbol.kind != SymbolKind.FUNCTION || symbol.isExtension) return@forEach
+            val declaration = module.module.declarations
+                .filterIsInstance<FunctionDecl>()
+                .firstOrNull { it.name == name && it.receiverType == null && it.modifiers.isOperator }
+                ?: return@forEach
+            if (seen.add(symbol.namespace to symbol.name)) {
+                result.add(VisibleOperator(symbol, importedFunctionScheme(declaration, namespace)))
+            }
+        }
+        return result
+    }
+
+    fun visibleTopLevelInfix(name: String): List<VisibleOperator> {
+        val result = arrayListOf<VisibleOperator>()
+        val own = moduleScope.values.lookupLocal(name)
+        if (own != null && own.isInfix && own.kind == SymbolKind.FUNCTION && !own.isExtension) {
+            val declaration = moduleScope.module.declarations
+                .filterIsInstance<FunctionDecl>()
+                .firstOrNull { it.name == name && it.receiverType == null && it.modifiers.isInfix }
+            if (declaration != null) {
+                signatureOf(declaration)?.let { result.add(VisibleOperator(own, it.scheme)) }
+            }
+        }
+        moduleScope.imports.values(name)
+            .filter { it.isInfix && it.kind == SymbolKind.FUNCTION && !it.isExtension }
+            .forEach { symbol ->
+                val module = modules.find(symbol.namespace) ?: return@forEach
+                val declaration = module.module.declarations
+                    .filterIsInstance<FunctionDecl>()
+                    .firstOrNull { it.name == symbol.name && it.receiverType == null && it.modifiers.isInfix }
+                if (declaration != null) {
+                    result.add(VisibleOperator(symbol, importedFunctionScheme(declaration, symbol.namespace)))
+                }
+            }
+        val seen = result.map { it.symbol.namespace to it.symbol.name }.toHashSet()
+        PRELUDE_NAMESPACES.forEach { namespace ->
+            val module = modules.find(namespace) ?: return@forEach
+            val symbol = module.values.lookupLocal(name) ?: return@forEach
+            if (!symbol.isInfix || symbol.kind != SymbolKind.FUNCTION || symbol.isExtension) return@forEach
+            val declaration = module.module.declarations
+                .filterIsInstance<FunctionDecl>()
+                .firstOrNull { it.name == name && it.receiverType == null && it.modifiers.isInfix }
+                ?: return@forEach
+            if (seen.add(symbol.namespace to symbol.name)) {
+                result.add(VisibleOperator(symbol, importedFunctionScheme(declaration, namespace)))
+            }
+        }
         return result
     }
 
@@ -239,16 +293,17 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 return importedCaseScheme(enumDecl, case)
             }
         }
-        declarations.filterIsInstance<ClassDecl>().firstOrNull { it.name == name }?.let { declaration ->
-            return importedClassInfo(declaration).constructor
-        }
+        declarations.filterIsInstance<ClassDecl>()
+            .firstOrNull { it.name == name && !PrimitiveTypes.isPrimitive(it.name) }?.let { declaration ->
+                return importedClassInfo(declaration, module.namespace).constructor
+            }
         declarations.filterIsInstance<EffectDecl>().forEach { effect ->
             if (effect.operations.any { it.name == name }) {
                 return importedEffectInfo(effect).operations[name]?.scheme
             }
         }
         declarations.filterIsInstance<ExposeDecl>().firstOrNull { it.name == name }?.let { declaration ->
-            return exposeScheme(importedExposeInfo(declaration), declaration.hasParameterList)
+            return exposeScheme(importedExposeInfo(declaration, module.namespace), declaration.hasParameterList)
         }
         if (declarations.filterIsInstance<ObjectDecl>().any { it.name == name }) {
             return Scheme(emptyList(), emptyList(), TConst(name))
@@ -369,10 +424,12 @@ class TypeUniverse(val moduleScope: ModuleScope,
             module.module.declarations.forEach { decl ->
                 when (decl) {
                     is EffectDecl -> if (effects[decl.name] == null) effects[decl.name] = importedEffectInfo(decl)
-                    is ClassDecl  -> if (classes[decl.name] == null) classes[decl.name] = importedClassInfo(decl)
+                    is ClassDecl  -> if (classes[decl.name] == null)
+                        classes[decl.name] = importedClassInfo(decl, module.namespace)
                     is TraitDecl  -> if (traits[decl.name] == null) traits[decl.name] = importedTraitInfo(decl)
                     is EnumDecl   -> if (enums[decl.name] == null) enums[decl.name] = importedEnumInfo(decl)
-                    is ObjectDecl -> if (objects[decl.name] == null) objects[decl.name] = importedObjectInfo(decl)
+                    is ObjectDecl -> if (objects[decl.name] == null)
+                        objects[decl.name] = importedObjectInfo(decl, module.namespace)
                     else          -> Unit
                 }
             }
@@ -380,7 +437,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         imported.forEach { module ->
             module.module.declarations.filterIsInstance<ExposeDecl>().forEach { decl ->
                 if (exposes[decl.name] == null) {
-                    val info = importedExposeInfo(decl)
+                    val info = importedExposeInfo(decl, module.namespace)
                     exposes[decl.name] = info
                     exposeSchemes[decl.name] = exposeScheme(info, decl.hasParameterList)
                 }
@@ -388,7 +445,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
     }
 
-    private fun importedClassInfo(decl: ClassDecl): ClassInfo {
+    private fun importedClassInfo(decl: ClassDecl, namespace: String): ClassInfo {
         val (params, scope) = typeParameters(decl.typeParams)
         val rows = RowScope(fresh, null)
         val classType = appliedType(decl.name, params)
@@ -403,11 +460,13 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 fields[member.name] = FieldInfo(type, member.modifiers.visibility)
             }
         }
-        val constructor = Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
+        val constructor = if (PrimitiveTypes.isPrimitive(decl.name)) null
+        else Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
         val methods = importedMethods(decl.members, scope, params)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
         return ClassInfo(decl.name, params, fields, methods, parents, constructor,
-                         decl.modifiers.isAbstract, decl.modifiers.isOpen || decl.modifiers.isAbstract)
+                         decl.modifiers.isAbstract, decl.modifiers.isOpen || decl.modifiers.isAbstract,
+                         decl.modifiers.isInline, namespace)
     }
 
     private fun importedTraitInfo(decl: TraitDecl): TraitInfo {
@@ -432,7 +491,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return EnumInfo(decl.name, params, cases, methods, parents)
     }
 
-    private fun importedObjectInfo(decl: ObjectDecl): ObjectInfo {
+    private fun importedObjectInfo(decl: ObjectDecl, namespace: String): ObjectInfo {
         val rows = RowScope(fresh, null)
         val scope = TypeScope(null)
         val fields = linkedMapOf<String, FieldInfo>()
@@ -444,7 +503,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
         val methods = importedMethods(decl.members, scope, emptyList())
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
-        return ObjectInfo(decl.name, fields, methods, parents)
+        return ObjectInfo(decl.name, fields, methods, parents, decl.modifiers.isInline, namespace)
     }
 
     private fun importedEffectInfo(decl: EffectDecl): EffectInfo {
@@ -462,13 +521,13 @@ class TypeUniverse(val moduleScope: ModuleScope,
         return EffectInfo(decl.name, params, operations)
     }
 
-    private fun importedExposeInfo(decl: ExposeDecl): ExposeInfo {
+    private fun importedExposeInfo(decl: ExposeDecl, namespace: String): ExposeInfo {
         val (params, scope) = typeParameters(decl.typeParams)
         val rows = RowScope(fresh, null)
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val target = resolve(decl.type, scope, rows)
         val methods = importedMethods(decl.members, scope, params)
-        return ExposeInfo(decl.name, params, paramTypes, target, methods)
+        return ExposeInfo(decl.name, params, paramTypes, target, methods, decl.modifiers.isInline, namespace)
     }
 
     private fun importedMethods(members: List<Decl>,
@@ -501,7 +560,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
                                               member.body != null,
                                               implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract || member.modifiers.isOverride,
                                               member.modifiers.isOverride,
-                                              member.modifiers.isOperator)
+                                              member.modifiers.isOperator,
+                                              member.modifiers.isInfix)
         }
         return methods
     }
@@ -557,11 +617,13 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 fields[member.name] = FieldInfo(type, member.modifiers.visibility)
             }
         }
-        val constructor = Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
+        val constructor = if (PrimitiveTypes.isPrimitive(decl.name)) null
+        else Scheme(params, emptyList(), TFun(paramTypes, classType, ClosedRow(emptySet())))
         val methods = buildMethods(decl.members, scope, params, decl.name)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
         classes[decl.name] = ClassInfo(decl.name, params, fields, methods, parents, constructor,
-            decl.modifiers.isAbstract, decl.modifiers.isOpen || decl.modifiers.isAbstract,)
+            decl.modifiers.isAbstract, decl.modifiers.isOpen || decl.modifiers.isAbstract,
+            decl.modifiers.isInline, moduleScope.namespace)
     }
 
     private fun buildTrait(decl: TraitDecl) {
@@ -584,7 +646,8 @@ class TypeUniverse(val moduleScope: ModuleScope,
         }
         val methods = buildMethods(decl.members, scope, emptyList(), decl.name)
         val parents = decl.parents.map { resolveParent(it, scope, rows) }
-        objects[decl.name] = ObjectInfo(decl.name, fields, methods, parents)
+        objects[decl.name] = ObjectInfo(decl.name, fields, methods, parents,
+                                        decl.modifiers.isInline, moduleScope.namespace)
     }
 
     private fun buildEffect(decl: EffectDecl) {
@@ -616,7 +679,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         val paramTypes = decl.params.map { resolve(it.type, scope, rows) }
         val target = resolve(decl.type, scope, rows)
         val methods = buildMethods(decl.members, scope, params, decl.name)
-        return ExposeInfo(decl.name, params, paramTypes, target, methods)
+        return ExposeInfo(decl.name, params, paramTypes, target, methods, decl.modifiers.isInline, moduleScope.namespace)
     }
 
     private fun exposeScheme(info: ExposeInfo, hasParameterList: Boolean): Scheme {
@@ -639,7 +702,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
                 val signature = buildSignature(member, parentScope, classParams, owner, isMethod = true)
                 methods[member.name] = MethodInfo(classParams, signature.scheme, member.modifiers.visibility, member.body != null,
                     implicitlyOpen || member.modifiers.isOpen || member.modifiers.isAbstract ||
-                        member.modifiers.isOverride, member.modifiers.isOverride, member.modifiers.isOperator)
+                        member.modifiers.isOverride, member.modifiers.isOverride, member.modifiers.isOperator, member.modifiers.isInfix)
             }
         }
         return methods
@@ -911,6 +974,7 @@ class TypeUniverse(val moduleScope: ModuleScope,
         is TraitDecl  -> decl.name
         is EnumDecl   -> decl.name
         is EffectDecl -> decl.name
+        is ObjectDecl -> if (decl.modifiers.isInline) decl.name else null
         else          -> null
     }
 

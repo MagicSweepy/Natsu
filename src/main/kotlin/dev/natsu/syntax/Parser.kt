@@ -10,7 +10,9 @@ class Parser(private val source: SourceFile,
 
     private companion object {
         val MODIFIER_KEYWORDS = setOf("private", "protected", "public", "package", "internal",
-                                      "abstract", "open", "override", "lazy", "tailrec", "operator")
+                                      "abstract", "open", "override", "lazy", "tailrec", "operator", "infix",
+                                      "inline", "noninline")
+        const val INFIX_PRECEDENCE = 5
         val DECLARATION_KEYWORDS = setOf("let", "def", "object", "expose", "class", "trait", "effect", "enum")
     }
 
@@ -114,6 +116,16 @@ class Parser(private val source: SourceFile,
         if (modifiers.isOperator && !atKeyword("def")) {
             diagnostics.error("Operator modifier is only valid on function declarations", modifiers.span)
         }
+        if (modifiers.isInfix && !atKeyword("def")) {
+            diagnostics.error("Infix modifier is only valid on function declarations", modifiers.span)
+        }
+        if (modifiers.isInline && modifiers.isNoninline) {
+            diagnostics.error("inline and noninline cannot be combined", modifiers.span)
+        }
+        if ((modifiers.isInline || modifiers.isNoninline) &&
+            !atKeyword("def") && !atKeyword("class") && !atKeyword("object") && !atKeyword("expose")) {
+            diagnostics.error("inline/noninline is only supported on functions and type declarations", modifiers.span)
+        }
         return when {
             atKeyword("def")    -> parseFunction(modifiers, topLevel)
             atKeyword("let")    -> parseLet(modifiers, topLevel)
@@ -157,6 +169,9 @@ class Parser(private val source: SourceFile,
         var isLazy = false
         var isTailrec = false
         var isOperator = false
+        var isInfix = false
+        var isInline = false
+        var isNoninline = false
         var sawAny = false
 
         while (at(TokenKind.KEYWORD)) {
@@ -216,12 +231,28 @@ class Parser(private val source: SourceFile,
                     sawAny = true
                     advance()
                 }
+                "infix"     -> {
+                    isInfix = true
+                    sawAny = true
+                    advance()
+                }
+                "inline"    -> {
+                    isInline = true
+                    sawAny = true
+                    advance()
+                }
+                "noninline" -> {
+                    isNoninline = true
+                    sawAny = true
+                    advance()
+                }
                 else        -> break
             }
         }
 
         val end = if (sawAny) lastConsumedEnd() else start
-        return Modifiers(visibility, isAbstract, isOpen, isOverride, isLazy, isTailrec, Span(start, end), isOperator)
+        return Modifiers(visibility, isAbstract, isOpen, isOverride, isLazy, isTailrec,
+                         Span(start, end), isOperator, isInfix, isInline, isNoninline)
     }
 
     private fun parseFunction(modifiers: Modifiers, topLevel: Boolean): FunctionDecl {
@@ -291,6 +322,15 @@ class Parser(private val source: SourceFile,
             }
         } else if (name in OPERATOR_DECLARABLE_NAMES) {
             diagnostics.error("Function '$name' must be declared with 'operator'", nameSpan)
+        }
+        if (modifiers.isInfix) {
+            if (!isSimpleIdentifier(name)) {
+                diagnostics.error("Infix functions must use an identifier name", nameSpan)
+            }
+            val expectedParams = if (receiverType == null && topLevel) 2 else 1
+            if (params.size != expectedParams) {
+                diagnostics.error("Infix function '$name' must declare $expectedParams parameter(s)", nameSpan)
+            }
         }
 
         return FunctionDecl(modifiers, name, typeParams, params, returnType, effect, body, receiverType, Span(start, lastConsumedEnd()))
@@ -962,15 +1002,28 @@ class Parser(private val source: SourceFile,
     private fun parseBinary(minPrecedence: Int): Expr {
         var left = parseUnary()
         while (true) {
-            val operator = binaryOperator(current()) ?: break
-            if (operator.precedence < minPrecedence)
+            val operator = binaryOperator(current())
+            if (operator != null) {
+                if (operator.precedence < minPrecedence)
+                    break
+                advance()
+                val right = parseBinary(operator.precedence + 1)
+                left = BinaryExpr(left, operator, right, Span(left.span.start, right.span.end))
+                continue
+            }
+            if (INFIX_PRECEDENCE < minPrecedence || current().kind != TokenKind.IDENTIFIER)
                 break
-            advance()
-            val right = parseBinary(operator.precedence + 1)
-            left = BinaryExpr(left, operator, right, Span(left.span.start, right.span.end))
+            val name = advance()
+            val right = parseBinary(INFIX_PRECEDENCE + 1)
+            left = InfixExpr(name.text, name.span, left, right, Span(left.span.start, right.span.end))
         }
         return left
     }
+
+    private fun isSimpleIdentifier(name: String): Boolean =
+        name.isNotEmpty() &&
+            (name[0] == '_' || name[0].isLetter()) &&
+            name.all { it == '_' || it.isLetterOrDigit() }
 
     private fun parseUnary(): Expr {
         val operator = when (current().kind) {

@@ -33,6 +33,7 @@ import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.FunctionDecl
 import dev.natsu.syntax.HandleExpr
 import dev.natsu.syntax.IfExpr
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.LambdaExpr
 import dev.natsu.syntax.LetDecl
 import dev.natsu.syntax.MatchExpr
@@ -201,6 +202,11 @@ private class NatsuParser : PsiParser {
             listOf(expressionNode(expression.callee)) + expression.arguments.map { expressionNode(it.value) },
         )
         is BinaryExpr -> DeclarationNode(
+            NatsuElementTypes.BINARY,
+            expression.span,
+            listOf(expressionNode(expression.left), expressionNode(expression.right)),
+        )
+        is InfixExpr -> DeclarationNode(
             NatsuElementTypes.BINARY,
             expression.span,
             listOf(expressionNode(expression.left), expressionNode(expression.right)),

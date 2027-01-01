@@ -1,5 +1,7 @@
 package dev.natsu.repl
 
+import dev.natsu.compiler.StdlibPrelude
+import dev.natsu.core.CoreInliner
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.core.CoreProgram
@@ -8,6 +10,7 @@ import dev.natsu.diagnostic.DiagnosticRenderer
 import dev.natsu.diagnostic.WarningLevel
 import dev.natsu.runtime.Interpreter
 import dev.natsu.runtime.RuntimeError
+import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Resolve
 import dev.natsu.source.SourceFile
 import dev.natsu.syntax.ParseResult
@@ -28,8 +31,12 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
     private var declarationCount = 0
     private var namespace = ""
     private var signatures: Map<String, FunctionSignature> = emptyMap()
-    private var program: CoreProgram = CoreProgram.EMPTY
+    private var program: CoreProgram = StdlibPrelude.program
     private var interpreter: Interpreter? = null
+    private val preludeTable: ModuleTable by lazy {
+        val scopes = StdlibPrelude.resolved.associate { it.moduleScope.namespace to it.moduleScope }
+        if (scopes.isEmpty()) ModuleTable.EMPTY else ModuleTable(scopes)
+    }
 
     fun start() {
         out.println("Natsu REPL (M3). Type :quit to exit.")
@@ -113,11 +120,12 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
                                                                     span)))
             return
         }
-        val resolved = Resolve.resolve(source, parsed.module)
+        val resolved = Resolve.resolve(source, parsed.module, preludeTable,
+                                       preludeNamespaces = StdlibPrelude.namespaces)
         if (hasErrors(source, resolved.diagnostics)) {
             return
         }
-        val checked = TypeCheck.check(resolved, cached = signatures)
+        val checked = TypeCheck.check(resolved, preludeTable, cached = signatures)
         if (hasErrors(source, checked.diagnostics)) {
             return
         }
@@ -129,7 +137,7 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
             printCoreError(source, error)
             return
         }
-        val merged = program.append(lowered)
+        val merged = CoreInliner(program.append(lowered)).run()
         val session = interpreter
         if (session == null) {
             val started = Interpreter(merged, out, input)
@@ -168,11 +176,12 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
         if (hasErrors(source, parsed.diagnostics)) {
             return
         }
-        val resolved = Resolve.resolve(source, parsed.module)
+        val resolved = Resolve.resolve(source, parsed.module, preludeTable,
+                                       preludeNamespaces = StdlibPrelude.namespaces)
         if (hasErrors(source, resolved.diagnostics)) {
             return
         }
-        val checked = TypeCheck.check(resolved, cached = signatures)
+        val checked = TypeCheck.check(resolved, preludeTable, cached = signatures)
         if (hasErrors(source, checked.diagnostics)) {
             return
         }
@@ -184,7 +193,7 @@ class Repl(private val input: BufferedReader = BufferedReader(InputStreamReader(
             printCoreError(source, error)
             return
         }
-        val transient = program.append(lowered)
+        val transient = CoreInliner(program.append(lowered)).run()
         val session = interpreter
         if (session == null) {
             val started = Interpreter(transient, out, input)

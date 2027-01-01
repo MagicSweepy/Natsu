@@ -48,6 +48,7 @@ import dev.natsu.core.CUnitAtom
 import dev.natsu.core.CUnary
 import dev.natsu.core.CVarAtom
 import dev.natsu.core.CWildcardPattern
+import dev.natsu.compiler.StdlibPrelude
 import dev.natsu.core.CCtorPattern
 import dev.natsu.core.CInterpolationPart
 import dev.natsu.core.CLiteralPattern
@@ -55,11 +56,14 @@ import dev.natsu.core.COrPattern
 import dev.natsu.core.CStringPart
 import dev.natsu.core.CTuplePattern
 import dev.natsu.core.CVarPattern
+import dev.natsu.core.CoreInliner
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreProgram
 import dev.natsu.core.CTrait
+import dev.natsu.scope.ModuleTable
 import dev.natsu.scope.Resolve
 import dev.natsu.scope.ResolveResult
+import dev.natsu.source.SourceFile
 import dev.natsu.syntax.BinaryOperator
 import dev.natsu.syntax.ModuleAST
 import dev.natsu.syntax.Span
@@ -113,9 +117,12 @@ class Interpreter(private var program: CoreProgram,
         )
 
         fun lower(module: ModuleAST): CoreProgram {
-            val resolved = Resolve.resolve(module)
-            val checked = TypeCheck.check(resolved)
-            return CoreLowering(resolved, checked).lower()
+            val scopes = StdlibPrelude.resolved.associate { it.moduleScope.namespace to it.moduleScope }
+            val table = if (scopes.isEmpty()) ModuleTable.EMPTY else ModuleTable(scopes)
+            val resolved = Resolve.resolve(SourceFile("<memory>", ""), module, table,
+                                           preludeNamespaces = StdlibPrelude.namespaces)
+            val checked = TypeCheck.check(resolved, table)
+            return CoreInliner(StdlibPrelude.program.append(CoreLowering(resolved, checked).lower())).run()
         }
     }
 
@@ -225,6 +232,29 @@ class Interpreter(private var program: CoreProgram,
             }
             VString(java.lang.Long.toString(asLong(values[0], Span.NONE), radix))
         }
+        "__numericAdd"     -> { values -> numericBinary(BinaryOperator.ADD, values[0], values[1], Span.NONE) }
+        "__numericSubtract" -> { values -> numericBinary(BinaryOperator.SUBTRACT, values[0], values[1], Span.NONE) }
+        "__numericMultiply" -> { values -> numericBinary(BinaryOperator.MULTIPLY, values[0], values[1], Span.NONE) }
+        "__numericDivide"  -> { values -> numericBinary(BinaryOperator.DIVIDE, values[0], values[1], Span.NONE) }
+        "__numericRemainder" -> { values -> numericBinary(BinaryOperator.REMAINDER, values[0], values[1], Span.NONE) }
+        "__numericToByte"  -> { values ->
+            val value = values[0]
+            VInt(if (value is VDouble) value.value.toInt().toByte().toLong() else asLong(value, Span.NONE).toByte().toLong())
+        }
+        "__numericToShort" -> { values ->
+            val value = values[0]
+            VInt(if (value is VDouble) value.value.toInt().toShort().toLong() else asLong(value, Span.NONE).toShort().toLong())
+        }
+        "__numericToInt"   -> { values ->
+            val value = values[0]
+            VInt(if (value is VDouble) value.value.toInt().toLong() else asLong(value, Span.NONE).toInt().toLong())
+        }
+        "__numericToLong"  -> { values ->
+            val value = values[0]
+            VInt(if (value is VDouble) value.value.toLong() else asLong(value, Span.NONE))
+        }
+        "__numericToFloat",
+        "__numericToDouble" -> { values -> VDouble(if (values[0] is VDouble) (values[0] as VDouble).value else asLong(values[0], Span.NONE).toDouble()) }
         else               -> throw IllegalStateException("Builtin '$name' has no interpreter implementation")
     }
 
@@ -511,7 +541,7 @@ class Interpreter(private var program: CoreProgram,
         }
         is CApply        -> evalAtom(expression.callee, env, handlers) { callee, hs ->
             evalArguments(expression.arguments, 0, arrayListOf(), env, hs) { values, inner ->
-                apply(callee, values, inner, cont, expression.span)
+                apply(callee, values, inner, cont, expression.span, expression.type)
             }
         }
         is CTuple        -> evalAtoms(expression.elements, 0, arrayListOf(), env, handlers) { values, hs ->
@@ -688,14 +718,15 @@ class Interpreter(private var program: CoreProgram,
                       arguments: List<Value>,
                       handlers: HandlerStack,
                       cont: Cont,
-                      span: Span = Span.NONE): Step = when (function) {
+                      span: Span = Span.NONE,
+                      resultType: Type? = null): Step = when (function) {
         is VClosure         -> enterClosure(function, arguments, handlers, cont)
         is VBuiltin         -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)
                 throw RuntimeError("Builtin '${function.name}' expects ${function.arity} argument(s)", span)
             if (function.name == "panic")
                 throw RuntimeError("panic: ${render(values.first())}", span)
-            bounce(cont, function.body(values), hs)
+            bounce(cont, normalizeValue(resultType, function.body(values)), hs)
         }
         is VConstructor     -> forceAll(arguments, handlers) { values, hs ->
             if (values.size != function.arity)

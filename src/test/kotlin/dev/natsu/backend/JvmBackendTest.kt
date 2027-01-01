@@ -1078,7 +1078,7 @@ class JvmBackendTest {
             }
             """.trimIndent(),
         )
-        val bytes = classes.entries.single { it.key.endsWith("/Module") }.value
+        val bytes = classes.entries.single { it.key.endsWith("/demo/Module") }.value
         val major = ((bytes[6].toInt() and 0xff) shl 8) or (bytes[7].toInt() and 0xff)
         assertEquals(52, major)
     }

@@ -35,6 +35,27 @@ class NatsuHighlighterTest : BasePlatformTestCase() {
         assertTrue(tokens.any { it.first == NatsuTokenTypes.OPERATOR && it.second == "=" })
     }
 
+    fun testHighlightLexerRecognizesInlineAndNoninlineModifiers() {
+        val code = """
+            inline class UserId(let id: Int)
+
+            noninline def plain(): Int = 1
+        """.trimIndent()
+        val lexer = NatsuHighlightLexer()
+        lexer.start(code)
+        val tokens = mutableListOf<Pair<IElementType, String>>()
+        while (lexer.tokenType != null) {
+            val type = lexer.tokenType!!
+            tokens += type to code.substring(lexer.tokenStart, lexer.tokenEnd)
+            lexer.advance()
+        }
+
+        assertEquals(code, tokens.joinToString("") { it.second })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.KEYWORD && it.second == "inline" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.KEYWORD && it.second == "noninline" })
+        assertTrue(tokens.any { it.first == NatsuTokenTypes.TYPE_NAME && it.second == "UserId" })
+    }
+
     fun testHighlightLexerClassifiesSymbolicNames() {
         val code = """
             operator def +(a: ¥, b: ¥): ¥ = a

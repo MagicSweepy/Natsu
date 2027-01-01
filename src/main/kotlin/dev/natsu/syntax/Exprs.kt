@@ -30,6 +30,12 @@ data class UnaryExpr(val operator: UnaryOperator, val operand: Expr, override va
 
 data class BinaryExpr(val left: Expr, val operator: BinaryOperator, val right: Expr, override val span: Span) : Expr
 
+data class InfixExpr(val name: String,
+                     val nameSpan: Span,
+                     val left: Expr,
+                     val right: Expr,
+                     override val span: Span) : Expr
+
 data class AssignExpr(val target: Expr, val value: Expr, override val span: Span) : Expr
 
 data class BlockExpr(val statements: List<BlockStatement>, override val span: Span) : Expr

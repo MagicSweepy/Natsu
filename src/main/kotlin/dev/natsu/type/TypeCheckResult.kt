@@ -8,6 +8,7 @@ import dev.natsu.syntax.ExposeDecl
 import dev.natsu.syntax.Expr
 import dev.natsu.syntax.FieldAccessExpr
 import dev.natsu.syntax.FunctionDecl
+import dev.natsu.syntax.InfixExpr
 import dev.natsu.syntax.LambdaParameter
 
 enum class OperatorCallKind {
@@ -33,4 +34,5 @@ data class TypeCheckResult(val diagnostics: List<Diagnostic>,
                            val signatures: Map<String, FunctionSignature> = emptyMap(),
                            val memberReferences: List<Reference> = emptyList(),
                            val extensionSelections: Map<FieldAccessExpr, ExtensionSelection> = emptyMap(),
-                           val operatorSelections: Map<BinaryExpr, OperatorSelection> = emptyMap())
+                           val operatorSelections: Map<BinaryExpr, OperatorSelection> = emptyMap(),
+                           val infixSelections: Map<InfixExpr, OperatorSelection> = emptyMap())

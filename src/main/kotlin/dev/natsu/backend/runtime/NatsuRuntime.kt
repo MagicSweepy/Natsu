@@ -147,6 +147,50 @@ object NatsuRuntime {
     }
 
     @JvmStatic
+    fun __numericToByte(value: Any?): Any? =
+        if (value is Double) value.toInt().toByte().toLong() else asLong(value).toByte().toLong()
+
+    @JvmStatic
+    fun __numericToShort(value: Any?): Any? =
+        if (value is Double) value.toInt().toShort().toLong() else asLong(value).toShort().toLong()
+
+    @JvmStatic
+    fun __numericToInt(value: Any?): Any? =
+        if (value is Double) value.toInt().toLong() else asLong(value).toInt().toLong()
+
+    @JvmStatic
+    fun __numericToLong(value: Any?): Any? =
+        if (value is Double) value.toLong() else asLong(value)
+
+    @JvmStatic
+    fun __numericToFloat(value: Any?): Any? = numericDouble(value)
+
+    @JvmStatic
+    fun __numericToDouble(value: Any?): Any? = numericDouble(value)
+
+    private fun numericDouble(value: Any?): Double = when (value) {
+        is Double -> value
+        is Float  -> value.toDouble()
+        is Number -> value.toDouble()
+        else      -> asDouble(value)
+    }
+
+    @JvmStatic
+    fun __numericAdd(left: Any?, right: Any?): Any? = add(left, right)
+
+    @JvmStatic
+    fun __numericSubtract(left: Any?, right: Any?): Any? = subtract(left, right)
+
+    @JvmStatic
+    fun __numericMultiply(left: Any?, right: Any?): Any? = multiply(left, right)
+
+    @JvmStatic
+    fun __numericDivide(left: Any?, right: Any?): Any? = divide(left, right)
+
+    @JvmStatic
+    fun __numericRemainder(left: Any?, right: Any?): Any? = remainder(left, right)
+
+    @JvmStatic
     fun add(left: Any?, right: Any?): Any?
         = if (left is String && right is String) left + right else numeric(left, right, '+')
 

@@ -236,6 +236,13 @@ class ASTDumper {
                 dumpExpr(expression.right)
                 indent--
             }
+            is InfixExpr         -> {
+                line("infix ${expression.name}")
+                indent++
+                dumpExpr(expression.left)
+                dumpExpr(expression.right)
+                indent--
+            }
             is AssignExpr        -> {
                 line("assign")
                 indent++
@@ -476,6 +483,12 @@ class ASTDumper {
             append("tailrec ")
         if (modifiers.isOperator)
             append("operator ")
+        if (modifiers.isInfix)
+            append("infix ")
+        if (modifiers.isInline)
+            append("inline ")
+        if (modifiers.isNoninline)
+            append("noninline ")
     }
 
     private fun visibilityText(visibility: Visibility): String = when (visibility) {
@@ -513,6 +526,8 @@ class ASTDumper {
         ) { (it.name?.let { name -> "$name = " } ?: "") + inlineExpr(it.value) }
         is UnaryExpr         -> expression.operator.symbol + inlineExpr(expression.operand)
         is BinaryExpr        -> "(${inlineExpr(expression.left)} ${expression.operator.symbol} " +
+            "${inlineExpr(expression.right)})"
+        is InfixExpr         -> "(${inlineExpr(expression.left)} ${expression.name} " +
             "${inlineExpr(expression.right)})"
         is AssignExpr        -> "${inlineExpr(expression.target)} = ${inlineExpr(expression.value)}"
         is BlockExpr         -> "<block>"

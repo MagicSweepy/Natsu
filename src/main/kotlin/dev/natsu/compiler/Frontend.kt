@@ -1,5 +1,6 @@
 package dev.natsu.compiler
 
+import dev.natsu.core.CoreInliner
 import dev.natsu.core.CoreLowering
 import dev.natsu.core.CoreLoweringException
 import dev.natsu.core.CoreProgram
@@ -197,7 +198,8 @@ class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
                 val table = ModuleTable(loaded.values.associate { it.namespace to it.resolved.moduleScope })
                 val signatures = IdentityHashMap<FunctionDecl, FunctionSignature>()
                 loaded.values.forEach { signatures.putAll(it.checked.universe.signatureIndex) }
-                val resolved = Resolve.resolve(source, module, table, mapping, catalog)
+                val resolved = Resolve.resolve(source, module, table, mapping, catalog,
+                                               Stdlib.preludeNamespaces().toSet())
                 reportMapped(resolved.diagnostics)
                 if (resolved.diagnostics.any { it.warningLevel == WarningLevel.ERROR }) {
                     return null
@@ -224,10 +226,30 @@ class Frontend(private val catalog: ModuleCatalog = ModuleCatalog.EMPTY,
             }
         }
 
+        val preludeNamespaces = Stdlib.preludeNamespaces()
+        val rootNamespace = declaredNamespace(Syntax.parse(root).module)
+        val rootPreludeIndex = preludeNamespaces.indexOf(rootNamespace)
+
+        fun loadPrelude(namespace: String) {
+            if (loaded.containsKey(namespace) || namespace in visiting) return
+            val preludeFiles = readModule(namespace).ifEmpty { Stdlib.read(namespace) }
+            if (preludeFiles.isNotEmpty()) {
+                loadModule(preludeFiles, namespace)
+            }
+        }
+
+        if (rootPreludeIndex < 0) {
+            preludeNamespaces.forEach(::loadPrelude)
+        } else {
+            preludeNamespaces.take(rootPreludeIndex).forEach(::loadPrelude)
+        }
         val rootFiles = if (includeModuleFiles) rootModuleFiles(root) else listOf(root)
         val rootModule = loadModule(rootFiles, null)
+        if (rootPreludeIndex >= 0) {
+            preludeNamespaces.drop(rootPreludeIndex + 1).forEach(::loadPrelude)
+        }
         val modules = loaded.values.toList()
-        return LoadResult(modules, merge(modules.map { it.program }), diagnostics, rootModule)
+        return LoadResult(modules, CoreInliner(merge(modules.map { it.program })).run(), diagnostics, rootModule)
     }
 
     private fun mapDiagnostic(diagnostic: Diagnostic,
