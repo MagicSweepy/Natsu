@@ -4,7 +4,9 @@
 [![Based Language](https://img.shields.io/badge/Based%20Language-Kotlin-purple.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/MagicSweepy/Natsu/blob/main/LICENSE)
 
-An *Experimental Programming Language* on JVM platform reference with **Scala 3**, **Kotlin** and **Koka**.
+An *Experimental Programming Language* on JVM platform, reference with **Scala 3**, **Kotlin** and **Koka**.
+The language is intended more for *learning* than for *engineering*, but it still has [**Gradle Plugin**](gradle-plugin)
+and [**IntelliJ IDEA Plugin**](intellij-plugin), so you can use it in application.
 
 ## :books: Features
 
@@ -48,7 +50,7 @@ def use(f: Functor[[X] =>> Either[String, X]]): Unit = ()
 
 </details>
 
-<details><summary>Syntax Sugar</summary>
+<details><summary><b>Syntax Sugar</b></summary>
 
 #### Symbolic Name
 ```natsu
