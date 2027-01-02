@@ -1,0 +1,8 @@
+Success(3) Failure(negative)
+Success(4) Failure(bad)
+7
+-1
+Failure(oops)
+Success(0)
+Success(99)
+Success(0) Cons(oops, Nil)

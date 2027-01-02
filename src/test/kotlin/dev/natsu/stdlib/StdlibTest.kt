@@ -84,4 +84,10 @@ class StdlibTest {
 
     @Test
     fun `collection equality and hashing`() = assertAgree("collection_eq_hash")
+
+    @Test
+    fun `special collections`() = assertAgree("special_collections")
+
+    @Test
+    fun `monad error and exn bridge`() = assertAgree("monad_error")
 }

@@ -1,0 +1,57 @@
+namespace natsu.collection
+
+using natsu.{Hash}
+
+class LinkedSet[A](private let elementHash: Hash[A],
+                   private let underlying: LinkedMap[A, Unit]) { self =>
+  def size(): Int @pure = underlying.size()
+
+  def isEmpty(): Bool @pure = underlying.isEmpty()
+
+  def contains(value: A): Bool @pure = underlying.contains(value)
+
+  def add(value: A): LinkedSet[A] @pure =
+    LinkedSet(elementHash, underlying.put(value, ()))
+
+  def remove(value: A): LinkedSet[A] @pure =
+    LinkedSet(elementHash, underlying.remove(value))
+
+  def toList(): List[A] @pure = underlying.keys()
+
+  def union(other: LinkedSet[A]): LinkedSet[A] @pure =
+    other.toList().foldLeft(self, (acc, value) => acc.add(value))
+
+  def intersect(other: LinkedSet[A]): LinkedSet[A] @pure =
+    LinkedSet.fromList(elementHash, toList().filter((value) => other.contains(value)))
+
+  def diff(other: LinkedSet[A]): LinkedSet[A] @pure =
+    LinkedSet.fromList(elementHash, toList().filter((value) => !other.contains(value)))
+
+  def filter(p: (A) -> Bool @E): LinkedSet[A] @E =
+    LinkedSet.fromList(elementHash, toList().filter(p))
+
+  def map[B, E](targetHash: Hash[B], f: (A) -> B @E): LinkedSet[B] @E = {
+    let initial: LinkedSet[B] = LinkedSet.empty(targetHash)
+    toList().foldLeft(initial, (acc, value) => acc.add(f(value)))
+  }
+
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
+    toList().foldLeft(init, f)
+
+  def exists(p: (A) -> Bool @E): Bool @E = toList().exists(p)
+
+  def forAll(p: (A) -> Bool @E): Bool @E = toList().forAll(p)
+}
+
+def linkedSetOf[A](hash: Hash[A], vararg values: List[A]): LinkedSet[A] @pure =
+  LinkedSet.fromList(hash, values)
+
+object LinkedSet {
+  def empty[A](hash: Hash[A]): LinkedSet[A] @pure =
+    LinkedSet(hash, LinkedMap.empty(hash))
+
+  def fromList[A](hash: Hash[A], values: List[A]): LinkedSet[A] @pure = {
+    let initial: LinkedSet[A] = LinkedSet(hash, LinkedMap.empty(hash))
+    values.foldLeft(initial, (acc, value) => acc.add(value))
+  }
+}

@@ -1,0 +1,66 @@
+namespace app
+
+using natsu.{IntHash, IntOrd, None, Some}
+using natsu.collection.{Deque, Heap, LinkedMap, LinkedSet, dequeOf, heapOf, linkedMapOf, linkedSetOf}
+
+def heapChecks(): Unit @io = {
+  let heap = heapOf(IntOrd, 5, 1, 3, 2)
+  println("${heap.size()} ${heap.peek()} ${heap.toList()}")
+  match (heap.pop()) {
+    case Some(entry) -> println("${entry.0} ${entry.1.toList()}")
+    case None -> println("none")
+  }
+  let merged = heapOf(IntOrd, 1, 4).merge(heapOf(IntOrd, 2, 3, 0))
+  println("${merged.toList()} ${merged.size()}")
+  let emptyHeap: Heap[Int] = Heap.empty(IntOrd)
+  println("${emptyHeap.isEmpty()} ${emptyHeap.peek()}")
+}
+
+def dequeChecks(): Unit @io = {
+  let deque = dequeOf(1, 2, 3)
+  println("${deque.size()} ${deque.front()} ${deque.back()} ${deque.toList()}")
+  let pushed = deque.pushFront(0).pushBack(4)
+  println("${pushed.toList()} ${pushed.reverse().toList()}")
+  match (pushed.popFront()) {
+    case Some(entry) -> println("${entry.0} ${entry.1.toList()}")
+    case None -> println("none")
+  }
+  match (pushed.popBack()) {
+    case Some(entry) -> println("${entry.0} ${entry.1.toList()}")
+    case None -> println("none")
+  }
+  let emptyDeque: Deque[Int] = Deque.empty()
+  let rightOnly = emptyDeque.pushBack(1).pushBack(2)
+  println("${rightOnly.front()} ${rightOnly.back()}")
+  match (rightOnly.popFront()) {
+    case Some(entry) -> println("${entry.0} ${entry.1.toList()}")
+    case None -> println("none")
+  }
+}
+
+def linkedMapChecks(): Unit @io = {
+  let map = linkedMapOf(IntHash, (1, "one"), (2, "two"), (3, "three"))
+  println("${map.size()} ${map.keys()} ${map.values()}")
+  let updated = map.put(2, "TWO").put(4, "four")
+  println("${updated.keys()} ${updated.entries()}")
+  let removed = updated.remove(1)
+  println("${removed.keys()} ${removed.entries()}")
+  let duplicate = linkedMapOf(IntHash, (1, "a"), (2, "b"), (1, "c"))
+  println("${duplicate.keys()} ${duplicate.get(1)}")
+}
+
+def linkedSetChecks(): Unit @io = {
+  let set = linkedSetOf(IntHash, 3, 1, 2, 3)
+  println("${set.size()} ${set.toList()}")
+  let added = set.add(4).add(1)
+  println("${added.toList()}")
+  println("${set.union(linkedSetOf(IntHash, 2, 5)).toList()} ${set.intersect(linkedSetOf(IntHash, 2, 4)).toList()} ${set.diff(linkedSetOf(IntHash, 1)).toList()}")
+  println("${set.map(IntHash, (value) => value * 10).toList()} ${set.filter((value) => value > 1).toList()}")
+}
+
+def main(): Unit @io = {
+  heapChecks()
+  dequeChecks()
+  linkedMapChecks()
+  linkedSetChecks()
+}

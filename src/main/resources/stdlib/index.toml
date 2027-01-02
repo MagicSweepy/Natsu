@@ -14,6 +14,7 @@ files = [
   "natsu/Functor.nat",
   "natsu/Hash.nat",
   "natsu/Monad.nat",
+  "natsu/MonadError.nat",
   "natsu/Monoid.nat",
   "natsu/Numeric.nat",
   "natsu/Option.nat",
@@ -33,6 +34,10 @@ files = [
   "natsu/collection/Map.nat",
   "natsu/collection/Seq.nat",
   "natsu/collection/Set.nat",
+  "natsu/collection/Heap.nat",
+  "natsu/collection/Deque.nat",
+  "natsu/collection/LinkedMap.nat",
+  "natsu/collection/LinkedSet.nat",
 ]
 
 [[modules]]

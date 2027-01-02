@@ -1,0 +1,68 @@
+namespace natsu.collection
+
+using natsu.{None, Option, Some}
+
+private def dequeLast[A](values: List[A]): Option[A] @pure = {
+  tailrec def loop(rest: List[A], last: Option[A]): Option[A] =
+    match (rest) {
+      case Nil -> last
+      case Cons(value, tail) -> loop(tail, Some(value))
+    }
+  loop(values, None)
+}
+
+class Deque[A](private let frontList: List[A],
+               private let backList: List[A],
+               private let count: Int) { self =>
+  def size(): Int @pure = count
+
+  def isEmpty(): Bool @pure = count == 0
+
+  def front(): Option[A] @pure =
+    match (frontList) {
+      case Cons(value, rest) -> Some(value)
+      case Nil -> dequeLast(backList)
+    }
+
+  def back(): Option[A] @pure =
+    match (backList) {
+      case Cons(value, rest) -> Some(value)
+      case Nil -> dequeLast(frontList)
+    }
+
+  def pushFront(value: A): Deque[A] @pure =
+    Deque(Cons(value, frontList), backList, count + 1)
+
+  def pushBack(value: A): Deque[A] @pure =
+    Deque(frontList, Cons(value, backList), count + 1)
+
+  def popFront(): Option[(A, Deque[A])] @pure =
+    match (frontList) {
+      case Cons(value, rest) -> Some((value, Deque(rest, backList, count - 1)))
+      case Nil -> match (backList.reverse()) {
+        case Nil -> None
+        case Cons(value, rest) -> Some((value, Deque(rest, Nil, count - 1)))
+      }
+    }
+
+  def popBack(): Option[(A, Deque[A])] @pure =
+    match (backList) {
+      case Cons(value, rest) -> Some((value, Deque(frontList, rest, count - 1)))
+      case Nil -> match (frontList.reverse()) {
+        case Nil -> None
+        case Cons(value, rest) -> Some((value, Deque(Nil, rest, count - 1)))
+      }
+    }
+
+  def reverse(): Deque[A] @pure = Deque(backList, frontList, count)
+
+  def toList(): List[A] @pure = frontList.concat(backList.reverse())
+}
+
+def dequeOf[A](vararg values: List[A]): Deque[A] @pure = Deque.fromList(values)
+
+object Deque {
+  def empty[A](): Deque[A] @pure = Deque(Nil, Nil, 0)
+
+  def fromList[A](values: List[A]): Deque[A] @pure = Deque(values, Nil, values.length())
+}

@@ -1,0 +1,111 @@
+namespace natsu.collection
+
+using natsu.{None, Option, Ord, Some}
+
+private enum HeapNode[A] {
+  case HeapEmpty
+  case HeapEntry(rank: Int, value: A, left: HeapNode[A], right: HeapNode[A])
+}
+
+private class HeapFrame[A](let value: A, let left: HeapNode[A])
+
+private class HeapDescend[A](let frames: List[HeapFrame[A]], let base: HeapNode[A])
+
+private def heapRank[A](node: HeapNode[A]): Int @pure =
+  match (node) {
+    case HeapEmpty -> 0
+    case HeapEntry(rank, value, left, right) -> rank
+  }
+
+private def heapNode[A](value: A, left: HeapNode[A], right: HeapNode[A]): HeapNode[A] @pure =
+  if (heapRank(left) < heapRank(right)) {
+    HeapEntry(1 + heapRank(left), value, right, left)
+  } else {
+    HeapEntry(1 + heapRank(right), value, left, right)
+  }
+
+private def mergeNodes[A](order: Ord[A], left: HeapNode[A], right: HeapNode[A]): HeapNode[A] @pure = {
+  tailrec def descend(currentLeft: HeapNode[A],
+                      currentRight: HeapNode[A],
+                      frames: List[HeapFrame[A]]): HeapDescend[A] =
+    match (currentLeft) {
+      case HeapEmpty -> HeapDescend(frames, currentRight)
+      case HeapEntry(_, leftValue, leftLeft, leftRight) -> match (currentRight) {
+        case HeapEmpty -> HeapDescend(frames, currentLeft)
+        case HeapEntry(_, rightValue, rightLeft, rightRight) ->
+          if (order.compare(leftValue, rightValue).isGreater()) {
+            descend(rightRight, currentLeft, Cons(HeapFrame(rightValue, rightLeft), frames))
+          } else {
+            descend(leftRight, currentRight, Cons(HeapFrame(leftValue, leftLeft), frames))
+          }
+      }
+    }
+
+  tailrec def rebuild(frames: List[HeapFrame[A]], base: HeapNode[A]): HeapNode[A] =
+    match (frames) {
+      case Nil -> base
+      case Cons(frame, rest) -> rebuild(rest, heapNode(frame.value, frame.left, base))
+    }
+
+  let result = descend(left, right, Nil)
+  rebuild(result.frames, result.base)
+}
+
+private def heapValues[A](order: Ord[A], root: HeapNode[A]): List[A] @pure = {
+  tailrec def loop(current: HeapNode[A], acc: List[A]): List[A] =
+    match (current) {
+      case HeapEmpty -> acc.reverse()
+      case HeapEntry(_, value, left, right) ->
+        loop(mergeNodes(order, left, right), Cons(value, acc))
+    }
+  loop(root, Nil)
+}
+
+class Heap[A](private let order: Ord[A],
+              private let root: HeapNode[A],
+              private let count: Int) { self =>
+  def size(): Int @pure = count
+
+  def isEmpty(): Bool @pure = count == 0
+
+  def peek(): Option[A] @pure =
+    match (root) {
+      case HeapEmpty -> None
+      case HeapEntry(_, value, left, right) -> Some(value)
+    }
+
+  def insert(value: A): Heap[A] @pure =
+    Heap(order, mergeNodes(order, root, HeapEntry(1, value, HeapEmpty, HeapEmpty)), count + 1)
+
+  def merge(other: Heap[A]): Heap[A] @pure =
+    if (other.isEmpty()) self
+    else if (isEmpty()) other
+    else Heap(order, mergeNodes(order, root, other.root), count + other.count)
+
+  def deleteMin(): Heap[A] @pure =
+    match (root) {
+      case HeapEmpty -> self
+      case HeapEntry(_, value, left, right) -> Heap(order, mergeNodes(order, left, right), count - 1)
+    }
+
+  def pop(): Option[(A, Heap[A])] @pure =
+    match (root) {
+      case HeapEmpty -> None
+      case HeapEntry(_, value, left, right) ->
+        Some((value, Heap(order, mergeNodes(order, left, right), count - 1)))
+    }
+
+  def toList(): List[A] @pure = heapValues(order, root)
+}
+
+def heapOf[A](order: Ord[A], vararg values: List[A]): Heap[A] @pure =
+  Heap.fromList(order, values)
+
+object Heap {
+  def empty[A](order: Ord[A]): Heap[A] @pure = Heap(order, HeapEmpty, 0)
+
+  def fromList[A](order: Ord[A], values: List[A]): Heap[A] @pure = {
+    let initial: Heap[A] = Heap(order, HeapEmpty, 0)
+    values.foldLeft(initial, (acc, value) => acc.insert(value))
+  }
+}

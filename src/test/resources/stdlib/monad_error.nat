@@ -1,0 +1,41 @@
+namespace app
+
+using natsu.{Failure, MonadError, Result, ResultMonadError, Success, captureError, fromResult, toResult}
+using natsu.effects.{runWriter, tell}
+
+def checked(value: Int): Int @exn[String] =
+  if (value < 0) throw "negative" else value
+
+def captured(value: Int): Result[Int, String] @pure =
+  captureError(ResultMonadError, () => {
+    if (value < 0) throw "bad" else Success(value)
+  })
+
+def withFallback[F[_], E, A](dict: MonadError[F, E], fa: F[A], fallback: F[A]): F[A] @pure =
+  dict.handleError(fa, (error) => fallback)
+
+def bridgeChecks(): Unit @io = {
+  println("${toResult(() => checked(3))} ${toResult(() => checked(-1))}")
+  println("${captured(4)} ${captured(-1)}")
+  let bad: Result[Int, String] = Failure("no")
+  println("${catch { fromResult(Success(7)) } with { error -> -1 }}")
+  println("${catch { fromResult(bad) } with { error -> -1 }}")
+}
+
+def monadErrorChecks(): Unit @io = {
+  let raised: Result[Int, String] = ResultMonadError.raise("oops")
+  println("${raised}")
+  println("${ResultMonadError.handleError(raised, (error) => Success(0))}")
+  let bad: Result[Int, String] = Failure("no")
+  println("${withFallback(ResultMonadError, bad, Success(99))}")
+  let (handled, logs) = runWriter(() => ResultMonadError.handleError(raised, (error) => {
+    tell(error)
+    Success(0)
+  }))
+  println("${handled} ${logs}")
+}
+
+def main(): Unit @io = {
+  bridgeChecks()
+  monadErrorChecks()
+}

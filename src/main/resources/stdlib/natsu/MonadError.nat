@@ -1,0 +1,48 @@
+namespace natsu
+
+trait MonadError[F[_], E] :: Monad[F] {
+  override def map[A, B, R](fa: F[A], f: (A) -> B @R): F[B] @R
+
+  override def of[A](value: A): F[A] @pure
+
+  override def ap[A, B](ff: F[(A) -> B], fa: F[A]): F[B] @pure
+
+  override def flatMap[A, B, R](fa: F[A], f: (A) -> F[B] @R): F[B] @R
+
+  def raise[A](error: E): F[A] @pure
+  def handleError[A, R](fa: F[A], handler: (E) -> F[A] @R): F[A] @R
+}
+
+expose ResultMonadError[E]: MonadError[[X] =>> Result[X, E], E] {
+  def map[A, B, R](fa: Result[A, E], f: (A) -> B @R): Result[B, E] @R = fa.map(f)
+
+  def of[A](value: A): Result[A, E] @pure = Success(value)
+
+  def ap[A, B](ff: Result[(A) -> B, E], fa: Result[A, E]): Result[B, E] @pure =
+    match (ff) {
+      case Success(f) -> fa.map(f)
+      case Failure(error) -> Failure(error)
+    }
+
+  def flatMap[A, B, R](fa: Result[A, E], f: (A) -> Result[B, E] @R): Result[B, E] @R = fa.flatMap(f)
+
+  def raise[A](error: E): Result[A, E] @pure = Failure(error)
+
+  def handleError[A, R](fa: Result[A, E], handler: (E) -> Result[A, E] @R): Result[A, E] @R =
+    match (fa) {
+      case Success(value) -> Success(value)
+      case Failure(error) -> handler(error)
+    }
+}
+
+def toResult[A, E](action: () -> A @exn[E]): Result[A, E] @pure =
+  catch { Success(action()) } with { error -> Failure(error) }
+
+def fromResult[A, E](value: Result[A, E]): A @exn[E] =
+  match (value) {
+    case Success(result) -> result
+    case Failure(error) -> throw error
+  }
+
+def captureError[F[_], E, A](dict: MonadError[F, E], action: () -> F[A] @exn[E]): F[A] @pure =
+  catch { action() } with { error -> dict.raise(error) }

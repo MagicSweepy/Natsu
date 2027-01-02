@@ -1,0 +1,66 @@
+namespace natsu.collection
+
+using natsu.{Hash, None, Option, Some}
+
+private def linkedEntries[K, V](order: List[K], values: Map[K, V]): List[(K, V)] @pure = {
+  tailrec def loop(keys: List[K], acc: List[(K, V)]): List[(K, V)] =
+    match (keys) {
+      case Nil -> acc
+      case Cons(key, rest) -> match (values.get(key)) {
+        case Some(value) -> loop(rest, Cons((key, value), acc))
+        case None -> loop(rest, acc)
+      }
+    }
+  loop(order, Nil)
+}
+
+class LinkedMap[K, V](private let keyHash: Hash[K],
+                      private let contents: Map[K, V],
+                      private let order: List[K]) { self =>
+  def size(): Int @pure = contents.size()
+
+  def isEmpty(): Bool @pure = contents.isEmpty()
+
+  def get(key: K): Option[V] @pure = contents.get(key)
+
+  def contains(key: K): Bool @pure = contents.contains(key)
+
+  def getOrElse(key: K, fallback: V): V @pure = contents.getOrElse(key, fallback)
+
+  def put(key: K, value: V): LinkedMap[K, V] @pure =
+    if (contents.contains(key)) LinkedMap(keyHash, contents.put(key, value), order)
+    else LinkedMap(keyHash, contents.put(key, value), Cons(key, order))
+
+  def remove(key: K): LinkedMap[K, V] @pure =
+    if (!contents.contains(key)) self
+    else LinkedMap(keyHash, contents.remove(key), order.filter((candidate) => !keyHash.same(candidate, key)))
+
+  def entries(): List[(K, V)] @pure = linkedEntries(order, contents)
+
+  def keys(): List[K] @pure = order.reverse()
+
+  def values(): List[V] @pure = entries().map((entry) => entry.1)
+
+  def toList(): List[(K, V)] @pure = entries()
+
+  def foldLeft[B, E](init: B, f: (B, K, V) -> B @E): B @E =
+    entries().foldLeft(init, (acc, entry) => f(acc, entry.0, entry.1))
+
+  def exists(p: (K, V) -> Bool @E): Bool @E =
+    entries().exists((entry) => p(entry.0, entry.1))
+
+  def forAll(p: (K, V) -> Bool @E): Bool @E =
+    entries().forAll((entry) => p(entry.0, entry.1))
+}
+
+def linkedMapOf[K, V](hash: Hash[K], vararg entries: List[(K, V)]): LinkedMap[K, V] @pure =
+  LinkedMap.fromList(hash, entries)
+
+object LinkedMap {
+  def empty[K, V](hash: Hash[K]): LinkedMap[K, V] @pure = LinkedMap(hash, Map.empty(hash), Nil)
+
+  def fromList[K, V](hash: Hash[K], entries: List[(K, V)]): LinkedMap[K, V] @pure = {
+    let initial: LinkedMap[K, V] = LinkedMap.empty(hash)
+    entries.foldLeft(initial, (acc, entry) => acc.put(entry.0, entry.1))
+  }
+}

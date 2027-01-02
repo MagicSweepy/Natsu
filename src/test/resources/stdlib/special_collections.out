@@ -1,0 +1,18 @@
+4 Some(1) Cons(1, Cons(2, Cons(3, Cons(5, Nil))))
+1 Cons(2, Cons(3, Cons(5, Nil)))
+Cons(0, Cons(1, Cons(2, Cons(3, Cons(4, Nil))))) 5
+true None
+3 Some(1) Some(3) Cons(1, Cons(2, Cons(3, Nil)))
+Cons(0, Cons(1, Cons(2, Cons(3, Cons(4, Nil))))) Cons(4, Cons(3, Cons(2, Cons(1, Cons(0, Nil)))))
+0 Cons(1, Cons(2, Cons(3, Cons(4, Nil))))
+4 Cons(0, Cons(1, Cons(2, Cons(3, Nil))))
+Some(1) Some(2)
+1 Cons(2, Nil)
+3 Cons(1, Cons(2, Cons(3, Nil))) Cons(one, Cons(two, Cons(three, Nil)))
+Cons(1, Cons(2, Cons(3, Cons(4, Nil)))) Cons((1, one), Cons((2, TWO), Cons((3, three), Cons((4, four), Nil))))
+Cons(2, Cons(3, Cons(4, Nil))) Cons((2, TWO), Cons((3, three), Cons((4, four), Nil)))
+Cons(1, Cons(2, Nil)) Some(c)
+3 Cons(3, Cons(1, Cons(2, Nil)))
+Cons(3, Cons(1, Cons(2, Cons(4, Nil))))
+Cons(3, Cons(1, Cons(2, Cons(5, Nil)))) Cons(2, Nil) Cons(3, Cons(2, Nil))
+Cons(30, Cons(10, Cons(20, Nil))) Cons(3, Cons(2, Nil))
