@@ -522,6 +522,8 @@ class JvmBackendTest {
             def compose[A, B, C, E](f: (B) -> C @E, g: (A) -> B @E): (A) -> C @E =
               (value) => f(g(value))
 
+            def applyGeneric[A, E](f: (A) -> A @E, value: A): A @E = f(value)
+
             def main(): Unit @io = {
               let composed = compose(inc, twice)
               println("${'$'}{composed(3)}")
@@ -532,10 +534,19 @@ class JvmBackendTest {
                 tick() -> resume(())
               }
               println("${'$'}{mapped}")
+              let applyPure: ((Int) -> Int, Int) -> Int = applyGeneric
+              println("${'$'}{applyPure(inc, 3)}")
+              let applied = handle {
+                let applyTicked: ((Int) -> Int @tick, Int) -> Int @tick = applyGeneric
+                applyTicked(ticked, 4)
+              } with {
+                tick() -> resume(())
+              }
+              println("${'$'}{applied}")
             }
             """.trimIndent()
         assertBackendsAgree(source)
-        TestPlatform.assertOutput(TestPlatform.run(source), "7\n3\n")
+        TestPlatform.assertOutput(TestPlatform.run(source), "7\n3\n4\n5\n")
     }
 
     @Test
@@ -732,6 +743,63 @@ class JvmBackendTest {
             def main(): Unit @io = println("${'$'}{count(100000)}")
             """.trimIndent(),
         )
+    }
+
+    @Test
+    fun `keeps branch scopes and nested local tailrec captures sound`() {
+        val source = """
+            namespace demo
+
+            enum Box {
+              case BoxFull(value: Int)
+              case BoxEmpty
+            }
+
+            def parse(value: Int): Box = {
+              let sign = if (value < 0) -1 else 1
+              tailrec def loop(n: Int, acc: Int): Box =
+                if (n == 0) BoxFull(acc * sign)
+                else loop(n - 1, acc + n)
+              loop(3, 0)
+            }
+
+            def choose(pair: (Int, Int), flag: Bool): Int =
+              match (pair) {
+                case (left, right) ->
+                  if (flag) {
+                    let x = left + right
+                    let g = () => x
+                    g()
+                  } else {
+                    let y = left - right
+                    let h = () => y
+                    h()
+                  }
+              }
+
+            def branchNonTail(pair: (Int, Int), flag: Bool): Int =
+              match (pair) {
+                case (n, acc) ->
+                  if (n <= 0) acc
+                  else if (flag) {
+                    let x = n + acc
+                    let next = branchNonTail((n - 1, acc + 1), flag)
+                    next + x
+                  } else {
+                    let y = n - acc
+                    let next = branchNonTail((n - 1, acc + 1), flag)
+                    next + y
+                  }
+              }
+
+            def main(): Unit @io = {
+              println("${'$'}{parse(2)}")
+              println("${'$'}{choose((5, 2), true)} ${'$'}{choose((5, 2), false)}")
+              println("${'$'}{branchNonTail((3, 0), true)} ${'$'}{branchNonTail((3, 0), false)}")
+            }
+        """.trimIndent()
+        assertBackendsAgree(source)
+        TestPlatform.assertOutput(TestPlatform.run(source), "BoxFull(6)\n7 3\n12 6\n")
     }
 
     @Test

@@ -1226,15 +1226,24 @@ class CpsLowering(private val program: CoreProgram) {
     }
 
     private fun functionValue(function: CFunction, type: Type): Atom {
-        val params = function.params.map { CpsParam(it.name, it.type) }
-        val arguments = function.params.map { VarAtom(it.name, it.type) }
+        val expected = TypeOps.prune(type) as? dev.natsu.type.TFun
+        val compiledAbi = functionAbis.getValue(function.name)
+        val expectedAbi = expected?.let { AbiAnalysis.of(it.row) } ?: compiledAbi
+        val params = (expected?.params ?: function.params.map { it.type }).mapIndexed { index, paramType ->
+            CpsParam("p$index", paramType)
+        }
+        val arguments = params.mapIndexed { index, parameter ->
+            coerceArgument(VarAtom(parameter.name, parameter.type), function.params.getOrNull(index)?.type)
+        }
         val result = freshName()
-        val body = CallTerm(StaticCall(function.name, AbiAnalysis.of(function.row), function.resultType),
+        val expectedResult = expected?.result ?: function.resultType
+        val resultAtom = coerceResult(VarAtom(result, function.resultType), expectedResult, function.resultType)
+        val body = CallTerm(StaticCall(function.name, compiledAbi, function.resultType),
                             arguments,
-                            ContLam(result, ReturnTerm(VarAtom(result, function.resultType))),
+                            ContLam(result, ReturnTerm(resultAtom)),
                             function.span)
         return ClosureAtom(CpsClosure(freshName(),
-                                     functionAbis.getValue(function.name),
+                                     expectedAbi,
                                      params,
                                      body,
                                      type),

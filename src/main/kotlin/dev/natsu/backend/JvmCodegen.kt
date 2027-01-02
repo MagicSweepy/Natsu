@@ -1455,10 +1455,13 @@ class JvmCodegen(private val program: CpsProgram) {
         val end = Label()
         emitCondition(visitor, term.condition, context)
         visitor.jumpIf(Condition.EqZero, elseLabel)
+        val scope = context.snapshotScope()
         emitTerm(visitor, term.thenTerm, context, valueMode)
+        context.restoreScope(scope)
         if (valueMode) visitor.goto(end)
         visitor.markLabel(elseLabel)
         emitTerm(visitor, term.elseTerm, context, valueMode)
+        context.restoreScope(scope)
         if (valueMode) visitor.markLabel(end)
     }
 
@@ -1611,15 +1614,21 @@ class JvmCodegen(private val program: CpsProgram) {
             is LetTerm -> {
                 emitBoxed(visitor, term.atom, context)
                 visitor.store(context.allocate(term.name), TypeDescriptor.Object)
+                context.boxedNames.add(term.name)
+                context.primitiveSlots.remove(term.name)
+                context.primitiveKinds.remove(term.name)
                 emitCpsTerm(visitor, term.body, context)
             }
             is IfTerm -> {
                 val elseLabel = Label()
                 emitCondition(visitor, term.condition, context)
                 visitor.jumpIf(Condition.EqZero, elseLabel)
+                val scope = context.snapshotScope()
                 emitCpsTerm(visitor, term.thenTerm, context)
+                context.restoreScope(scope)
                 visitor.markLabel(elseLabel)
                 emitCpsTerm(visitor, term.elseTerm, context)
+                context.restoreScope(scope)
             }
             is MatchTerm -> emitCpsMatch(visitor, term, context)
             is CallTerm -> if (isSelfTailCall(term, context)) {
@@ -2303,6 +2312,9 @@ class JvmCodegen(private val program: CpsProgram) {
             is LetTerm -> {
                 emitBoxed(visitor, term.atom, context)
                 visitor.store(context.allocate(term.name), TypeDescriptor.Object)
+                context.boxedNames.add(term.name)
+                context.primitiveSlots.remove(term.name)
+                context.primitiveKinds.remove(term.name)
                 emitCpsValueTerm(visitor, term.body, context)
             }
             is IfTerm -> {
@@ -2310,10 +2322,13 @@ class JvmCodegen(private val program: CpsProgram) {
                 val end = Label()
                 emitCondition(visitor, term.condition, context)
                 visitor.jumpIf(Condition.EqZero, elseLabel)
+                val scope = context.snapshotScope()
                 emitCpsValueTerm(visitor, term.thenTerm, context)
+                context.restoreScope(scope)
                 visitor.goto(end)
                 visitor.markLabel(elseLabel)
                 emitCpsValueTerm(visitor, term.elseTerm, context)
+                context.restoreScope(scope)
                 visitor.markLabel(end)
             }
             is MatchTerm -> emitCpsValueMatch(visitor, term, context)
@@ -2346,6 +2361,7 @@ class JvmCodegen(private val program: CpsProgram) {
         val end = Label()
         term.branches.forEach { branch ->
             val next = Label()
+            val scope = context.snapshotScope()
             branch.pattern?.let { emitPattern(visitor, it, context, scrutinee, next) }
             branch.guard?.let { guard ->
                 emitCpsValueTerm(visitor, guard, context)
@@ -2355,6 +2371,7 @@ class JvmCodegen(private val program: CpsProgram) {
             emitCpsValueTerm(visitor, branch.body, context)
             visitor.goto(end)
             visitor.markLabel(next)
+            context.restoreScope(scope)
         }
         emitSpan(visitor, term.span, context.namespace)
         visitor.invokeStatic(Refs.noMatch)

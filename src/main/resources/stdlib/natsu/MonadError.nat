@@ -35,7 +35,7 @@ expose ResultMonadError[E]: MonadError[[X] =>> Result[X, E], E] {
     }
 }
 
-def toResult[A, E](action: () -> A @exn[E]): Result[A, E] @pure =
+def toResult[A, E, R](action: () -> A @(exn[E] | R)): Result[A, E] @R =
   catch { Success(action()) } with { error -> Failure(error) }
 
 def fromResult[A, E](value: Result[A, E]): A @exn[E] =
@@ -44,5 +44,5 @@ def fromResult[A, E](value: Result[A, E]): A @exn[E] =
     case Failure(error) -> throw error
   }
 
-def captureError[F[_], E, A](dict: MonadError[F, E], action: () -> F[A] @exn[E]): F[A] @pure =
+def captureError[F[_], E, A, R](dict: MonadError[F, E], action: () -> F[A] @(exn[E] | R)): F[A] @R =
   catch { action() } with { error -> dict.raise(error) }
