@@ -1,0 +1,47 @@
+namespace natsu.optics
+
+class IndexedGrate[I, S, T, A, B](private let optic: Grate[S, T, IndexedFocus[I, A], B]) { self =>
+  def grate(f: (((S) -> (I, A)) -> B)): T @pure = {
+    let function = f
+    optic.grate((getter: (S) -> IndexedFocus[I, A]) =>
+      function((source: S) => {
+        let pair = getter(source)
+        (pair.index, pair.value)
+      }))
+  }
+
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def set(value: B, source: S): T @pure = optic.set(value, source)
+
+  def andThen[A1, B1](other: Iso[A, B, A1, B1]): IndexedGrate[I, S, T, A1, B1] = {
+    let outer = self
+    IndexedGrate(grateOf((h: (((S) -> IndexedFocus[I, A1]) -> B1)) =>
+      outer.grate((getter: (S) -> (I, A)) =>
+        other.to(h((source: S) => {
+          let pair = getter(source)
+          IndexedFocus(pair.0, other.from(pair.1))
+        })))))
+  }
+
+  def andThenI[J, A1, B1](other: IndexedIso[J, A, B, A1, B1]): IndexedGrate[(I, J), S, T, A1, B1] = {
+    let outer = self
+    IndexedGrate(grateOf((h: (((S) -> IndexedFocus[(I, J), A1]) -> B1)) =>
+      outer.grate((getter: (S) -> (I, A)) =>
+        other.to(h((source: S) => {
+          let pair = getter(source)
+          let inner = other.getI(pair.1)
+          IndexedFocus((pair.0, inner.0), inner.1)
+        })))))
+  }
+}
+
+def indexedGrateOf[I, S, T, A, B](index: (S) -> I,
+                                  grate: Grate[S, T, A, B]): IndexedGrate[I, S, T, A, B] @pure =
+  IndexedGrate(grateOf((h: (((S) -> IndexedFocus[I, A]) -> B)) =>
+    grate.grate((getter: (S) -> A) =>
+      h((source: S) => IndexedFocus(index(source), getter(source))))))

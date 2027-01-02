@@ -1,0 +1,114 @@
+namespace app
+
+using natsu.{Either, FunctionP, FunctionPBicartesian, Identity, IdentityApplicative, IntShow, Left, None, Option, OptionApplicative, OptionShow, Right, Show, Some, StringShow}
+using natsu.optics.{Iso, Lens, Optic, Prism, VIso, VLens, VPrism, isoOf, lensOf, prismOf, vIsoOf, vLensOf, vPrismOf}
+
+class Address(let city: String)
+class Person(let name: String, let address: Address)
+class Box[A](let value: A)
+
+enum Value {
+  case Num(value: Int)
+  case Text(value: String)
+}
+
+expose ValueShow: Show[Value] {
+  override def show(value: Value): String @pure =
+    match (value) {
+      case Num(item) -> "Num(" + IntShow.show(item) + ")"
+      case Text(item) -> "Text(" + item + ")"
+    }
+}
+
+def optionBoxText(value: Option[Box[String]]): String @pure =
+  match (value) {
+    case Some(box) -> box.value
+    case None -> "none"
+  }
+
+def optionPersonText(value: Option[Person]): String @pure =
+  match (value) {
+    case Some(item) -> item.name
+    case None -> "none"
+  }
+
+def lensChecks(): Unit @io = {
+  let person = Person("Natsu", Address("Kyoto"))
+  let nameLens: Lens[Person, Person, String, String] =
+    lensOf((p: Person) => p.name, (name: String, p: Person) => Person(name, p.address))
+  let addressLens: Lens[Person, Person, Address, Address] =
+    lensOf((p: Person) => p.address, (address: Address, p: Person) => Person(p.name, address))
+  let cityLens: Lens[Address, Address, String, String] =
+    lensOf((a: Address) => a.city, (city: String, a: Address) => Address(city))
+  println("${nameLens.get(person)} ${nameLens.set("Momo", person).name} ${nameLens.modify((value) => value + "!", person).name}")
+  let changed = nameLens.eval(FunctionPBicartesian, FunctionP((value: String) => value + "?")).run(person)
+  println("${changed.name}")
+  let updated: Person = nameLens.toVOptic().modifyF(IdentityApplicative, (value: String) => Identity(value + "*"), person).get()
+  println("${updated.name}")
+  let composed = addressLens.andThen(cityLens)
+  let moved = composed.eval(FunctionPBicartesian, FunctionP((value: String) => value + "!")).run(person)
+  println("${moved.address.city}")
+  let movedVL: Person = addressLens.toVOptic().andThen(cityLens.toVOptic()).modifyF(IdentityApplicative, (value: String) => Identity(value + "!"), person).get()
+  println("${movedVL.address.city}")
+  let roundTrip = nameLens.toVOptic().toOptic()
+  println("${roundTrip.get(person)} ${roundTrip.set("Koko", person).name}")
+  let maybePerson: Option[Person] = nameLens.toVOptic().modifyF(OptionApplicative, (value: String) => if (value == "Natsu") Some("Natsu!") else None, person)
+  println("${optionPersonText(maybePerson)}")
+}
+
+def typeChangingChecks(): Unit @io = {
+  let box = Box(3)
+  let boxLens: Lens[Box[Int], Box[String], Int, String] =
+    lensOf((value: Box[Int]) => value.value, (value: String, ignored: Box[Int]) => Box(value))
+  let changed = boxLens.set("x", box)
+  let mapped = boxLens.eval(FunctionPBicartesian, FunctionP((value: Int) => "v" + IntShow.show(value))).run(box)
+  println("${changed.value} ${mapped.value}")
+  let maybeBox: Option[Box[String]] = boxLens.toVOptic().modifyF(OptionApplicative, (value: Int) => if (value > 0) Some("v" + IntShow.show(value)) else None, box)
+  println("${optionBoxText(maybeBox)}")
+  let vLens: VLens[Box[Int], Box[String], Int, String] =
+    vLensOf((value: Box[Int]) => value.value, (value: String, ignored: Box[Int]) => Box(value))
+  println("${vLens.set("y", box).value} ${vLens.toOptic().set("z", box).value}")
+}
+
+def prismChecks(): Unit @io = {
+  let numberPrism: Prism[Value, Value, Int, Int] =
+    prismOf((value: Value) => match (value) {
+      case Num(number) -> Right(number)
+      case Text(text) -> Left(value)
+    }, (number: Int) => Num(number))
+  println("${numberPrism.preview(Num(3))} ${numberPrism.preview(Text("x"))} ${numberPrism.matches(Num(3))} ${numberPrism.matches(Text("x"))}")
+  println("${ValueShow.show(numberPrism.set(9, Num(3)))} ${ValueShow.show(numberPrism.set(9, Text("x")))}")
+  println("${ValueShow.show(numberPrism.modify((value) => value * 2, Num(4)))} ${ValueShow.show(numberPrism.modify((value) => value * 2, Text("x")))}")
+  let doubled = numberPrism.eval(FunctionPBicartesian, FunctionP((value: Int) => value * 2)).run(Num(5))
+  println("${ValueShow.show(doubled)}")
+  let maybeValue: Option[Value] = numberPrism.toVOptic().modifyF(OptionApplicative, (value: Int) => if (value > 0) Some(value * 3) else None, Num(2))
+  println("${OptionShow(ValueShow).show(maybeValue)}")
+  let roundTrip = numberPrism.toVOptic().toOptic()
+  println("${ValueShow.show(roundTrip.modify((value) => value + 1, Num(7)))}")
+  let vPrism: VPrism[Value, Value, Int, Int] =
+    vPrismOf((value: Value) => match (value) {
+      case Num(number) -> Right(number)
+      case Text(text) -> Left(value)
+    }, (number: Int) => Num(number))
+  println("${ValueShow.show(vPrism.modify((value) => value + 2, Num(5)))}")
+}
+
+def isoChecks(): Unit @io = {
+  let swapIso: Iso[(Int, String), (Int, String), (String, Int), (String, Int)] =
+    isoOf((pair: (Int, String)) => (pair.1, pair.0), (pair: (String, Int)) => (pair.1, pair.0))
+  println("${swapIso.from((1, "a"))} ${swapIso.to(("b", 2))}")
+  let changed: (Int, String) = swapIso.toVOptic().modifyF(IdentityApplicative, (pair: (String, Int)) => Identity((pair.0 + "!", pair.1)), (1, "a")).get()
+  println("${changed}")
+  let roundTrip = swapIso.toVOptic().toOptic()
+  println("${roundTrip.from((2, "c"))} ${roundTrip.to(("d", 3))}")
+  let vIso: VIso[(Int, String), (Int, String), (String, Int), (String, Int)] =
+    vIsoOf((pair: (Int, String)) => (pair.1, pair.0), (pair: (String, Int)) => (pair.1, pair.0))
+  println("${vIso.from((4, "e"))} ${vIso.to(("f", 5))}")
+}
+
+def main(): Unit @io = {
+  lensChecks()
+  typeChangingChecks()
+  prismChecks()
+  isoChecks()
+}

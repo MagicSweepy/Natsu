@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Applicative, Eq, Foldable, Functor, Hash, Monad, Monoid, None, Option, Some, Traversable}
+using natsu.{Applicative, Eq, Foldable, Functor, Hash, Monad, Monoid, None, Option, Show, Some, Traversable}
 
 enum List[A] :: Seq[A] { self =>
   case Nil
@@ -138,6 +138,14 @@ enum List[A] :: Seq[A] { self =>
 
   override def toList(): List[A] @pure = self
 
+  override def joinToString(elementShow: Show[A], separator: String): String @pure =
+    match (self) {
+      case Nil -> ""
+      case Cons(value, rest) ->
+        if (rest.isEmpty()) elementShow.show(value)
+        else elementShow.show(value) + separator + rest.joinToString(elementShow, separator)
+    }
+
   override def asSequence(): Sequence[A] @pure = Sequence.fromList(self)
 }
 
@@ -167,6 +175,16 @@ class ListEq[A](private let element: Eq[A]) :: Eq[List[A]] {
 class ListHash[A](private let element: Hash[A]) :: Hash[List[A]] {
   override def same(left: List[A], right: List[A]): Bool @pure = listSame(element, left, right)
   override def hash(value: List[A]): Int @pure = listHashValue(element, value)
+}
+
+class ListShow[A](private let element: Show[A]) :: Show[List[A]] {
+  private def render(values: List[A]): String @pure =
+    match (values) {
+      case Nil -> "Nil"
+      case Cons(value, rest) -> "Cons(" + element.show(value) + ", " + render(rest) + ")"
+    }
+
+  override def show(value: List[A]): String @pure = render(value)
 }
 
 object ListFunctor :: Functor[List] {

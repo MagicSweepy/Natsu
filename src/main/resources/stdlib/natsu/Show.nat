@@ -1,0 +1,47 @@
+namespace natsu
+
+trait Show[A] {
+  def show(value: A): String @pure
+}
+
+expose ByteShow: Show[Byte] {
+  override def show(value: Byte): String @pure = "${value}"
+}
+
+expose ShortShow: Show[Short] {
+  override def show(value: Short): String @pure = "${value}"
+}
+
+expose IntShow: Show[Int] {
+  override def show(value: Int): String @pure = "${value}"
+}
+
+expose LongShow: Show[Long] {
+  override def show(value: Long): String @pure = "${value}"
+}
+
+expose FloatShow: Show[Float] {
+  override def show(value: Float): String @pure = "${value}"
+}
+
+expose DoubleShow: Show[Double] {
+  override def show(value: Double): String @pure = "${value}"
+}
+
+expose CharShow: Show[Char] {
+  override def show(value: Char): String @pure = "${value}"
+}
+
+expose BoolShow: Show[Bool] {
+  override def show(value: Bool): String @pure = "${value}"
+}
+
+expose StringShow: Show[String] {
+  override def show(value: String): String @pure = value
+}
+
+expose UnitShow: Show[Unit] {
+  override def show(value: Unit): String @pure = "()"
+}
+
+def showWith[A](dict: Show[A], value: A): String @pure = dict.show(value)

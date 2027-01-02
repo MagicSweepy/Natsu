@@ -1,0 +1,20 @@
+namespace natsu.optics
+
+using natsu.Applicative
+
+trait VOptic[S, T, A, B] {
+  def modifyF[F[_], E](app: Applicative[F], f: (A) -> F[B] @E, source: S): F[T] @E
+
+  def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1]
+}
+
+class ComposedVOptic[S, T, A, B, A1, B1](private let first: VOptic[S, T, A, B],
+                                         private let second: VOptic[A, B, A1, B1]) :: VOptic[S, T, A1, B1] { self =>
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A1) -> F[B1] @E,
+                                source: S): F[T] @E =
+    first.modifyF(app, (value: A) => second.modifyF(app, f, value), source)
+
+  override def andThen[A2, B2](other: VOptic[A1, B1, A2, B2]): VOptic[S, T, A2, B2] =
+    ComposedVOptic(self, other)
+}

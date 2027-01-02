@@ -1,0 +1,82 @@
+namespace natsu.optics
+
+using natsu.{BoolOrMonoid, IntAddMonoid, Monoid, None, Option, OptionMonoid, Some}
+using natsu.collection.{List, ListMonoid, listOf}
+
+class IndexedGetter[I, S, A](private let getter: Getter[S, IndexedFocus[I, A]]) { self =>
+  def getI(source: S): (I, A) @pure = {
+    let pair = getter.get(source)
+    (pair.index, pair.value)
+  }
+
+  def get(source: S): A @pure = {
+    let pair = getter.get(source)
+    pair.value
+  }
+
+  def index(source: S): I @pure = {
+    let pair = getter.get(source)
+    pair.index
+  }
+
+  def foldMap[M](monoid: Monoid[M], f: (I, A) -> M @pure, source: S): M @pure =
+    getter.foldMap(monoid,
+                   (pair: IndexedFocus[I, A]) => f(pair.index, pair.value),
+                   source)
+
+  def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf(value), source)
+
+  def toList(source: S): List[(I, A)] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf((index, value)), source)
+
+  def preview(source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid, (index: I, value: A) => Some((index, value)), source)
+
+  def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (index: I, value: A) => 1, source)
+
+  def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  def contains(p: (I, A) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (index: I, value: A) => p(index, value), source)
+
+  def find(p: (I, A) -> Bool @pure, source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid,
+            (index: I, value: A) => if (p(index, value)) Some((index, value)) else None,
+            source)
+
+  def matches(source: S): Bool @pure = true
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(getter)
+
+  def toIndexedAffineFold(): IndexedAffineFold[I, S, A] @pure =
+    IndexedAffineFold(getter)
+
+  def andThen[A1](other: Getter[A, A1]): IndexedGetter[I, S, A1] = {
+    let outer = self
+    IndexedGetter(getterOf((source: S) => {
+      let pair = outer.getI(source)
+      IndexedFocus(pair.0, other.get(pair.1))
+    }))
+  }
+
+  def andThenI[J, A1](other: IndexedGetter[J, A, A1]): IndexedGetter[(I, J), S, A1] = {
+    let outer = self
+    IndexedGetter(getterOf((source: S) => {
+      let pair = outer.getI(source)
+      let inner = other.getI(pair.1)
+      IndexedFocus((pair.0, inner.0), inner.1)
+    }))
+  }
+}
+
+def indexedGetterOf[I, S, A](index: (S) -> I,
+                             get: (S) -> A): IndexedGetter[I, S, A] @pure =
+  IndexedGetter(getterOf((source: S) => IndexedFocus(index(source), get(source))))
+
+def indexedGetterOfGetter[I, S, A](index: (S) -> I,
+                                   getter: Getter[S, A]): IndexedGetter[I, S, A] @pure =
+  indexedGetterOf(index, (source: S) => getter.get(source))

@@ -129,3 +129,24 @@ class OptionHash[A](private let element: Hash[A]) :: Hash[Option[A]] {
       case None -> 0
     }
 }
+
+class OptionShow[A](private let element: Show[A]) :: Show[Option[A]] {
+  override def show(value: Option[A]): String @pure =
+    match (value) {
+      case Some(item) -> "Some(" + element.show(item) + ")"
+      case None -> "None"
+    }
+}
+
+expose OptionMonoid[A]: Monoid[Option[A]] {
+  override def combine(left: Option[A], right: Option[A]): Option[A] @pure =
+    match (left) {
+      case Some(value) -> Some(value)
+      case None -> right
+    }
+
+  override def empty(): Option[A] @pure = None
+
+  def combineAll[F[_]](values: F[Option[A]], folder: Foldable[F]): Option[A] @pure =
+    folder.foldLeft(values, None, (acc, item) => acc.orElse(item))
+}

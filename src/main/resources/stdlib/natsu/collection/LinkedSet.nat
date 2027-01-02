@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Hash}
+using natsu.{Hash, Show}
 
 class LinkedSet[A](private let elementHash: Hash[A],
                    private let underlying: LinkedMap[A, Unit]) { self =>
@@ -62,4 +62,16 @@ object LinkedSet {
     let initial: LinkedSet[A] = LinkedSet(hash, LinkedMap.empty(hash))
     values.foldLeft(initial, (acc, value) => acc.add(value))
   }
+}
+
+class LinkedSetShow[A](private let element: Show[A]) :: Show[LinkedSet[A]] {
+  private def render(values: List[A]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(value, Nil) -> element.show(value)
+      case Cons(value, rest) -> element.show(value) + ", " + render(rest)
+    }
+
+  override def show(value: LinkedSet[A]): String @pure =
+    "LinkedSet(" + render(value.toList()) + ")"
 }

@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{None, Option, Ord, Some}
+using natsu.{None, Option, Ord, Show, Some}
 
 private enum HeapNode[A] {
   case HeapEmpty
@@ -129,4 +129,16 @@ object Heap {
     let initial: Heap[A] = Heap(order, HeapEmpty, 0)
     values.foldLeft(initial, (acc, value) => acc.insert(value))
   }
+}
+
+class HeapShow[A](private let element: Show[A]) :: Show[Heap[A]] {
+  private def render(values: List[A]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(value, Nil) -> element.show(value)
+      case Cons(value, rest) -> element.show(value) + ", " + render(rest)
+    }
+
+  override def show(value: Heap[A]): String @pure =
+    "Heap(" + render(value.toList()) + ")"
 }

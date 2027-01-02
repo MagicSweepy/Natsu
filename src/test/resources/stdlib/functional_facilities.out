@@ -1,0 +1,13 @@
+Left(8)
+Right(ok!)
+Left(bad) Right(1)
+Some(Right(3))
+Identity(3) Identity(6) Identity(7)
+17 Some(Identity(8))
+4
+3 0
+5
+8 31 62
+(5, a) (a, 5)
+Left(4) Right(x)
+Left(x) Right(4)

@@ -1,0 +1,36 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Const, ConstApplicative, Identity, IdentityApplicative, Monoid, Option, OptionMonoid, Bicartesian, Some, Wander}
+using natsu.collection.{List, ListMonoid, listOf}
+
+class Traversal[S, T, A, B](private let wander: Wander[S, T, A, B]) :: Optic[S, T, A, B], Wander[S, T, A, B] { self =>
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure =
+    prof.wander(wander, pab)
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: S): F[T] @E =
+    wander.modifyF(app, f, source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    wander.modifyF(IdentityApplicative, (value: A) => Identity(f(value)), source).get()
+
+  def set(value: B, source: S): T @pure =
+    modify((item: A) => value, source)
+
+  def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure = {
+    let app: Applicative[[X] =>> Const[M, X]] = ConstApplicative(monoid)
+    wander.modifyF(app, (value: A) => Const(f(value)), source).getConst()
+  }
+
+  def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (value: A) => listOf(value), source)
+
+  def preview(source: S): Option[A] @pure =
+    foldMap(OptionMonoid, (value: A) => Some(value), source)
+
+  def toVTraversal(): VTraversal[S, T, A, B] @pure = VTraversal(wander)
+}

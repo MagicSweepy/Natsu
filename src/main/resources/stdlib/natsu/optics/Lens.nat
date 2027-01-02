@@ -1,0 +1,58 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Bicartesian}
+
+trait Lens[S, T, A, B] :: Optic[S, T, A, B] {
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1]
+
+  def get(source: S): A @pure
+  def set(value: B, source: S): T @pure
+  def modify(f: (A) -> B @pure, source: S): T @pure
+  def toVOptic(): VLens[S, T, A, B] @pure
+}
+
+class LensOf[S, T, A, B](private let getter: (S) -> A,
+                          private let setter: (B, S) -> T) :: Lens[S, T, A, B] { self =>
+  override def get(source: S): A @pure = {
+    let function = getter
+    function(source)
+  }
+
+  override def set(value: B, source: S): T @pure = {
+    let function = setter
+    function(value, source)
+  }
+
+  override def modify(f: (A) -> B @pure, source: S): T @pure =
+    set(f(get(source)), source)
+
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure = {
+    let paired = prof.first(pab)
+    prof.dimap(paired, (source: S) => (get(source), source), (pair: (B, S)) => set(pair.0, pair.1))
+  }
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+
+  override def toVOptic(): VLens[S, T, A, B] @pure = LensAsVLens(self)
+}
+
+def lensOf[S, T, A, B](getter: (S) -> A, setter: (B, S) -> T): Lens[S, T, A, B] @pure =
+  LensOf(getter, setter)
+
+class LensAsVLens[S, T, A, B](private let lens: Lens[S, T, A, B]) :: VLens[S, T, A, B] { self =>
+  override def get(source: S): A @pure = lens.get(source)
+  override def set(value: B, source: S): T @pure = lens.set(value, source)
+  override def modify(f: (A) -> B @pure, source: S): T @pure = lens.modify(f, source)
+
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: S): F[T] @E =
+    app.map(f(get(source)), (value: B) => set(value, source))
+
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1] =
+    ComposedVOptic(self, other)
+
+  override def toOptic(): Lens[S, T, A, B] @pure = lens
+}

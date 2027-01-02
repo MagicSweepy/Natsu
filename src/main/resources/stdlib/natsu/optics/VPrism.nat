@@ -1,0 +1,94 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Either, Left, None, Option, Bicartesian, Right, Some}
+
+trait VPrism[S, T, A, B] :: VOptic[S, T, A, B] {
+  override def modifyF[F[_], E](app: Applicative[F], f: (A) -> F[B] @E, source: S): F[T] @E
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1]
+
+  def select(source: S): Either[T, A] @pure
+  def build(value: B): T @pure
+  def preview(source: S): Option[A] @pure
+  def matches(source: S): Bool @pure
+  def set(value: B, source: S): T @pure
+  def modify(f: (A) -> B @pure, source: S): T @pure
+  def toOptic(): Prism[S, T, A, B] @pure
+}
+
+class VPrismOf[S, T, A, B](private let selector: (S) -> Either[T, A],
+                            private let builder: (B) -> T) :: VPrism[S, T, A, B] { self =>
+  override def select(source: S): Either[T, A] @pure = {
+    let function = selector
+    function(source)
+  }
+
+  override def build(value: B): T @pure = {
+    let function = builder
+    function(value)
+  }
+
+  override def preview(source: S): Option[A] @pure =
+    match (select(source)) {
+      case Left(value) -> None
+      case Right(value) -> Some(value)
+    }
+
+  override def matches(source: S): Bool @pure =
+    match (select(source)) {
+      case Left(value) -> false
+      case Right(value) -> true
+    }
+
+  override def set(value: B, source: S): T @pure =
+    match (select(source)) {
+      case Left(residual) -> residual
+      case Right(focus) -> build(value)
+    }
+
+  override def modify(f: (A) -> B @pure, source: S): T @pure =
+    match (select(source)) {
+      case Left(residual) -> residual
+      case Right(focus) -> build(f(focus))
+    }
+
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: S): F[T] @E =
+    match (select(source)) {
+      case Left(residual) -> app.of(residual)
+      case Right(focus) -> app.map(f(focus), (value: B) => build(value))
+    }
+
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1] =
+    ComposedVOptic(self, other)
+
+  override def toOptic(): Prism[S, T, A, B] @pure = VPrismAsPrism(self)
+}
+
+def vPrismOf[S, T, A, B](selector: (S) -> Either[T, A], builder: (B) -> T): VPrism[S, T, A, B] @pure =
+  VPrismOf(selector, builder)
+
+class VPrismAsPrism[S, T, A, B](private let prism: VPrism[S, T, A, B]) :: Prism[S, T, A, B] { self =>
+  override def select(source: S): Either[T, A] @pure = prism.select(source)
+  override def build(value: B): T @pure = prism.build(value)
+
+  override def preview(source: S): Option[A] @pure = prism.preview(source)
+  override def matches(source: S): Bool @pure = prism.matches(source)
+  override def set(value: B, source: S): T @pure = prism.set(value, source)
+  override def modify(f: (A) -> B @pure, source: S): T @pure = prism.modify(f, source)
+
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure = {
+    let choice = prof.right(pab)
+    prof.dimap(choice,
+               (source: S) => select(source),
+               (value: Either[T, B]) => match (value) {
+                 case Left(residual) -> residual
+                 case Right(item) -> build(item)
+               })
+  }
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+
+  override def toVOptic(): VPrism[S, T, A, B] @pure = prism
+}

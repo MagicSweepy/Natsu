@@ -1,0 +1,29 @@
+namespace natsu.optics
+
+class IndexedSetter[I, S, T, A, B](private let setter: Setter[S, T, IndexedFocus[I, A], B]) { self =>
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    setter.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    setter.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def set(value: B, source: S): T @pure = setter.set(value, source)
+
+  def andThen[A1, B1](other: Setter[A, B, A1, B1]): IndexedSetter[I, S, T, A1, B1] = {
+    let outer = self
+    IndexedSetter(setterOfModifier(
+      (f: (IndexedFocus[I, A1]) -> B1, source: S) =>
+        outer.setter.modify((pair: IndexedFocus[I, A]) =>
+          other.modify((a1: A1) => f(IndexedFocus(pair.index, a1)), pair.value),
+          source)))
+  }
+
+  def andThenI[J, A1, B1](other: IndexedSetter[J, A, B, A1, B1]): IndexedSetter[(I, J), S, T, A1, B1] = {
+    let outer = self
+    IndexedSetter(setterOfModifier(
+      (f: (IndexedFocus[(I, J), A1]) -> B1, source: S) =>
+        outer.setter.modify((pair: IndexedFocus[I, A]) =>
+          other.modifyI((j: J, a1: A1) => f(IndexedFocus((pair.index, j), a1)), pair.value),
+          source)))
+  }
+}

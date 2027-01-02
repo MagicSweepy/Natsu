@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Hash, None, Option, Some}
+using natsu.{Hash, None, Option, Show, Some}
 
 private def linkedEntries[K, V](order: List[K], values: Map[K, V]): List[(K, V)] @pure = {
   tailrec def loop(keys: List[K], acc: List[(K, V)]): List[(K, V)] =
@@ -82,4 +82,18 @@ object LinkedMap {
     let initial: LinkedMap[K, V] = LinkedMap.empty(hash)
     entries.foldLeft(initial, (acc, entry) => acc.put(entry.0, entry.1))
   }
+}
+
+class LinkedMapShow[K, V](private let keyShow: Show[K],
+                          private let valueShow: Show[V]) :: Show[LinkedMap[K, V]] {
+  private def renderEntries(values: List[(K, V)]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(entry, Nil) ->
+        "(" + keyShow.show(entry.0) + ", " + valueShow.show(entry.1) + ")"
+      case Cons(entry, rest) -> "(" + keyShow.show(entry.0) + ", " + valueShow.show(entry.1) + "), " + renderEntries(rest)
+    }
+
+  override def show(value: LinkedMap[K, V]): String @pure =
+    "LinkedMap(" + renderEntries(value.entries()) + ")"
 }

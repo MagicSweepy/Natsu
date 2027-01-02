@@ -1,0 +1,39 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Wander}
+using natsu.collection.{Cons, List, ListTraversable, Nil, Sequence}
+
+private class SequenceWander[A, B] :: Wander[Sequence[A], Sequence[B], A, B] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: Sequence[A]): F[Sequence[B]] @E =
+    app.map(ListTraversable.traverse(app, source.toList(), f), (values) => Sequence.fromList(values))
+}
+
+def sequenceTraversal[A, B](): Traversal[Sequence[A], Sequence[B], A, B] @pure =
+  Traversal(SequenceWander())
+
+def vSequenceTraversal[A, B](): VTraversal[Sequence[A], Sequence[B], A, B] @pure =
+  VTraversal(SequenceWander())
+
+private def sequenceIndexedPairs[A](source: Sequence[A]): List[(Int, A)] @pure = {
+  tailrec def loop(values: List[A], index: Int, acc: List[(Int, A)]): List[(Int, A)] =
+    match (values) {
+      case Nil -> acc.reverse()
+      case Cons(value, rest) -> loop(rest, index + 1, Cons((index, value), acc))
+    }
+  loop(source.toList(), 0, Nil)
+}
+
+private class SequenceIndexedWander[A, B] :: Wander[Sequence[A], Sequence[B], IndexedFocus[Int, A], B] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (IndexedFocus[Int, A]) -> F[B] @E,
+                                source: Sequence[A]): F[Sequence[B]] @E =
+    app.map(ListTraversable.traverse(app,
+                                     sequenceIndexedPairs(source),
+                                     (pair: (Int, A)) => f(IndexedFocus(pair.0, pair.1))),
+            (values: List[B]) => Sequence.fromList(values))
+}
+
+def indexedSequenceTraversal[A, B](): IndexedTraversal[Int, Sequence[A], Sequence[B], A, B] @pure =
+  IndexedTraversal(Traversal(SequenceIndexedWander()))

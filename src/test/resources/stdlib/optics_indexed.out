@@ -1,0 +1,13 @@
+(0, Natsu) Natsu 0 Momo Natsu0
+(0, Natsu) ((0, 1), Natsu) Natsu01
+(0, Natsu) Natsu! ((0, 1), Natsu)
+Momo Natsu0 Momo Momo
+Cons((0, 10), Cons((1, 20), Cons((2, 30), Nil))) Cons(10, Cons(20, Cons(30, Nil))) Some((0, 10)) 3
+Cons(10, Cons(120, Cons(230, Nil))) None
+Cons((0, 10), Cons((1, 20), Nil)) Cons(((0, 0), 10), Cons(((1, 0), 20), Nil))
+Cons((0, 1), Cons((1, 2), Cons((2, 3), Nil))) Cons(1, Cons(12, Cons(23, Nil)))
+Cons(1, Cons(2, Cons(3, Nil))) Cons((0, 1), Cons((1, 2), Cons((2, 3), Nil))) Some((0, 1)) 3 true Some((2, 3))
+Cons((0, 4), Cons((1, 5), Nil)) Cons(((0, 0), 4), Cons(((1, 0), 5), Nil))
+Right((0, 3)) Some((0, 3)) false Num(3)
+Some((0, 4)) Some(((0, 0), 4)) None
+Some((0, 4)) Some(((0, 0), 4))

@@ -1,0 +1,43 @@
+namespace natsu.optics
+
+using natsu.{Monoid, None, Option, Some}
+using natsu.collection.{List, listOf}
+
+class Getter[S, A](private let getter: (S) -> A) :: AffineFold[S, A] { self =>
+  def get(source: S): A @pure = {
+    let function = getter
+    function(source)
+  }
+
+  override def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure =
+    f(get(source))
+
+  override def getAll(source: S): List[A] @pure = listOf(get(source))
+
+  override def preview(source: S): Option[A] @pure = Some(get(source))
+
+  override def length(source: S): Int @pure = 1
+
+  override def isEmpty(source: S): Bool @pure = false
+
+  override def contains(p: (A) -> Bool @pure, source: S): Bool @pure = p(get(source))
+
+  override def find(p: (A) -> Bool @pure, source: S): Option[A] @pure =
+    if (p(get(source))) Some(get(source)) else None
+
+  override def matches(source: S): Bool @pure = true
+
+  def andThen[A1](other: Getter[A, A1]): Getter[S, A1] = {
+    let outer = self
+    Getter((source: S) => other.get(outer.get(source)))
+  }
+}
+
+def getterOf[S, A](getter: (S) -> A): Getter[S, A] @pure =
+  Getter(getter)
+
+def lensGetter[S, T, A, B](lens: Lens[S, T, A, B]): Getter[S, A] @pure =
+  getterOf((source: S) => lens.get(source))
+
+def isoGetter[S, T, A, B](iso: Iso[S, T, A, B]): Getter[S, A] @pure =
+  getterOf((source: S) => iso.get(source))

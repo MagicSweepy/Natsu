@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Applicative, Foldable, Functor, Monad, Option, Traversable}
+using natsu.{Applicative, Foldable, Functor, Monad, Option, Show, Traversable}
 
 trait Seq[A] {
   def isEmpty(): Bool @pure
@@ -24,6 +24,7 @@ trait Seq[A] {
   def reverse(): Seq[A] @pure
   def iterator(): Iterator[A] @pure
   def toList(): List[A] @pure
+  def joinToString(elementShow: Show[A], separator: String): String @pure
   def asSequence(): Sequence[A] @pure
 }
 
@@ -71,4 +72,8 @@ object SeqTraversable :: Traversable[Seq] {
       let result: Seq[B] = values
       result
     })
+}
+
+class SeqShow[A](private let element: Show[A]) :: Show[Seq[A]] {
+  override def show(value: Seq[A]): String @pure = ListShow(element).show(value.toList())
 }

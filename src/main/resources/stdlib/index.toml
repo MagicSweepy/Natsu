@@ -8,11 +8,16 @@ namespace = "natsu"
 files = [
   "natsu/Applicative.nat",
   "natsu/Bifunctor.nat",
+  "natsu/Cocartesian.nat",
+  "natsu/Const.nat",
+  "natsu/Either.nat",
   "natsu/Eq.nat",
   "natsu/Foldable.nat",
   "natsu/Function.nat",
+  "natsu/FunctionP.nat",
   "natsu/Functor.nat",
   "natsu/Hash.nat",
+  "natsu/Identity.nat",
   "natsu/Monad.nat",
   "natsu/MonadError.nat",
   "natsu/Monoid.nat",
@@ -20,10 +25,16 @@ files = [
   "natsu/Option.nat",
   "natsu/Ord.nat",
   "natsu/Ordering.nat",
+  "natsu/Bicartesian.nat",
+  "natsu/Closed.nat",
+  "natsu/Profunctor.nat",
   "natsu/Result.nat",
   "natsu/Semigroup.nat",
+  "natsu/Show.nat",
+  "natsu/Cartesian.nat",
   "natsu/Traversable.nat",
   "natsu/Tuple.nat",
+  "natsu/Wander.nat",
 ]
 
 [[modules]]
@@ -46,6 +57,42 @@ namespace = "natsu.core"
 prelude = true
 files = [
   "natsu/core/Primitive.nat",
+]
+
+[[modules]]
+namespace = "natsu.optics"
+files = [
+  "natsu/optics/Optic.nat",
+  "natsu/optics/Lens.nat",
+  "natsu/optics/Iso.nat",
+  "natsu/optics/Prism.nat",
+  "natsu/optics/VOptic.nat",
+  "natsu/optics/VLens.nat",
+  "natsu/optics/VIso.nat",
+  "natsu/optics/VPrism.nat",
+  "natsu/optics/Traversal.nat",
+  "natsu/optics/VTraversal.nat",
+  "natsu/optics/AffineTraversal.nat",
+  "natsu/optics/VAffineTraversal.nat",
+  "natsu/optics/Fold.nat",
+  "natsu/optics/AffineFold.nat",
+  "natsu/optics/Getter.nat",
+  "natsu/optics/Setter.nat",
+  "natsu/optics/Review.nat",
+  "natsu/optics/Grate.nat",
+  "natsu/optics/IndexedFocus.nat",
+  "natsu/optics/IndexedLens.nat",
+  "natsu/optics/IndexedTraversal.nat",
+  "natsu/optics/IndexedGetter.nat",
+  "natsu/optics/IndexedSetter.nat",
+  "natsu/optics/IndexedAffineTraversal.nat",
+  "natsu/optics/IndexedFold.nat",
+  "natsu/optics/IndexedAffineFold.nat",
+  "natsu/optics/IndexedIso.nat",
+  "natsu/optics/IndexedPrism.nat",
+  "natsu/optics/IndexedGrate.nat",
+  "natsu/optics/ListTraversal.nat",
+  "natsu/optics/SequenceTraversal.nat",
 ]
 
 [[modules]]

@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Applicative, Failure, Hash, None, Option, Ord, Result, Some, Success}
+using natsu.{Applicative, Failure, Hash, None, Option, Ord, Result, Show, Some, Success}
 
 class Sequence[A](private let step: () -> Option[(A, Sequence[A])] @pure) { self =>
   def next(): Option[(A, Sequence[A])] @pure = {
@@ -267,6 +267,9 @@ class Sequence[A](private let step: () -> Option[(A, Sequence[A])] @pure) { self
 
   def toSeq(): Seq[A] @pure = self.toList()
 
+  def joinToString(elementShow: Show[A], separator: String): String @pure =
+    self.toList().joinToString(elementShow, separator)
+
   def toIterator(): Iterator[A] @pure = self.toList().iterator()
 
   def toSet(hash: Hash[A]): Set[A] @pure = Set.fromList(hash, self.toList())
@@ -303,6 +306,11 @@ private def sortValues[A](order: Ord[A], values: List[A]): List[A] @pure =
 object SequenceFoldable :: Foldable[Sequence] {
   override def foldLeft[A, B, E](fa: Sequence[A], init: B, f: (B, A) -> B @E): B @E =
     fa.foldLeft(init, f)
+}
+
+class SequenceShow[A](private let element: Show[A]) :: Show[Sequence[A]] {
+  override def show(value: Sequence[A]): String @pure =
+    ListShow(element).show(value.toList())
 }
 
 def sequenceOf[A](vararg values: List[A]): Sequence[A] @pure =

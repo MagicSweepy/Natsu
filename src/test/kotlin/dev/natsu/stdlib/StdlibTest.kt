@@ -99,4 +99,28 @@ class StdlibTest {
 
     @Test
     fun `collection interop and direct operations`() = assertAgree("collection_interop")
+
+    @Test
+    fun `show instances across standard types`() = assertAgree("show_facilities")
+
+    @Test
+    fun `show based string output`() = assertAgree("show_output")
+
+    @Test
+    fun `functional facilities and profunctor`() = assertAgree("functional_facilities")
+
+    @Test
+    fun `optics lens prism iso and vl conversions`() = assertAgree("optics_facilities")
+
+    @Test
+    fun `optics traversal and structure entries`() = assertAgree("optics_traversal")
+
+    @Test
+    fun `optics read write and affine capabilities`() = assertAgree("optics_capabilities")
+
+    @Test
+    fun `optics indexed families and index composition`() = assertAgree("optics_indexed")
+
+    @Test
+    fun `optics indexed iso prism and grate`() = assertAgree("optics_indexed_extra")
 }

@@ -1,0 +1,87 @@
+namespace natsu.optics
+
+using natsu.{Applicative, BoolOrMonoid, IntAddMonoid, Monoid, None, Option, OptionMonoid, Some, Wander}
+using natsu.collection.{List, ListMonoid, listOf}
+
+class IndexedTraversal[I, S, T, A, B](private let optic: Traversal[S, T, IndexedFocus[I, A], B]) { self =>
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def set(value: B, source: S): T @pure = optic.set(value, source)
+
+  def modifyF[F[_], E](app: Applicative[F],
+                       f: (I, A) -> F[B] @E,
+                       source: S): F[T] @E =
+    optic.modifyF(app,
+                  (pair: IndexedFocus[I, A]) => f(pair.index, pair.value),
+                  source)
+
+  def foldMap[M](monoid: Monoid[M], f: (I, A) -> M @pure, source: S): M @pure =
+    optic.foldMap(monoid,
+                  (pair: IndexedFocus[I, A]) => f(pair.index, pair.value),
+                  source)
+
+  def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf(value), source)
+
+  def toList(source: S): List[(I, A)] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf((index, value)), source)
+
+  def preview(source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid, (index: I, value: A) => Some((index, value)), source)
+
+  def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (index: I, value: A) => 1, source)
+
+  def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  def contains(p: (I, A) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (index: I, value: A) => p(index, value), source)
+
+  def find(p: (I, A) -> Bool @pure, source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid,
+            (index: I, value: A) => if (p(index, value)) Some((index, value)) else None,
+            source)
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(foldOfOptic(optic.toVTraversal()))
+
+  def toIndexedSetter(): IndexedSetter[I, S, T, A, B] @pure =
+    IndexedSetter(setterOfOptic(optic.toVTraversal()))
+
+  def andThen[A1, B1](other: Traversal[A, B, A1, B1]): IndexedTraversal[I, S, T, A1, B1] =
+    IndexedTraversal(Traversal(IndexedTraversalAndTraversal(self, other)))
+
+  def andThenI[J, A1, B1](other: IndexedTraversal[J, A, B, A1, B1]): IndexedTraversal[(I, J), S, T, A1, B1] =
+    IndexedTraversal(Traversal(IndexedTraversalAndIndexedTraversal(self, other)))
+}
+
+private class IndexedTraversalAndTraversal[I, S, T, A, B, A1, B1](
+    private let outer: IndexedTraversal[I, S, T, A, B],
+    private let inner: Traversal[A, B, A1, B1]) :: Wander[S, T, IndexedFocus[I, A1], B1] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (IndexedFocus[I, A1]) -> F[B1] @E,
+                                source: S): F[T] @E =
+    outer.modifyF(app,
+                  (index: I, value: A) =>
+                    inner.modifyF(app, (a1: A1) => f(IndexedFocus(index, a1)), value),
+                  source)
+}
+
+private class IndexedTraversalAndIndexedTraversal[I, J, S, T, A, B, A1, B1](
+    private let outer: IndexedTraversal[I, S, T, A, B],
+    private let inner: IndexedTraversal[J, A, B, A1, B1]) :: Wander[S, T, IndexedFocus[(I, J), A1], B1] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (IndexedFocus[(I, J), A1]) -> F[B1] @E,
+                                source: S): F[T] @E =
+    outer.modifyF(app,
+                  (i: I, a: A) =>
+                    inner.modifyF(app,
+                                  (j: J, a1: A1) => f(IndexedFocus((i, j), a1)),
+                                  a),
+                  source)
+}

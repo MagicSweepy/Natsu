@@ -1,0 +1,105 @@
+namespace natsu
+
+class FunctionP[A, B](private let fn: (A) -> B) {
+  def run(value: A): B @pure = {
+    let function = fn
+    function(value)
+  }
+}
+
+object FunctionPProfunctor :: Profunctor[FunctionP] {
+  override def dimap[A, B, C, D](fab: FunctionP[A, B],
+                                 f: (C) -> A,
+                                 g: (B) -> D): FunctionP[C, D] @pure =
+    FunctionP((value) => g(fab.run(f(value))))
+
+  override def lmap[A, B, C](fab: FunctionP[A, B], f: (C) -> A): FunctionP[C, B] @pure =
+    FunctionP((value) => fab.run(f(value)))
+
+  override def rmap[A, B, D](fab: FunctionP[A, B], g: (B) -> D): FunctionP[A, D] @pure =
+    FunctionP((value) => g(fab.run(value)))
+}
+
+object FunctionPCartesian :: Cartesian[FunctionP] {
+  override def dimap[A, B, C, D](fab: FunctionP[A, B],
+                                 f: (C) -> A,
+                                 g: (B) -> D): FunctionP[C, D] @pure =
+    FunctionP((value) => g(fab.run(f(value))))
+
+  override def lmap[A, B, C](fab: FunctionP[A, B], f: (C) -> A): FunctionP[C, B] @pure =
+    FunctionP((value) => fab.run(f(value)))
+
+  override def rmap[A, B, D](fab: FunctionP[A, B], g: (B) -> D): FunctionP[A, D] @pure =
+    FunctionP((value) => g(fab.run(value)))
+
+  override def first[A, B, C](pab: FunctionP[A, B]): FunctionP[(A, C), (B, C)] @pure =
+    FunctionP((pair: (A, C)) => (pab.run(pair.0), pair.1))
+
+  override def second[A, B, C](pab: FunctionP[A, B]): FunctionP[(C, A), (C, B)] @pure =
+    FunctionP((pair: (C, A)) => (pair.0, pab.run(pair.1)))
+}
+
+object FunctionPCocartesian :: Cocartesian[FunctionP] {
+  override def dimap[A, B, C, D](fab: FunctionP[A, B],
+                                 f: (C) -> A,
+                                 g: (B) -> D): FunctionP[C, D] @pure =
+    FunctionP((value) => g(fab.run(f(value))))
+
+  override def lmap[A, B, C](fab: FunctionP[A, B], f: (C) -> A): FunctionP[C, B] @pure =
+    FunctionP((value) => fab.run(f(value)))
+
+  override def rmap[A, B, D](fab: FunctionP[A, B], g: (B) -> D): FunctionP[A, D] @pure =
+    FunctionP((value) => g(fab.run(value)))
+
+  override def left[A, B, C](pab: FunctionP[A, B]): FunctionP[Either[A, C], Either[B, C]] @pure =
+    FunctionP((value: Either[A, C]) => match (value) {
+      case Left(item) -> Left(pab.run(item))
+      case Right(item) -> Right(item)
+    })
+
+  override def right[A, B, C](pab: FunctionP[A, B]): FunctionP[Either[C, A], Either[C, B]] @pure =
+    FunctionP((value: Either[C, A]) => match (value) {
+      case Left(item) -> Left(item)
+      case Right(item) -> Right(pab.run(item))
+    })
+}
+
+object FunctionPBicartesian :: Bicartesian[FunctionP] {
+  override def dimap[A, B, C, D](fab: FunctionP[A, B],
+                                 f: (C) -> A,
+                                 g: (B) -> D): FunctionP[C, D] @pure =
+    FunctionP((value) => g(fab.run(f(value))))
+
+  override def lmap[A, B, C](fab: FunctionP[A, B], f: (C) -> A): FunctionP[C, B] @pure =
+    FunctionP((value) => fab.run(f(value)))
+
+  override def rmap[A, B, D](fab: FunctionP[A, B], g: (B) -> D): FunctionP[A, D] @pure =
+    FunctionP((value) => g(fab.run(value)))
+
+  override def first[A, B, C](pab: FunctionP[A, B]): FunctionP[(A, C), (B, C)] @pure =
+    FunctionP((pair: (A, C)) => (pab.run(pair.0), pair.1))
+
+  override def second[A, B, C](pab: FunctionP[A, B]): FunctionP[(C, A), (C, B)] @pure =
+    FunctionP((pair: (C, A)) => (pair.0, pab.run(pair.1)))
+
+  override def left[A, B, C](pab: FunctionP[A, B]): FunctionP[Either[A, C], Either[B, C]] @pure =
+    FunctionP((value: Either[A, C]) => match (value) {
+      case Left(item) -> Left(pab.run(item))
+      case Right(item) -> Right(item)
+    })
+
+  override def right[A, B, C](pab: FunctionP[A, B]): FunctionP[Either[C, A], Either[C, B]] @pure =
+    FunctionP((value: Either[C, A]) => match (value) {
+      case Left(item) -> Left(item)
+      case Right(item) -> Right(pab.run(item))
+    })
+
+  override def wander[S, T, A, B](wander: Wander[S, T, A, B],
+                                  pab: FunctionP[A, B]): FunctionP[S, T] @pure =
+    FunctionP((source: S) => wander.modifyF(IdentityApplicative,
+                                           (value: A) => Identity(pab.run(value)),
+                                           source).get())
+
+  override def close[R, A, B](pab: FunctionP[A, B]): FunctionP[(R) -> A, (R) -> B] @pure =
+    FunctionP((getter: (R) -> A) => (input: R) => pab.run(getter(input)))
+}

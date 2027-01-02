@@ -1,0 +1,40 @@
+namespace natsu.optics
+
+using natsu.{Identity, IdentityApplicative}
+
+class Setter[S, T, A, B](private let modifier: ((A) -> B, S) -> T) { self =>
+  def modify(f: (A) -> B @pure, source: S): T @pure = {
+    let function = modifier
+    function(f, source)
+  }
+
+  def set(value: B, source: S): T @pure =
+    modify((ignored: A) => value, source)
+
+  def andThen[C, D](other: Setter[A, B, C, D]): Setter[S, T, C, D] = {
+    let outer = self
+    Setter((f: (C) -> D, source: S) => outer.modify((value: A) => other.modify(f, value), source))
+  }
+}
+
+def setterOfModifier[S, T, A, B](modifier: ((A) -> B, S) -> T): Setter[S, T, A, B] @pure =
+  Setter(modifier)
+
+def setterOfOptic[S, T, A, B](optic: VOptic[S, T, A, B]): Setter[S, T, A, B] @pure =
+  Setter((f: (A) -> B, source: S) =>
+    optic.modifyF(IdentityApplicative, (value: A) => Identity(f(value)), source).get())
+
+def lensSetter[S, T, A, B](lens: Lens[S, T, A, B]): Setter[S, T, A, B] @pure =
+  setterOfOptic(lens.toVOptic())
+
+def isoSetter[S, T, A, B](iso: Iso[S, T, A, B]): Setter[S, T, A, B] @pure =
+  setterOfOptic(iso.toVOptic())
+
+def prismSetter[S, T, A, B](prism: Prism[S, T, A, B]): Setter[S, T, A, B] @pure =
+  setterOfOptic(prism.toVOptic())
+
+def traversalSetter[S, T, A, B](traversal: Traversal[S, T, A, B]): Setter[S, T, A, B] @pure =
+  setterOfOptic(traversal.toVTraversal())
+
+def affineTraversalSetter[S, T, A, B](affine: AffineTraversal[S, T, A, B]): Setter[S, T, A, B] @pure =
+  setterOfOptic(affine.toVAffineTraversal())

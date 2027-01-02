@@ -1,0 +1,166 @@
+namespace natsu.optics
+
+using natsu.{BoolOrMonoid, IntAddMonoid, Monoid, None, Option, OptionMonoid, Some}
+using natsu.collection.{List, ListMonoid, Nil, listOf}
+
+class IndexedAffineFold[I, S, A](private let affineFold: AffineFold[S, IndexedFocus[I, A]]) { self =>
+  def foldMap[M](monoid: Monoid[M], f: (I, A) -> M @pure, source: S): M @pure =
+    affineFold.foldMap(monoid,
+                       (pair: IndexedFocus[I, A]) => f(pair.index, pair.value),
+                       source)
+
+  def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf(value), source)
+
+  def toList(source: S): List[(I, A)] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf((index, value)), source)
+
+  def preview(source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid, (index: I, value: A) => Some((index, value)), source)
+
+  def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (index: I, value: A) => 1, source)
+
+  def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  def contains(p: (I, A) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (index: I, value: A) => p(index, value), source)
+
+  def find(p: (I, A) -> Bool @pure, source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid,
+            (index: I, value: A) => if (p(index, value)) Some((index, value)) else None,
+            source)
+
+  def matches(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> true
+      case None -> false
+    }
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(affineFold)
+
+  def andThen[A1](other: AffineFold[A, A1]): IndexedAffineFold[I, S, A1] =
+    IndexedAffineFold(IndexedAffineFoldAndAffineFold(self, other))
+
+  def andThenI[J, A1](other: IndexedAffineFold[J, A, A1]): IndexedAffineFold[(I, J), S, A1] =
+    IndexedAffineFold(IndexedAffineFoldAndIndexedAffineFold(self, other))
+}
+
+private class IndexedAffineFoldAndAffineFold[I, S, A, A1](
+    private let outer: IndexedAffineFold[I, S, A],
+    private let inner: AffineFold[A, A1]) :: AffineFold[S, IndexedFocus[I, A1]] {
+  override def preview(source: S): Option[IndexedFocus[I, A1]] @pure =
+    match (outer.preview(source)) {
+      case Some(pair) -> match (inner.preview(pair.1)) {
+        case Some(value) -> Some(IndexedFocus(pair.0, value))
+        case None -> None
+      }
+      case None -> None
+    }
+
+  override def foldMap[M](monoid: Monoid[M],
+                          f: (IndexedFocus[I, A1]) -> M @pure,
+                          source: S): M @pure =
+    match (preview(source)) {
+      case Some(pair) -> f(pair)
+      case None -> monoid.empty()
+    }
+
+  override def getAll(source: S): List[IndexedFocus[I, A1]] @pure =
+    match (preview(source)) {
+      case Some(pair) -> listOf(pair)
+      case None -> Nil
+    }
+
+  override def length(source: S): Int @pure =
+    match (preview(source)) {
+      case Some(pair) -> 1
+      case None -> 0
+    }
+
+  override def isEmpty(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> false
+      case None -> true
+    }
+
+  override def contains(p: (IndexedFocus[I, A1]) -> Bool @pure, source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> p(pair)
+      case None -> false
+    }
+
+  override def find(p: (IndexedFocus[I, A1]) -> Bool @pure, source: S): Option[IndexedFocus[I, A1]] @pure =
+    match (preview(source)) {
+      case Some(pair) -> if (p(pair)) Some(pair) else None
+      case None -> None
+    }
+
+  override def matches(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> true
+      case None -> false
+    }
+}
+
+private class IndexedAffineFoldAndIndexedAffineFold[I, J, S, A, A1](
+    private let outer: IndexedAffineFold[I, S, A],
+    private let inner: IndexedAffineFold[J, A, A1]) :: AffineFold[S, IndexedFocus[(I, J), A1]] {
+  override def preview(source: S): Option[IndexedFocus[(I, J), A1]] @pure =
+    match (outer.preview(source)) {
+      case Some(pair) -> match (inner.preview(pair.1)) {
+        case Some(innerPair) -> Some(IndexedFocus((pair.0, innerPair.0), innerPair.1))
+        case None -> None
+      }
+      case None -> None
+    }
+
+  override def foldMap[M](monoid: Monoid[M],
+                          f: (IndexedFocus[(I, J), A1]) -> M @pure,
+                          source: S): M @pure =
+    match (preview(source)) {
+      case Some(pair) -> f(pair)
+      case None -> monoid.empty()
+    }
+
+  override def getAll(source: S): List[IndexedFocus[(I, J), A1]] @pure =
+    match (preview(source)) {
+      case Some(pair) -> listOf(pair)
+      case None -> Nil
+    }
+
+  override def length(source: S): Int @pure =
+    match (preview(source)) {
+      case Some(pair) -> 1
+      case None -> 0
+    }
+
+  override def isEmpty(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> false
+      case None -> true
+    }
+
+  override def contains(p: (IndexedFocus[(I, J), A1]) -> Bool @pure, source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> p(pair)
+      case None -> false
+    }
+
+  override def find(p: (IndexedFocus[(I, J), A1]) -> Bool @pure, source: S): Option[IndexedFocus[(I, J), A1]] @pure =
+    match (preview(source)) {
+      case Some(pair) -> if (p(pair)) Some(pair) else None
+      case None -> None
+    }
+
+  override def matches(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(pair) -> true
+      case None -> false
+    }
+}
+
+def indexedAffineFoldOf[I, S, A](affineFold: AffineFold[S, IndexedFocus[I, A]]): IndexedAffineFold[I, S, A] @pure =
+  IndexedAffineFold(affineFold)

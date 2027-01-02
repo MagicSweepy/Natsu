@@ -1,0 +1,63 @@
+namespace app
+
+using natsu.{Either, FunctionP, FunctionPBicartesian, Identity, Left, None, Option, Right, Some}
+using natsu.collection.{List, listOf}
+using natsu.optics.{Grate, IndexedGrate, IndexedIso, IndexedPrism, Iso, Prism, grateOf, indexedGrateOf, indexedIsoOf, indexedPrismOf, isoOf, prismOf}
+
+enum Value {
+  case Num(value: Int)
+  case Text(value: String)
+}
+
+def valueText(value: Value): String @pure =
+  match (value) {
+    case Num(number) -> "Num(" + show(number) + ")"
+    case Text(text) -> "Text(" + text + ")"
+  }
+
+def isoChecks(): Unit @io = {
+  let identityIso: Iso[Int, Int, Int, Int] = isoOf((value: Int) => value, (value: Int) => value)
+  let indexed: IndexedIso[Int, Int, Int, Int, Int] = indexedIsoOf((value: Int) => 0, identityIso)
+  let innerIso: IndexedIso[Int, Int, Int, Int, Int] = indexedIsoOf((value: Int) => 1, identityIso)
+  let composed = indexed.andThen(identityIso)
+  let composedI = indexed.andThenI(innerIso)
+  println("${indexed.getI(5)} ${indexed.get(5)} ${indexed.index(5)} ${indexed.to(7)} ${indexed.set(8, 5)} ${indexed.modifyI((i: Int, value: Int) => value + i, 5)}")
+  println("${composed.getI(6)} ${composedI.getI(6)} ${composedI.modifyI((i: (Int, Int), value: Int) => value + i.0 + i.1, 6)}")
+  println("${indexed.toIndexedGetter().getI(9)} ${indexed.toIndexedFold().getAll(9)}")
+}
+
+def prismChecks(): Unit @io = {
+  let numberPrism = prismOf((value: Value) => match (value) {
+    case Num(number) -> Right(number)
+    case Text(text) -> Left(value)
+  }, (number: Int) => Num(number))
+  let indexed: IndexedPrism[Int, Value, Value, Int, Int] = indexedPrismOf((value: Value) => 0, numberPrism)
+  let identityPrism: Prism[Int, Int, Int, Int] = prismOf((value: Int) => Right(value), (value: Int) => value)
+  let inner: IndexedPrism[Int, Int, Int, Int, Int] = indexedPrismOf((value: Int) => 1, identityPrism)
+  let composed = indexed.andThen(identityPrism)
+  let composedI = indexed.andThenI(inner)
+  println("${indexed.selectI(Num(3))} ${indexed.selectI(Text("x"))} ${indexed.preview(Num(3))} ${indexed.matches(Text("x"))} ${valueText(indexed.build(4))} ${valueText(indexed.set(5, Num(3)))} ${valueText(indexed.modifyI((i: Int, value: Int) => value + i, Num(3)))}")
+  println("${composed.preview(Num(6))} ${composedI.preview(Num(6))} ${valueText(composedI.build(7))}")
+  println("${composed.toIndexedAffineTraversal().preview(Num(8))} ${composed.toIndexedAffineFold().preview(Num(8))}")
+}
+
+def grateChecks(): Unit @io = {
+  let identityGrate: Grate[Identity[Int], Identity[String], Int, String] =
+    grateOf((f: ((Identity[Int]) -> Int) -> String) =>
+      Identity(f((value: Identity[Int]) => value.get())))
+  let indexed: IndexedGrate[Int, Identity[Int], Identity[String], Int, String] =
+    indexedGrateOf((value: Identity[Int]) => 0, identityGrate)
+  let identityIso: Iso[Int, String, Int, String] = isoOf((value: Int) => value, (value: String) => value)
+  let innerIso: IndexedIso[Int, Int, String, Int, String] = indexedIsoOf((value: Int) => 1, identityIso)
+  let composed = indexed.andThen(identityIso)
+  let composedI = indexed.andThenI(innerIso)
+  println("${indexed.grate((getter: (Identity[Int]) -> (Int, Int)) => "v" + show(getter(Identity(3)).1) + ":" + show(getter(Identity(3)).0)).get()}")
+  println("${indexed.modifyI((i: Int, value: Int) => "v" + show(i) + show(value), Identity(4)).get()} ${indexed.set("z", Identity(4)).get()}")
+  println("${composed.modifyI((i: Int, value: Int) => "v" + show(i) + show(value), Identity(5)).get()} ${composedI.modifyI((i: (Int, Int), value: Int) => "v" + show(i.0) + show(i.1) + show(value), Identity(5)).get()}")
+}
+
+def main(): Unit @io = {
+  isoChecks()
+  prismChecks()
+  grateChecks()
+}

@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{None, Option, Some}
+using natsu.{None, Option, Show, Some}
 
 enum Iterator[A] { self =>
   case Done
@@ -89,4 +89,14 @@ enum Iterator[A] { self =>
         rest.forEach(action)
       }
     }
+}
+
+class IteratorShow[A](private let element: Show[A]) :: Show[Iterator[A]] {
+  private def render(values: Iterator[A]): String @pure =
+    match (values) {
+      case Done -> "Done"
+      case Next(value, rest) -> "Next(" + element.show(value) + ", " + render(rest) + ")"
+    }
+
+  override def show(value: Iterator[A]): String @pure = render(value)
 }

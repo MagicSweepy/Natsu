@@ -1,0 +1,11 @@
+namespace natsu
+
+trait Profunctor[P[_, _]] {
+  def dimap[A, B, C, D](fab: P[A, B], f: (C) -> A, g: (B) -> D): P[C, D] @pure
+
+  def lmap[A, B, C](fab: P[A, B], f: (C) -> A): P[C, B] @pure =
+    dimap(fab, f, (value) => value)
+
+  def rmap[A, B, D](fab: P[A, B], g: (B) -> D): P[A, D] @pure =
+    dimap(fab, (value) => value, g)
+}

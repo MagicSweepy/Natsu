@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Eq, Hash, None, Option, Some}
+using natsu.{Eq, Hash, None, Option, Show, Some}
 
 private enum MapNode[K, V] {
   case Empty
@@ -372,4 +372,18 @@ class MapHash[K, V](private let keyHash: Hash[K],
 
   override def hash(value: Map[K, V]): Int @pure =
     mapHashValue(keyHash, valueHash, value)
+}
+
+class MapShow[K, V](private let keyShow: Show[K],
+                    private let valueShow: Show[V]) :: Show[Map[K, V]] {
+  private def renderEntries(values: List[(K, V)]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(entry, Nil) ->
+        "(" + keyShow.show(entry.0) + ", " + valueShow.show(entry.1) + ")"
+      case Cons(entry, rest) -> "(" + keyShow.show(entry.0) + ", " + valueShow.show(entry.1) + "), " + renderEntries(rest)
+    }
+
+  override def show(value: Map[K, V]): String @pure =
+    "Map(" + renderEntries(value.entries()) + ")"
 }

@@ -1,0 +1,5 @@
+namespace natsu
+
+trait Wander[S, T, A, B] {
+  def modifyF[F[_], E](app: Applicative[F], f: (A) -> F[B] @E, source: S): F[T] @E
+}

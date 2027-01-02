@@ -1,0 +1,59 @@
+namespace natsu.optics
+
+using natsu.{Monoid, Option}
+using natsu.collection.{List}
+
+trait AffineFold[S, A] :: Fold[S, A] {
+  override def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure
+  override def getAll(source: S): List[A] @pure
+  override def preview(source: S): Option[A] @pure
+  override def length(source: S): Int @pure
+  override def isEmpty(source: S): Bool @pure
+  override def contains(p: (A) -> Bool @pure, source: S): Bool @pure
+  override def find(p: (A) -> Bool @pure, source: S): Option[A] @pure
+  def matches(source: S): Bool @pure
+}
+
+class AffineFoldOfOptic[S, T, A, B](private let optic: VOptic[S, T, A, B]) :: AffineFold[S, A] {
+  override def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure =
+    FoldOfOptic(optic).foldMap(monoid, f, source)
+
+  override def getAll(source: S): List[A] @pure =
+    FoldOfOptic(optic).getAll(source)
+
+  override def preview(source: S): Option[A] @pure =
+    FoldOfOptic(optic).preview(source)
+
+  override def length(source: S): Int @pure =
+    FoldOfOptic(optic).length(source)
+
+  override def isEmpty(source: S): Bool @pure =
+    FoldOfOptic(optic).isEmpty(source)
+
+  override def contains(p: (A) -> Bool @pure, source: S): Bool @pure =
+    FoldOfOptic(optic).contains(p, source)
+
+  override def find(p: (A) -> Bool @pure, source: S): Option[A] @pure =
+    FoldOfOptic(optic).find(p, source)
+
+  override def matches(source: S): Bool @pure =
+    match (preview(source)) {
+      case Some(value) -> true
+      case None -> false
+    }
+}
+
+def affineFoldOfOptic[S, T, A, B](optic: VOptic[S, T, A, B]): AffineFold[S, A] @pure =
+  AffineFoldOfOptic(optic)
+
+def lensAffineFold[S, T, A, B](lens: Lens[S, T, A, B]): AffineFold[S, A] @pure =
+  affineFoldOfOptic(lens.toVOptic())
+
+def isoAffineFold[S, T, A, B](iso: Iso[S, T, A, B]): AffineFold[S, A] @pure =
+  affineFoldOfOptic(iso.toVOptic())
+
+def prismAffineFold[S, T, A, B](prism: Prism[S, T, A, B]): AffineFold[S, A] @pure =
+  affineFoldOfOptic(prism.toVOptic())
+
+def affineTraversalAffineFold[S, T, A, B](affine: AffineTraversal[S, T, A, B]): AffineFold[S, A] @pure =
+  affineFoldOfOptic(affine.toVAffineTraversal())

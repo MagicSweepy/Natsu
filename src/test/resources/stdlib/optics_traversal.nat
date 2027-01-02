@@ -1,0 +1,27 @@
+namespace app
+
+using natsu.{FunctionP, FunctionPBicartesian, IntAddMonoid, IntShow, None, Option, OptionApplicative, OptionShow, Some, StringShow}
+using natsu.collection.{List, ListShow, Sequence, SequenceShow, listOf, sequenceOf}
+using natsu.optics.{Traversal, VTraversal, listTraversal, sequenceTraversal, vListTraversal, vSequenceTraversal}
+
+def main(): Unit @io = {
+  let intList = listOf(1, 2, 3)
+  let numbers: Traversal[List[Int], List[Int], Int, Int] = listTraversal()
+  let strings: Traversal[List[Int], List[String], Int, String] = listTraversal()
+  println("${numbers.getAll(intList)} ${numbers.preview(intList)} ${numbers.foldMap(IntAddMonoid, (x: Int) => x, intList)}")
+  println("${ListShow(IntShow).show(numbers.modify((x: Int) => x * 2, intList))}")
+  println("${ListShow(StringShow).show(strings.set("z", intList))}")
+  let evaled = strings.eval(FunctionPBicartesian, FunctionP((x: Int) => "v" + IntShow.show(x))).run(intList)
+  println("${ListShow(StringShow).show(evaled)}")
+  let maybeStrings: Option[List[String]] = strings.toVTraversal().modifyF(OptionApplicative, (x: Int) => if (x > 0) Some("v" + IntShow.show(x)) else None, intList)
+  println("${OptionShow(ListShow(StringShow)).show(maybeStrings)}")
+  println("${numbers.toVTraversal().foldMap(IntAddMonoid, (x: Int) => x * 2, intList)}")
+  let vlist: VTraversal[List[Int], List[Int], Int, Int] = vListTraversal()
+  println("${ListShow(IntShow).show(vlist.toTraversal().modify((x: Int) => x + 10, intList))}")
+  println("${ListShow(IntShow).show(numbers.toVTraversal().toTraversal().getAll(intList))}")
+  let seq: Sequence[Int] = sequenceOf(1, 2, 3)
+  let seqTraversal: Traversal[Sequence[Int], Sequence[Int], Int, Int] = sequenceTraversal()
+  println("${SequenceShow(IntShow).show(seqTraversal.modify((x: Int) => x * 2, seq))}")
+  println("${SequenceShow(IntShow).show(vSequenceTraversal().modify((x: Int) => x + 1, seq))}")
+  println("${seqTraversal.preview(seq)} ${seqTraversal.getAll(seq)}")
+}

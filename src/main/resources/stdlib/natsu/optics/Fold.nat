@@ -1,0 +1,57 @@
+namespace natsu.optics
+
+using natsu.{Applicative, BoolOrMonoid, Const, ConstApplicative, IntAddMonoid, Monoid, None, Option, OptionMonoid, Some}
+using natsu.collection.{List, ListMonoid, listOf}
+
+trait Fold[S, A] {
+  def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure
+  def getAll(source: S): List[A] @pure
+  def preview(source: S): Option[A] @pure
+  def length(source: S): Int @pure
+  def isEmpty(source: S): Bool @pure
+  def contains(p: (A) -> Bool @pure, source: S): Bool @pure
+  def find(p: (A) -> Bool @pure, source: S): Option[A] @pure
+}
+
+class FoldOfOptic[S, T, A, B](private let optic: VOptic[S, T, A, B]) :: Fold[S, A] {
+  override def foldMap[M](monoid: Monoid[M], f: (A) -> M @pure, source: S): M @pure = {
+    let app: Applicative[[X] =>> Const[M, X]] = ConstApplicative(monoid)
+    optic.modifyF(app, (value: A) => Const(f(value)), source).getConst()
+  }
+
+  override def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (value: A) => listOf(value), source)
+
+  override def preview(source: S): Option[A] @pure =
+    foldMap(OptionMonoid, (value: A) => Some(value), source)
+
+  override def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (value: A) => 1, source)
+
+  override def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  override def contains(p: (A) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (value: A) => p(value), source)
+
+  override def find(p: (A) -> Bool @pure, source: S): Option[A] @pure =
+    foldMap(OptionMonoid, (value: A) => if (p(value)) Some(value) else None, source)
+}
+
+def foldOfOptic[S, T, A, B](optic: VOptic[S, T, A, B]): Fold[S, A] @pure =
+  FoldOfOptic(optic)
+
+def lensFold[S, T, A, B](lens: Lens[S, T, A, B]): Fold[S, A] @pure =
+  foldOfOptic(lens.toVOptic())
+
+def isoFold[S, T, A, B](iso: Iso[S, T, A, B]): Fold[S, A] @pure =
+  foldOfOptic(iso.toVOptic())
+
+def prismFold[S, T, A, B](prism: Prism[S, T, A, B]): Fold[S, A] @pure =
+  foldOfOptic(prism.toVOptic())
+
+def traversalFold[S, T, A, B](traversal: Traversal[S, T, A, B]): Fold[S, A] @pure =
+  foldOfOptic(traversal.toVTraversal())
+
+def affineTraversalFold[S, T, A, B](affine: AffineTraversal[S, T, A, B]): Fold[S, A] @pure =
+  foldOfOptic(affine.toVAffineTraversal())

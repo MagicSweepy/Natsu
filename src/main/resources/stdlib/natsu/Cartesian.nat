@@ -1,0 +1,7 @@
+namespace natsu
+
+trait Cartesian[P[_, _]] :: Profunctor[P] {
+  def first[A, B, C](pab: P[A, B]): P[(A, C), (B, C)] @pure
+
+  def second[A, B, C](pab: P[A, B]): P[(C, A), (C, B)] @pure
+}

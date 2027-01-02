@@ -1,0 +1,62 @@
+namespace natsu
+
+class Identity[A](private let value: A) {
+  def get(): A @pure = value
+}
+
+object IdentityFunctor :: Functor[Identity] {
+  override def map[A, B, E](fa: Identity[A], f: (A) -> B @E): Identity[B] @E =
+    Identity(f(fa.get()))
+}
+
+object IdentityApplicative :: Applicative[Identity] {
+  override def map[A, B, E](fa: Identity[A], f: (A) -> B @E): Identity[B] @E =
+    Identity(f(fa.get()))
+
+  override def of[A](value: A): Identity[A] @pure = Identity(value)
+
+  override def ap[A, B](ff: Identity[(A) -> B], fa: Identity[A]): Identity[B] @pure = {
+    let fn = ff.get()
+    Identity(fn(fa.get()))
+  }
+}
+
+object IdentityMonad :: Monad[Identity] {
+  override def map[A, B, E](fa: Identity[A], f: (A) -> B @E): Identity[B] @E =
+    Identity(f(fa.get()))
+
+  override def of[A](value: A): Identity[A] @pure = Identity(value)
+
+  override def ap[A, B](ff: Identity[(A) -> B], fa: Identity[A]): Identity[B] @pure = {
+    let fn = ff.get()
+    Identity(fn(fa.get()))
+  }
+
+  override def flatMap[A, B, E](fa: Identity[A], f: (A) -> Identity[B] @E): Identity[B] @E =
+    f(fa.get())
+}
+
+object IdentityFoldable :: Foldable[Identity] {
+  override def foldLeft[A, B, E](fa: Identity[A], init: B, f: (B, A) -> B @E): B @E =
+    f(init, fa.get())
+}
+
+object IdentityTraversable :: Traversable[Identity] {
+  override def map[A, B, E](fa: Identity[A], f: (A) -> B @E): Identity[B] @E =
+    Identity(f(fa.get()))
+
+  override def foldLeft[A, B, E](fa: Identity[A], init: B, f: (B, A) -> B @E): B @E =
+    f(init, fa.get())
+
+  override def traverse[G[_], A, B, E](app: Applicative[G],
+                                     fa: Identity[A],
+                                     f: (A) -> G[B] @E): G[Identity[B]] @E =
+    app.map(f(fa.get()), (value) => Identity(value))
+}
+
+class IdentityShow[A](private let element: Show[A]) :: Show[Identity[A]] {
+  override def show(value: Identity[A]): String @pure =
+    "Identity(" + element.show(value.get()) + ")"
+}
+
+def runIdentity[A](value: Identity[A]): A @pure = value.get()

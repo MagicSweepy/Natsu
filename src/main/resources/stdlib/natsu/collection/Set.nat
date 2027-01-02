@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Eq, Hash}
+using natsu.{Eq, Hash, Show}
 
 class Set[A](private let elementHash: Hash[A],
              private let underlying: Map[A, Unit]) { self =>
@@ -97,4 +97,16 @@ class SetHash[A](private let elementHash: Hash[A]) :: Hash[Set[A]] {
   override def same(left: Set[A], right: Set[A]): Bool @pure = setSame(elementHash, left, right)
 
   override def hash(value: Set[A]): Int @pure = setHashValue(elementHash, value)
+}
+
+class SetShow[A](private let element: Show[A]) :: Show[Set[A]] {
+  private def render(values: List[A]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(value, Nil) -> element.show(value)
+      case Cons(value, rest) -> element.show(value) + ", " + render(rest)
+    }
+
+  override def show(value: Set[A]): String @pure =
+    "Set(" + render(value.toList()) + ")"
 }

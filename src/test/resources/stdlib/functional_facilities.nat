@@ -1,0 +1,59 @@
+namespace app
+
+using natsu.{Applicative, Const, ConstApplicative, ConstBifunctor, ConstFunctor, Either, EitherBifunctor, EitherMonadError, EitherShow, EitherTraversable, EitherFunctor, Functor, FunctionP, FunctionPCartesian, FunctionPCocartesian, FunctionPProfunctor, Identity, IdentityApplicative, IdentityFoldable, IdentityMonad, IdentityShow, IdentityTraversable, IntAddMonoid, IntShow, Left, MonadError, Option, OptionApplicative, OptionShow, Right, StringShow, Some}
+using natsu.collection.{listOf, sequenceOf}
+
+def eitherChecks(): Unit @io = {
+  let leftValue: Either[Int, String] = Left(7)
+  let rightValue: Either[Int, String] = Right("ok")
+  println("${EitherShow(IntShow, StringShow).show(EitherBifunctor.bimap(leftValue, (x) => x + 1, (s) => s + "!"))}")
+  println("${EitherShow(IntShow, StringShow).show(EitherBifunctor.bimap(rightValue, (x) => x + 1, (s) => s + "!"))}")
+  let errors: MonadError[[X] =>> Either[String, X], String] = EitherMonadError
+  let raised: Either[String, Int] = errors.raise("bad")
+  let handled: Either[String, Int] = errors.handleError(raised, (error) => Right(if (error == "bad") 1 else 0))
+  println("${EitherShow(StringShow, IntShow).show(raised)} ${EitherShow(StringShow, IntShow).show(handled)}")
+  let input: Either[String, Int] = Right(2)
+  let traversed: Option[Either[String, Int]] = EitherTraversable.traverse(OptionApplicative, input, (x) => Some(x + 1))
+  println("${OptionShow(EitherShow(StringShow, IntShow)).show(traversed)}")
+}
+
+def identityChecks(): Unit @io = {
+  let pointed: Identity[Int] = IdentityApplicative.of(3)
+  let mapped: Identity[Int] = IdentityApplicative.map(pointed, (x) => x * 2)
+  let flat: Identity[Int] = IdentityMonad.flatMap(mapped, (x) => IdentityApplicative.of(x + 1))
+  println("${IdentityShow(IntShow).show(pointed)} ${IdentityShow(IntShow).show(mapped)} ${IdentityShow(IntShow).show(flat)}")
+  let traversed: Option[Identity[Int]] = IdentityTraversable.traverse(OptionApplicative, flat, (x) => Some(x + 1))
+  println("${IdentityFoldable.foldLeft(flat, 10, (acc, x) => acc + x)} ${OptionShow(IdentityShow(IntShow)).show(traversed)}")
+}
+
+def constChecks(): Unit @io = {
+  let constant: Const[Int, String] = Const(3)
+  let mapper: Functor[[X] =>> Const[Int, X]] = ConstFunctor
+  let applicative: Applicative[[X] =>> Const[Int, X]] = ConstApplicative(IntAddMonoid)
+  println("${ConstBifunctor.bimap(constant, (x) => x + 1, (s) => s + "!").getConst()}")
+  println("${mapper.map(constant, (s) => s + "!").getConst()} ${applicative.of("x").getConst()}")
+  let combined = applicative.ap(Const(2), Const(3))
+  println("${combined.getConst()}")
+}
+
+def profunctorChecks(): Unit @io = {
+  let addOne = FunctionP((x: Int) => x + 1)
+  let doubled = FunctionPProfunctor.rmap(addOne, (x) => x * 2)
+  let pre = FunctionPProfunctor.lmap(addOne, (x: Int) => x * 10)
+  let dimapped = FunctionPProfunctor.dimap(addOne, (x: Int) => x * 10, (x) => x * 2)
+  println("${doubled.run(3)} ${pre.run(3)} ${dimapped.run(3)}")
+  let first = FunctionPCartesian.first(addOne)
+  let second = FunctionPCartesian.second(addOne)
+  println("${first.run((4, "a"))} ${second.run(("a", 4))}")
+  let leftChoice: FunctionP[Either[Int, String], Either[Int, String]] = FunctionPCocartesian.left(addOne)
+  let rightChoice: FunctionP[Either[String, Int], Either[String, Int]] = FunctionPCocartesian.right(addOne)
+  println("${EitherShow(IntShow, StringShow).show(leftChoice.run(Left(3)))} ${EitherShow(IntShow, StringShow).show(leftChoice.run(Right("x")))}")
+  println("${EitherShow(StringShow, IntShow).show(rightChoice.run(Left("x")))} ${EitherShow(StringShow, IntShow).show(rightChoice.run(Right(3)))}")
+}
+
+def main(): Unit @io = {
+  eitherChecks()
+  identityChecks()
+  constChecks()
+  profunctorChecks()
+}

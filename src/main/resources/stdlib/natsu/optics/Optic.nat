@@ -1,0 +1,18 @@
+namespace natsu.optics
+
+using natsu.Bicartesian
+
+trait Optic[S, T, A, B] {
+  def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure
+
+  def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1]
+}
+
+class ComposedOptic[S, T, A, B, A1, B1](private let first: Optic[S, T, A, B],
+                                        private let second: Optic[A, B, A1, B1]) :: Optic[S, T, A1, B1] { self =>
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A1, B1]): P[S, T] @pure =
+    first.eval(prof, second.eval(prof, pab))
+
+  override def andThen[A2, B2](other: Optic[A1, B1, A2, B2]): Optic[S, T, A2, B2] =
+    ComposedOptic(self, other)
+}

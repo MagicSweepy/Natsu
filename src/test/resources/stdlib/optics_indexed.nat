@@ -1,0 +1,116 @@
+namespace app
+
+using natsu.{Applicative, Either, Left, None, Option, OptionApplicative, Right, Some, Wander}
+using natsu.collection.{List, listOf, sequenceOf}
+using natsu.optics.{AffineFold, AffineTraversal, Fold, Getter, IndexedAffineFold, IndexedAffineTraversal, IndexedFold, IndexedFocus, IndexedGetter, IndexedLens, IndexedSetter, IndexedTraversal, Setter, Traversal, foldOfOptic, getterOf, indexedAffineTraversalOf, indexedGetterOf, indexedLensOfLens, indexedListTraversal, indexedSequenceTraversal, lensAffineFold, lensAffineTraversal, lensOf, prismAffineTraversal, prismOf, setterOfModifier}
+
+class Address(let city: String)
+class Person(let name: String, let address: Address)
+
+enum Value {
+  case Num(value: Int)
+  case Text(value: String)
+}
+
+class IdentityWander[A] :: Wander[A, A, A, A] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[A] @E,
+                                source: A): F[A] @E =
+    f(source)
+}
+
+class IdentityIndexedWander[A] :: Wander[A, A, IndexedFocus[Int, A], A] {
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (IndexedFocus[Int, A]) -> F[A] @E,
+                                source: A): F[A] @E =
+    f(IndexedFocus(0, source))
+}
+
+def valueText(value: Value): String @pure =
+  match (value) {
+    case Num(number) -> "Num(" + show(number) + ")"
+    case Text(text) -> "Text(" + text + ")"
+  }
+
+def lensChecks(): Unit @io = {
+  let person = Person("Natsu", Address("Kyoto"))
+  let nameLens = lensOf((value: Person) => value.name, (name: String, value: Person) => Person(name, value.address))
+  let indexedLens: IndexedLens[Int, Person, Person, String, String] =
+    indexedLensOfLens((value: Person) => 0, nameLens)
+  let idLens = lensOf((value: String) => value, (value: String, source: String) => value)
+  let idIndexedLens: IndexedLens[Int, String, String, String, String] =
+    indexedLensOfLens((value: String) => 1, idLens)
+  let composedLens = indexedLens.andThen(idLens)
+  let composedIndexedLens = indexedLens.andThenI(idIndexedLens)
+  println("${indexedLens.getI(person)} ${indexedLens.get(person)} ${indexedLens.index(person)} ${indexedLens.set("Momo", person).name} ${indexedLens.modifyI((i: Int, value: String) => value + show(i), person).name}")
+  println("${composedLens.getI(person)} ${composedIndexedLens.getI(person)} ${composedIndexedLens.modifyI((i: (Int, Int), value: String) => value + show(i.0) + show(i.1), person).name}")
+
+  let indexedGetter = indexedLens.toIndexedGetter()
+  let suffixGetter: Getter[String, String] = getterOf((value: String) => value + "!")
+  let innerIndexedGetter = indexedGetterOf((value: String) => 1, (value: String) => value)
+  let composedGetter = indexedGetter.andThen(suffixGetter)
+  let composedIndexedGetter = indexedGetter.andThenI(innerIndexedGetter)
+  println("${indexedGetter.getI(person)} ${composedGetter.get(person)} ${composedIndexedGetter.getI(person)}")
+
+  let indexedSetter = indexedLens.toIndexedSetter()
+  let innerSetter: Setter[String, String, String, String] =
+    setterOfModifier((f: (String) -> String, source: String) => f(source))
+  let composedSetter = indexedSetter.andThen(innerSetter)
+  let composedIndexedSetter = indexedSetter.andThenI(idIndexedLens.toIndexedSetter())
+  println("${indexedSetter.set("Momo", person).name} ${indexedSetter.modifyI((i: Int, value: String) => value + show(i), person).name} ${composedSetter.set("Momo", person).name} ${composedIndexedSetter.set("Momo", person).name}")
+}
+
+def traversalChecks(): Unit @io = {
+  let indexed: IndexedTraversal[Int, List[Int], List[Int], Int, Int] = indexedListTraversal()
+  let idTraversal: Traversal[Int, Int, Int, Int] = Traversal(IdentityWander())
+  let idIndexed: IndexedTraversal[Int, Int, Int, Int, Int] =
+    IndexedTraversal(Traversal(IdentityIndexedWander()))
+  let composed = indexed.andThen(idTraversal)
+  let composedIndexed = indexed.andThenI(idIndexed)
+  println("${indexed.toList(listOf(10, 20, 30))} ${indexed.getAll(listOf(10, 20, 30))} ${indexed.preview(listOf(10, 20, 30))} ${indexed.length(listOf(10, 20, 30))}")
+  println("${indexed.modifyI((i: Int, value: Int) => i * 100 + value, listOf(10, 20, 30))} ${indexed.modifyF(OptionApplicative, (i: Int, value: Int) => if (i == 1) None else Some(value), listOf(10, 20, 30))}")
+  println("${composed.toList(listOf(10, 20))} ${composedIndexed.toList(listOf(10, 20))}")
+
+  let indexedSequence = indexedSequenceTraversal()
+  println("${indexedSequence.toList(sequenceOf(1, 2, 3))} ${indexedSequence.modifyI((i: Int, value: Int) => i * 10 + value, sequenceOf(1, 2, 3)).toList()}")
+}
+
+def foldChecks(): Unit @io = {
+  let indexed: IndexedTraversal[Int, List[Int], List[Int], Int, Int] = indexedListTraversal()
+  let indexedFold = indexed.toIndexedFold()
+  let idTraversal: Traversal[Int, Int, Int, Int] = Traversal(IdentityWander())
+  let idFold: Fold[Int, Int] = foldOfOptic(idTraversal.toVTraversal())
+  let innerIndexedFold = indexedGetterOf((value: Int) => 0, (value: Int) => value).toIndexedFold()
+  let composedFold = indexedFold.andThen(idFold)
+  let composedIndexedFold = indexedFold.andThenI(innerIndexedFold)
+  println("${indexedFold.getAll(listOf(1, 2, 3))} ${indexedFold.toList(listOf(1, 2, 3))} ${indexedFold.preview(listOf(1, 2, 3))} ${indexedFold.length(listOf(1, 2, 3))} ${indexedFold.contains((i: Int, value: Int) => i == 1 && value == 2, listOf(1, 2, 3))} ${indexedFold.find((i: Int, value: Int) => value > 2, listOf(1, 2, 3))}")
+  println("${composedFold.toList(listOf(4, 5))} ${composedIndexedFold.toList(listOf(4, 5))}")
+}
+
+def affineChecks(): Unit @io = {
+  let numberPrism = prismOf((value: Value) => match (value) {
+    case Num(number) -> Right(number)
+    case Text(text) -> Left(value)
+  }, (number: Int) => Num(number))
+  let indexedAffine: IndexedAffineTraversal[Int, Value, Value, Int, Int] =
+    indexedAffineTraversalOf((value: Value) => 0, prismAffineTraversal(numberPrism))
+  let indexedAffineFold = indexedAffine.toIndexedAffineFold()
+  let idAffine = lensAffineTraversal(lensOf((value: Int) => value, (value: Int, source: Int) => value))
+  let idAffineFold: AffineFold[Int, Int] = lensAffineFold(lensOf((value: Int) => value, (value: Int, source: Int) => value))
+  let composedAffine = indexedAffine.andThen(idAffine)
+  let innerIndexedAffine = indexedAffineTraversalOf((value: Int) => 0, idAffine)
+  let composedIndexedAffine = indexedAffine.andThenI(innerIndexedAffine)
+  let composedAffineFold = indexedAffineFold.andThen(idAffineFold)
+  let innerIndexedAffineFold = innerIndexedAffine.toIndexedAffineFold()
+  let composedIndexedAffineFold = indexedAffineFold.andThenI(innerIndexedAffineFold)
+  println("${indexedAffine.selectI(Num(3))} ${indexedAffine.preview(Num(3))} ${indexedAffine.matches(Text("x"))} ${valueText(indexedAffine.modifyI((i: Int, value: Int) => value + i, Num(3)))}")
+  println("${composedAffine.preview(Num(4))} ${composedIndexedAffine.preview(Num(4))} ${composedIndexedAffine.preview(Text("x"))}")
+  println("${composedAffineFold.preview(Num(4))} ${composedIndexedAffineFold.preview(Num(4))}")
+}
+
+def main(): Unit @io = {
+  lensChecks()
+  traversalChecks()
+  foldChecks()
+  affineChecks()
+}

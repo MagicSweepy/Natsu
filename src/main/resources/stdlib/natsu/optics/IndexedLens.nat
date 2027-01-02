@@ -1,0 +1,75 @@
+namespace natsu.optics
+
+class IndexedLens[I, S, T, A, B](private let optic: Lens[S, T, IndexedFocus[I, A], B]) { self =>
+  def getI(source: S): (I, A) @pure = {
+    let pair = optic.get(source)
+    (pair.index, pair.value)
+  }
+
+  def get(source: S): A @pure = {
+    let pair = optic.get(source)
+    pair.value
+  }
+
+  def index(source: S): I @pure = {
+    let pair = optic.get(source)
+    pair.index
+  }
+
+  def set(value: B, source: S): T @pure = optic.set(value, source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    optic.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def toIndexedGetter(): IndexedGetter[I, S, A] @pure =
+    IndexedGetter(getterOf((source: S) => optic.get(source)))
+
+  def toIndexedSetter(): IndexedSetter[I, S, T, A, B] @pure =
+    IndexedSetter(setterOfOptic(optic.toVOptic()))
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(foldOfOptic(optic.toVOptic()))
+
+  def toIndexedAffineTraversal(): IndexedAffineTraversal[I, S, T, A, B] @pure =
+    IndexedAffineTraversal(lensAffineTraversal(optic))
+
+  def andThen[A1, B1](other: Lens[A, B, A1, B1]): IndexedLens[I, S, T, A1, B1] = {
+    let outer = self
+    let composed = lensOf((source: S) => {
+      let pair = outer.getI(source)
+      IndexedFocus(pair.0, other.get(pair.1))
+    }, (value: B1, source: S) => {
+      let pair = outer.getI(source)
+      outer.set(other.set(value, pair.1), source)
+    })
+    IndexedLens(composed)
+  }
+
+  def andThenI[J, A1, B1](other: IndexedLens[J, A, B, A1, B1]): IndexedLens[(I, J), S, T, A1, B1] = {
+    let outer = self
+    let composed = lensOf((source: S) => {
+      let pair = outer.getI(source)
+      let inner = other.getI(pair.1)
+      IndexedFocus((pair.0, inner.0), inner.1)
+    }, (value: B1, source: S) => {
+      let pair = outer.getI(source)
+      outer.set(other.set(value, pair.1), source)
+    })
+    IndexedLens(composed)
+  }
+}
+
+def indexedLensOf[I, S, T, A, B](index: (S) -> I,
+                                 getter: (S) -> A,
+                                 setter: (B, S) -> T): IndexedLens[I, S, T, A, B] @pure =
+  IndexedLens(lensOf((source: S) => IndexedFocus(index(source), getter(source)),
+                     (value: B, source: S) => setter(value, source)))
+
+def indexedLensOfLens[I, S, T, A, B](index: (S) -> I,
+                                     lens: Lens[S, T, A, B]): IndexedLens[I, S, T, A, B] @pure =
+  indexedLensOf(index,
+                (source: S) => lens.get(source),
+                (value: B, source: S) => lens.set(value, source))

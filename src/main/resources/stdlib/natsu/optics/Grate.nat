@@ -1,0 +1,29 @@
+namespace natsu.optics
+
+using natsu.Bicartesian
+
+class Grate[S, T, A, B](private let grateFn: (((S) -> A) -> B) -> T) :: Optic[S, T, A, B] { self =>
+  def grate(f: (((S) -> A) -> B)): T @pure = {
+    let function = grateFn
+    function(f)
+  }
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    grate((getter: (S) -> A) => f(getter(source)))
+
+  def set(value: B, source: S): T @pure =
+    grate((getter: (S) -> A) => value)
+
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure = {
+    let closed = prof.close(pab)
+    prof.dimap(closed,
+               (source: S) => (getter: (S) -> A) => getter(source),
+               (receiver: ((S) -> A) -> B) => grate(receiver))
+  }
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+}
+
+def grateOf[S, T, A, B](grateFn: (((S) -> A) -> B) -> T): Grate[S, T, A, B] @pure =
+  Grate(grateFn)

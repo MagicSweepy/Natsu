@@ -1,0 +1,88 @@
+namespace natsu.optics
+
+using natsu.{Either, Left, None, Option, Right, Some}
+
+class IndexedAffineTraversal[I, S, T, A, B](
+    private let affine: AffineTraversal[S, T, IndexedFocus[I, A], B]) { self =>
+  def selectI(source: S): Either[T, (I, A)] @pure =
+    match (affine.select(source)) {
+      case Left(residual) -> Left(residual)
+      case Right(pair) -> Right((pair.index, pair.value))
+    }
+
+  def set(value: B, source: S): T @pure = affine.set(value, source)
+
+  def preview(source: S): Option[(I, A)] @pure =
+    match (selectI(source)) {
+      case Left(residual) -> None
+      case Right(pair) -> Some(pair)
+    }
+
+  def matches(source: S): Bool @pure =
+    match (selectI(source)) {
+      case Left(residual) -> false
+      case Right(pair) -> true
+    }
+
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    affine.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    affine.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(foldOfOptic(affine.toVAffineTraversal()))
+
+  def toIndexedAffineFold(): IndexedAffineFold[I, S, A] @pure =
+    IndexedAffineFold(affineFoldOfOptic(affine.toVAffineTraversal()))
+
+  def toIndexedSetter(): IndexedSetter[I, S, T, A, B] @pure =
+    IndexedSetter(setterOfOptic(affine.toVAffineTraversal()))
+
+  def andThen[A1, B1](other: AffineTraversal[A, B, A1, B1]): IndexedAffineTraversal[I, S, T, A1, B1] = {
+    let outer = self
+    IndexedAffineTraversal(affineTraversalOf(
+      (source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> Left(residual)
+        case Right(pair) -> match (other.select(pair.1)) {
+          case Left(intermediate) -> Left(outer.set(intermediate, source))
+          case Right(focus) -> Right(IndexedFocus(pair.0, focus))
+        }
+      },
+      (value: B1, source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> residual
+        case Right(pair) -> outer.set(other.set(value, pair.1), source)
+      }))
+  }
+
+  def andThenI[J, A1, B1](
+      other: IndexedAffineTraversal[J, A, B, A1, B1]): IndexedAffineTraversal[(I, J), S, T, A1, B1] = {
+    let outer = self
+    IndexedAffineTraversal(affineTraversalOf(
+      (source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> Left(residual)
+        case Right(pair) -> match (other.selectI(pair.1)) {
+          case Left(intermediate) -> Left(outer.set(intermediate, source))
+          case Right(inner) -> Right(IndexedFocus((pair.0, inner.0), inner.1))
+        }
+      },
+      (value: B1, source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> residual
+        case Right(pair) -> outer.set(other.set(value, pair.1), source)
+      }))
+  }
+}
+
+def indexedAffineTraversalOf[I, S, T, A, B](
+    index: (S) -> I,
+    affine: AffineTraversal[S, T, A, B]): IndexedAffineTraversal[I, S, T, A, B] @pure =
+  IndexedAffineTraversal(affineTraversalOf(
+    (source: S) => match (affine.select(source)) {
+      case Left(residual) -> Left(residual)
+      case Right(focus) -> Right(IndexedFocus(index(source), focus))
+    },
+    (value: B, source: S) => affine.set(value, source)))
+
+def indexedAffineTraversalOfPair[I, S, T, A, B](
+    affine: AffineTraversal[S, T, IndexedFocus[I, A], B]): IndexedAffineTraversal[I, S, T, A, B] @pure =
+  IndexedAffineTraversal(affine)

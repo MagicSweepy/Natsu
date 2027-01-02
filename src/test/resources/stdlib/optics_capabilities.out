@@ -1,0 +1,19 @@
+Natsu Cons(Natsu, Nil) Some(Natsu) 1 true Some(Natsu)
+Cons(Natsu, Nil) Natsu!
+Cons(1, Cons(2, Cons(3, Nil))) Some(1) 3 true Some(3)
+(a, 1) (2, b)
+Cons((a, 1), Nil)
+Some(3) None true false
+Cons(3, Nil) None Num(4)
+Some(5) false Num(6)
+Num(9) Text(x)
+Some(4) false
+Num(12)
+Num(3)
+Cons(7, Nil) Num(8)
+Some(Natsu) Natsu! Some(Natsu)
+Momo Natsu! Natsu?
+Cons(0, Cons(0, Cons(0, Nil)))
+v3
+v4 z
+v5

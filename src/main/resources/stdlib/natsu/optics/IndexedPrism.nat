@@ -1,0 +1,80 @@
+namespace natsu.optics
+
+using natsu.{Either, Left, None, Option, Right, Some}
+
+class IndexedPrism[I, S, T, A, B](private let prism: Prism[S, T, IndexedFocus[I, A], B]) { self =>
+  def selectI(source: S): Either[T, (I, A)] @pure =
+    match (prism.select(source)) {
+      case Left(residual) -> Left(residual)
+      case Right(pair) -> Right((pair.index, pair.value))
+    }
+
+  def preview(source: S): Option[(I, A)] @pure =
+    match (selectI(source)) {
+      case Left(residual) -> None
+      case Right(pair) -> Some(pair)
+    }
+
+  def matches(source: S): Bool @pure =
+    match (selectI(source)) {
+      case Left(residual) -> false
+      case Right(pair) -> true
+    }
+
+  def build(value: B): T @pure = prism.build(value)
+
+  def set(value: B, source: S): T @pure = prism.set(value, source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    prism.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    prism.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def andThen[A1, B1](other: Prism[A, B, A1, B1]): IndexedPrism[I, S, T, A1, B1] = {
+    let outer = self
+    IndexedPrism(prismOf(
+      (source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> Left(residual)
+        case Right(pair) -> match (other.select(pair.1)) {
+          case Left(intermediate) -> Left(outer.set(intermediate, source))
+          case Right(focus) -> Right(IndexedFocus(pair.0, focus))
+        }
+      },
+      (value: B1) => outer.build(other.build(value))))
+  }
+
+  def andThenI[J, A1, B1](other: IndexedPrism[J, A, B, A1, B1]): IndexedPrism[(I, J), S, T, A1, B1] = {
+    let outer = self
+    IndexedPrism(prismOf(
+      (source: S) => match (outer.selectI(source)) {
+        case Left(residual) -> Left(residual)
+        case Right(pair) -> match (other.selectI(pair.1)) {
+          case Left(intermediate) -> Left(outer.set(intermediate, source))
+          case Right(inner) -> Right(IndexedFocus((pair.0, inner.0), inner.1))
+        }
+      },
+      (value: B1) => outer.build(other.build(value))))
+  }
+
+  def toIndexedAffineTraversal(): IndexedAffineTraversal[I, S, T, A, B] @pure =
+    IndexedAffineTraversal(prismAffineTraversal(prism))
+
+  def toIndexedAffineFold(): IndexedAffineFold[I, S, A] @pure =
+    IndexedAffineFold(affineFoldOfOptic(prism.toVOptic()))
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(foldOfOptic(prism.toVOptic()))
+
+  def toIndexedSetter(): IndexedSetter[I, S, T, A, B] @pure =
+    IndexedSetter(setterOfOptic(prism.toVOptic()))
+}
+
+def indexedPrismOf[I, S, T, A, B](index: (S) -> I,
+                                  prism: Prism[S, T, A, B]): IndexedPrism[I, S, T, A, B] @pure =
+  IndexedPrism(prismOf(
+    (source: S) => match (prism.select(source)) {
+      case Left(residual) -> Left(residual)
+      case Right(focus) -> Right(IndexedFocus(index(source), focus))
+    },
+    (value: B) => prism.build(value)))

@@ -1,0 +1,14 @@
+namespace app
+
+using natsu.{IntShow, StringShow, showWith}
+using natsu.collection.{List, Sequence, listOf, sequenceOf}
+
+def main(): Unit @io = {
+  println(showWith(IntShow, 42))
+  println("${listOf(1, 2, 3).joinToString(IntShow, ", ")}")
+  println("${sequenceOf(1, 2, 3).joinToString(IntShow, " | ")}")
+  println("${listOf("a", "b").joinToString(StringShow, "/")}")
+  let emptyList: List[Int] = listOf()
+  let emptySequence: Sequence[Int] = sequenceOf()
+  println("[${emptyList.joinToString(IntShow, ",")}] [${emptySequence.joinToString(IntShow, ",")}]")
+}

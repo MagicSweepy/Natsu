@@ -1,0 +1,9 @@
+(0, 5) 5 0 7 8 5
+(0, 6) ((0, 1), 6) 7
+(0, 9) Cons(9, Nil)
+Right((0, 3)) Left(Text(x)) Some((0, 3)) false Num(4) Num(5) Num(3)
+Some((0, 6)) Some(((0, 1), 6)) Num(7)
+Some((0, 8)) Some((0, 8))
+v3:0
+v04 z
+v05 v015

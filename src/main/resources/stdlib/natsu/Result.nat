@@ -205,3 +205,12 @@ class ResultHash[A, E](private let valueHash: Hash[A],
       case Failure(error) -> 2 + errorHash.hash(error)
     }
 }
+
+class ResultShow[A, E](private let valueShow: Show[A],
+                       private let errorShow: Show[E]) :: Show[Result[A, E]] {
+  override def show(value: Result[A, E]): String @pure =
+    match (value) {
+      case Success(item) -> "Success(" + valueShow.show(item) + ")"
+      case Failure(error) -> "Failure(" + errorShow.show(error) + ")"
+    }
+}

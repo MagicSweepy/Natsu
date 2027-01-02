@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{None, Option, Some}
+using natsu.{None, Option, Show, Some}
 
 private def dequeLast[A](values: List[A]): Option[A] @pure = {
   tailrec def loop(rest: List[A], last: Option[A]): Option[A] =
@@ -86,4 +86,16 @@ object Deque {
   def empty[A](): Deque[A] @pure = Deque(Nil, Nil, 0)
 
   def fromList[A](values: List[A]): Deque[A] @pure = Deque(values, Nil, values.length())
+}
+
+class DequeShow[A](private let element: Show[A]) :: Show[Deque[A]] {
+  private def render(values: List[A]): String @pure =
+    match (values) {
+      case Nil -> ""
+      case Cons(value, Nil) -> element.show(value)
+      case Cons(value, rest) -> element.show(value) + ", " + render(rest)
+    }
+
+  override def show(value: Deque[A]): String @pure =
+    "Deque(" + render(value.toList()) + ")"
 }

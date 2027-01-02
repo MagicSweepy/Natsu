@@ -1,0 +1,52 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Either, Left, None, Option, Right, Some}
+
+class VAffineTraversal[S, T, A, B](private let selector: (S) -> Either[T, A],
+                                   private let setter: (B, S) -> T) :: VOptic[S, T, A, B] { self =>
+  def select(source: S): Either[T, A] @pure = {
+    let function = selector
+    function(source)
+  }
+
+  def set(value: B, source: S): T @pure = {
+    let function = setter
+    function(value, source)
+  }
+
+  def preview(source: S): Option[A] @pure =
+    match (select(source)) {
+      case Left(residual) -> None
+      case Right(focus) -> Some(focus)
+    }
+
+  def matches(source: S): Bool @pure =
+    match (select(source)) {
+      case Left(residual) -> false
+      case Right(focus) -> true
+    }
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    match (select(source)) {
+      case Left(residual) -> residual
+      case Right(focus) -> set(f(focus), source)
+    }
+
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: S): F[T] @E =
+    match (select(source)) {
+      case Left(residual) -> app.of(residual)
+      case Right(focus) -> app.map(f(focus), (value: B) => set(value, source))
+    }
+
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1] =
+    ComposedVOptic(self, other)
+
+  def toAffineTraversal(): AffineTraversal[S, T, A, B] @pure =
+    AffineTraversal(selector, setter)
+}
+
+def vAffineTraversalOf[S, T, A, B](selector: (S) -> Either[T, A],
+                                   setter: (B, S) -> T): VAffineTraversal[S, T, A, B] @pure =
+  VAffineTraversal(selector, setter)

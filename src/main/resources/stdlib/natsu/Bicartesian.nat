@@ -1,0 +1,21 @@
+namespace natsu
+
+trait Bicartesian[P[_, _]] :: Profunctor[P], Cartesian[P], Cocartesian[P], Closed[P] {
+  override def dimap[A, B, C, D](fab: P[A, B], f: (C) -> A, g: (B) -> D): P[C, D] @pure
+
+  override def lmap[A, B, C](fab: P[A, B], f: (C) -> A): P[C, B] @pure
+
+  override def rmap[A, B, D](fab: P[A, B], g: (B) -> D): P[A, D] @pure
+
+  override def first[A, B, C](pab: P[A, B]): P[(A, C), (B, C)] @pure
+
+  override def second[A, B, C](pab: P[A, B]): P[(C, A), (C, B)] @pure
+
+  override def left[A, B, C](pab: P[A, B]): P[Either[A, C], Either[B, C]] @pure
+
+  override def right[A, B, C](pab: P[A, B]): P[Either[C, A], Either[C, B]] @pure
+
+  def wander[S, T, A, B](wander: Wander[S, T, A, B], pab: P[A, B]): P[S, T] @pure
+
+  override def close[R, A, B](pab: P[A, B]): P[(R) -> A, (R) -> B] @pure
+}

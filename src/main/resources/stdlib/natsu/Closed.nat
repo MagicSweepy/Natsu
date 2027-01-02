@@ -1,0 +1,5 @@
+namespace natsu
+
+trait Closed[P[_, _]] :: Profunctor[P] {
+  def close[R, A, B](pab: P[A, B]): P[(R) -> A, (R) -> B] @pure
+}

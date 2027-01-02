@@ -1,0 +1,38 @@
+namespace app
+
+using natsu.{BoolShow, CharShow, Const, ConstShow, DoubleShow, EitherShow, Failure, Identity, IdentityShow, IntHash, IntOrd, IntShow, Left, None, OptionShow, PairShow, ResultShow, Right, Some, StringShow, Success, TripleShow, UnitShow}
+using natsu.collection.{DequeShow, HeapShow, IteratorShow, LinkedMapShow, LinkedSetShow, ListShow, MapShow, SeqShow, SequenceShow, SetShow, dequeOf, heapOf, linkedMapOf, linkedSetOf, listOf, mapOf, sequenceOf, setOf}
+
+def primitiveShows(): Unit @io = {
+  println("${IntShow.show(42)} ${BoolShow.show(true)} ${CharShow.show('x')} ${DoubleShow.show(1.5)} ${StringShow.show("natsu")} ${UnitShow.show(())}")
+  println("${PairShow(IntShow, StringShow).show((1, "a"))} ${TripleShow(IntShow, StringShow, BoolShow).show((2, "b", false))}")
+}
+
+def sumShows(): Unit @io = {
+  println("${OptionShow(IntShow).show(Some(1))} ${OptionShow(IntShow).show(None)}")
+  println("${ResultShow(IntShow, StringShow).show(Success(2))} ${ResultShow(IntShow, StringShow).show(Failure("bad"))}")
+  println("${EitherShow(IntShow, StringShow).show(Left(3))} ${EitherShow(IntShow, StringShow).show(Right("ok"))}")
+  let identity = Identity(4)
+  println("${IdentityShow(IntShow).show(identity)}")
+  let constant: Const[Int, String] = Const(5)
+  println("${ConstShow(IntShow).show(constant)}")
+}
+
+def collectionShows(): Unit @io = {
+  println("${ListShow(IntShow).show(listOf(1, 2, 3))}")
+  println("${SeqShow(IntShow).show(listOf(1, 2, 3))}")
+  println("${IteratorShow(IntShow).show(listOf(1, 2, 3).iterator())}")
+  println("${SequenceShow(IntShow).show(sequenceOf(1, 2, 3))}")
+  println("${MapShow(IntShow, StringShow).show(mapOf(IntHash, (1, "one")))}")
+  println("${SetShow(IntShow).show(setOf(IntHash, 1))}")
+  println("${HeapShow(IntShow).show(heapOf(IntOrd, 3, 1, 2))}")
+  println("${DequeShow(IntShow).show(dequeOf(1, 2, 3))}")
+  println("${LinkedMapShow(IntShow, StringShow).show(linkedMapOf(IntHash, (1, "one"), (2, "two")))}")
+  println("${LinkedSetShow(IntShow).show(linkedSetOf(IntHash, 1, 2, 3))}")
+}
+
+def main(): Unit @io = {
+  primitiveShows()
+  sumShows()
+  collectionShows()
+}

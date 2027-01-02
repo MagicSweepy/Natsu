@@ -1,0 +1,17 @@
+namespace natsu.optics
+
+class Review[T, B](private let builder: (B) -> T) {
+  def review(value: B): T @pure = {
+    let function = builder
+    function(value)
+  }
+}
+
+def reviewOf[T, B](builder: (B) -> T): Review[T, B] @pure =
+  Review(builder)
+
+def prismReview[S, T, A, B](prism: Prism[S, T, A, B]): Review[T, B] @pure =
+  reviewOf((value: B) => prism.build(value))
+
+def isoReview[S, T, A, B](iso: Iso[S, T, A, B]): Review[T, B] @pure =
+  reviewOf((value: B) => iso.to(value))

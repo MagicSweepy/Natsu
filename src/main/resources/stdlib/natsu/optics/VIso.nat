@@ -1,0 +1,63 @@
+namespace natsu.optics
+
+using natsu.{Applicative, Bicartesian}
+
+trait VIso[S, T, A, B] :: VOptic[S, T, A, B] {
+  override def modifyF[F[_], E](app: Applicative[F], f: (A) -> F[B] @E, source: S): F[T] @E
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1]
+
+  def from(source: S): A @pure
+  def to(value: B): T @pure
+  def get(source: S): A @pure
+  def set(value: B, source: S): T @pure
+  def modify(f: (A) -> B @pure, source: S): T @pure
+  def toOptic(): Iso[S, T, A, B] @pure
+}
+
+class VIsoOf[S, T, A, B](private let fromValue: (S) -> A,
+                         private let toValue: (B) -> T) :: VIso[S, T, A, B] { self =>
+  override def from(source: S): A @pure = {
+    let function = fromValue
+    function(source)
+  }
+
+  override def to(value: B): T @pure = {
+    let function = toValue
+    function(value)
+  }
+
+  override def get(source: S): A @pure = from(source)
+  override def set(value: B, source: S): T @pure = to(value)
+
+  override def modify(f: (A) -> B @pure, source: S): T @pure =
+    to(f(from(source)))
+
+  override def modifyF[F[_], E](app: Applicative[F],
+                                f: (A) -> F[B] @E,
+                                source: S): F[T] @E =
+    app.map(f(from(source)), (value: B) => to(value))
+
+  override def andThen[A1, B1](other: VOptic[A, B, A1, B1]): VOptic[S, T, A1, B1] =
+    ComposedVOptic(self, other)
+
+  override def toOptic(): Iso[S, T, A, B] @pure = VIsoAsIso(self)
+}
+
+def vIsoOf[S, T, A, B](fromValue: (S) -> A, toValue: (B) -> T): VIso[S, T, A, B] @pure =
+  VIsoOf(fromValue, toValue)
+
+class VIsoAsIso[S, T, A, B](private let iso: VIso[S, T, A, B]) :: Iso[S, T, A, B] { self =>
+  override def from(source: S): A @pure = iso.from(source)
+  override def to(value: B): T @pure = iso.to(value)
+  override def get(source: S): A @pure = from(source)
+  override def set(value: B, source: S): T @pure = to(value)
+  override def modify(f: (A) -> B @pure, source: S): T @pure = to(f(from(source)))
+
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure =
+    prof.dimap(pab, (source: S) => from(source), (value: B) => to(value))
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+
+  override def toVOptic(): VIso[S, T, A, B] @pure = iso
+}

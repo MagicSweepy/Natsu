@@ -1,0 +1,246 @@
+namespace natsu
+
+enum Either[A, B] { self =>
+  case Left(value: A)
+  case Right(value: B)
+
+  def isLeft(): Bool @pure =
+    match (self) {
+      case Left(value) -> true
+      case Right(value) -> false
+    }
+
+  def isRight(): Bool @pure = !isLeft()
+
+  def getOrElse(fallback: B): B @pure =
+    match (self) {
+      case Left(value) -> fallback
+      case Right(value) -> value
+    }
+
+  def fold[C, E](ifLeft: (A) -> C @E, ifRight: (B) -> C @E): C @E =
+    match (self) {
+      case Left(value) -> ifLeft(value)
+      case Right(value) -> ifRight(value)
+    }
+
+  def map[B2, R](f: (B) -> B2 @R): Either[A, B2] @R =
+    match (self) {
+      case Left(value) -> Left(value)
+      case Right(value) -> Right(f(value))
+    }
+
+  def mapLeft[A2, R](f: (A) -> A2 @R): Either[A2, B] @R =
+    match (self) {
+      case Left(value) -> Left(f(value))
+      case Right(value) -> Right(value)
+    }
+
+  def flatMap[B2, R](f: (B) -> Either[A, B2] @R): Either[A, B2] @R =
+    match (self) {
+      case Left(value) -> Left(value)
+      case Right(value) -> f(value)
+    }
+
+  def swap(): Either[B, A] @pure =
+    match (self) {
+      case Left(value) -> Right(value)
+      case Right(value) -> Left(value)
+    }
+
+  def toOption(): Option[B] @pure =
+    match (self) {
+      case Left(value) -> None
+      case Right(value) -> Some(value)
+    }
+}
+
+object EitherBifunctor :: Bifunctor[Either] {
+  override def bimap[A, B, C, D](fab: Either[A, B], f: (A) -> C, g: (B) -> D): Either[C, D] @pure =
+    match (fab) {
+      case Left(value) -> Left(f(value))
+      case Right(value) -> Right(g(value))
+    }
+}
+
+expose EitherFunctor[L]: Functor[[X] =>> Either[L, X]] {
+  override def map[A, B, R](fa: Either[L, A], f: (A) -> B @R): Either[L, B] @R = fa.map(f)
+}
+
+expose EitherFoldable[L]: Foldable[[X] =>> Either[L, X]] {
+  override def foldLeft[A, B, R](fa: Either[L, A], init: B, f: (B, A) -> B @R): B @R =
+    match (fa) {
+      case Left(value) -> init
+      case Right(value) -> f(init, value)
+    }
+
+  override def foldMap[A, B, R](fa: Either[L, A],
+                                init: B,
+                                f: (A) -> B @R,
+                                combine: (B, B) -> B @R): B @R =
+    match (fa) {
+      case Left(value) -> init
+      case Right(value) -> combine(init, f(value))
+    }
+
+  override def forEach[A, R](fa: Either[L, A], action: (A) -> Unit @R): Unit @R =
+    match (fa) {
+      case Left(value) -> ()
+      case Right(value) -> action(value)
+    }
+
+  override def length[A](fa: Either[L, A]): Int @pure =
+    match (fa) {
+      case Left(value) -> 0
+      case Right(value) -> 1
+    }
+
+  override def isEmpty[A](fa: Either[L, A]): Bool @pure =
+    match (fa) {
+      case Left(value) -> true
+      case Right(value) -> false
+    }
+
+  override def nonEmpty[A](fa: Either[L, A]): Bool @pure =
+    match (fa) {
+      case Left(value) -> false
+      case Right(value) -> true
+    }
+
+  override def exists[A, R](fa: Either[L, A], p: (A) -> Bool @R): Bool @R =
+    match (fa) {
+      case Left(value) -> false
+      case Right(value) -> p(value)
+    }
+
+  override def forAll[A, R](fa: Either[L, A], p: (A) -> Bool @R): Bool @R =
+    match (fa) {
+      case Left(value) -> true
+      case Right(value) -> p(value)
+    }
+
+  override def count[A, R](fa: Either[L, A], p: (A) -> Bool @R): Int @R =
+    match (fa) {
+      case Left(value) -> 0
+      case Right(value) -> if (p(value)) 1 else 0
+    }
+
+  override def find[A, R](fa: Either[L, A], p: (A) -> Bool @R): Option[A] @R =
+    match (fa) {
+      case Left(value) -> None
+      case Right(value) -> if (p(value)) Some(value) else None
+    }
+}
+
+expose EitherApplicative[L]: Applicative[[X] =>> Either[L, X]] {
+  override def map[A, B, R](fa: Either[L, A], f: (A) -> B @R): Either[L, B] @R = fa.map(f)
+  override def of[A](value: A): Either[L, A] @pure = Right(value)
+
+  override def ap[A, B](ff: Either[L, (A) -> B], fa: Either[L, A]): Either[L, B] @pure =
+    match (ff) {
+      case Left(error) -> Left(error)
+      case Right(f) -> fa.map(f)
+    }
+}
+
+expose EitherMonad[L]: Monad[[X] =>> Either[L, X]] {
+  override def map[A, B, R](fa: Either[L, A], f: (A) -> B @R): Either[L, B] @R = fa.map(f)
+  override def of[A](value: A): Either[L, A] @pure = Right(value)
+
+  override def ap[A, B](ff: Either[L, (A) -> B], fa: Either[L, A]): Either[L, B] @pure =
+    match (ff) {
+      case Left(error) -> Left(error)
+      case Right(f) -> fa.map(f)
+    }
+
+  override def flatMap[A, B, R](fa: Either[L, A], f: (A) -> Either[L, B] @R): Either[L, B] @R =
+    fa.flatMap(f)
+}
+
+expose EitherTraversable[L]: Traversable[[X] =>> Either[L, X]] {
+  override def map[A, B, R](fa: Either[L, A], f: (A) -> B @R): Either[L, B] @R = fa.map(f)
+
+  override def foldLeft[A, B, R](fa: Either[L, A], init: B, f: (B, A) -> B @R): B @R =
+    match (fa) {
+      case Left(value) -> init
+      case Right(value) -> f(init, value)
+    }
+
+  override def traverse[G[_], A, B, R](app: Applicative[G],
+                                     fa: Either[L, A],
+                                     f: (A) -> G[B] @R): G[Either[L, B]] @R =
+    match (fa) {
+      case Left(value) -> app.of(Left(value))
+      case Right(value) -> app.map(f(value), (b) => Right(b))
+    }
+
+  def sequence[G[_], A](app: Applicative[G], values: Either[L, G[A]]): G[Either[L, A]] @pure =
+    match (values) {
+      case Left(error) -> app.of(Left(error))
+      case Right(value) -> app.map(value, (a) => Right(a))
+    }
+}
+
+expose EitherMonadError[L]: MonadError[[X] =>> Either[L, X], L] {
+  override def map[A, B, R](fa: Either[L, A], f: (A) -> B @R): Either[L, B] @R = fa.map(f)
+  override def of[A](value: A): Either[L, A] @pure = Right(value)
+
+  override def ap[A, B](ff: Either[L, (A) -> B], fa: Either[L, A]): Either[L, B] @pure =
+    match (ff) {
+      case Left(error) -> Left(error)
+      case Right(f) -> fa.map(f)
+    }
+
+  override def flatMap[A, B, R](fa: Either[L, A], f: (A) -> Either[L, B] @R): Either[L, B] @R =
+    fa.flatMap(f)
+
+  override def raise[A](error: L): Either[L, A] @pure = Left(error)
+
+  override def handleError[A, R](fa: Either[L, A], handler: (L) -> Either[L, A] @R): Either[L, A] @R =
+    match (fa) {
+      case Left(error) -> handler(error)
+      case Right(value) -> Right(value)
+    }
+}
+
+class EitherShow[A, B](private let leftShow: Show[A],
+                       private let rightShow: Show[B]) :: Show[Either[A, B]] {
+  override def show(value: Either[A, B]): String @pure =
+    match (value) {
+      case Left(item) -> "Left(" + leftShow.show(item) + ")"
+      case Right(item) -> "Right(" + rightShow.show(item) + ")"
+    }
+}
+
+private def eitherSame[A, B](leftEq: Eq[A],
+                            rightEq: Eq[B],
+                            left: Either[A, B],
+                            right: Either[A, B]): Bool @pure =
+  match (left) {
+    case Left(lvalue) -> match (right) {
+      case Left(rvalue) -> leftEq.same(lvalue, rvalue)
+      case Right(value) -> false
+    }
+    case Right(lvalue) -> match (right) {
+      case Left(value) -> false
+      case Right(rvalue) -> rightEq.same(lvalue, rvalue)
+    }
+  }
+
+class EitherEq[A, B](private let leftEq: Eq[A],
+                     private let rightEq: Eq[B]) :: Eq[Either[A, B]] {
+  override def same(left: Either[A, B], right: Either[A, B]): Bool @pure =
+    eitherSame(leftEq, rightEq, left, right)
+}
+
+class EitherHash[A, B](private let leftHash: Hash[A],
+                       private let rightHash: Hash[B]) :: Hash[Either[A, B]] {
+  override def same(left: Either[A, B], right: Either[A, B]): Bool @pure =
+    eitherSame(leftHash, rightHash, left, right)
+
+  override def hash(value: Either[A, B]): Int @pure =
+    match (value) {
+      case Left(item) -> 1 + leftHash.hash(item)
+      case Right(item) -> 2 + rightHash.hash(item)
+    }
+}

@@ -1,0 +1,31 @@
+namespace natsu
+
+class Const[C, A](private let stored: C) {
+  def getConst(): C @pure = stored
+}
+
+expose ConstFunctor[C]: Functor[[X] =>> Const[C, X]] {
+  override def map[A, B, E](fa: Const[C, A], f: (A) -> B @E): Const[C, B] @E =
+    Const(fa.getConst())
+}
+
+expose ConstApplicative[C](monoid: Monoid[C]): Applicative[[X] =>> Const[C, X]] {
+  override def map[A, B, E](fa: Const[C, A], f: (A) -> B @E): Const[C, B] @E =
+    Const(fa.getConst())
+
+  override def of[A](value: A): Const[C, A] @pure =
+    Const(monoid.empty())
+
+  override def ap[A, B](ff: Const[C, (A) -> B], fa: Const[C, A]): Const[C, B] @pure =
+    Const(monoid.combine(ff.getConst(), fa.getConst()))
+}
+
+object ConstBifunctor :: Bifunctor[Const] {
+  override def bimap[A, B, C, D](fab: Const[A, B], f: (A) -> C, g: (B) -> D): Const[C, D] @pure =
+    Const(f(fab.getConst()))
+}
+
+class ConstShow[C, A](private let baseShow: Show[C]) :: Show[Const[C, A]] {
+  override def show(value: Const[C, A]): String @pure =
+    "Const(" + baseShow.show(value.getConst()) + ")"
+}

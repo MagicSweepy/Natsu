@@ -1,0 +1,111 @@
+namespace natsu.optics
+
+using natsu.{BoolOrMonoid, IntAddMonoid, Monoid, None, Option, OptionMonoid, Some}
+using natsu.collection.{List, ListMonoid, listOf}
+
+class IndexedFold[I, S, A](private let fold: Fold[S, IndexedFocus[I, A]]) { self =>
+  def foldMap[M](monoid: Monoid[M], f: (I, A) -> M @pure, source: S): M @pure =
+    fold.foldMap(monoid,
+                 (pair: IndexedFocus[I, A]) => f(pair.index, pair.value),
+                 source)
+
+  def getAll(source: S): List[A] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf(value), source)
+
+  def toList(source: S): List[(I, A)] @pure =
+    foldMap(ListMonoid, (index: I, value: A) => listOf((index, value)), source)
+
+  def preview(source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid, (index: I, value: A) => Some((index, value)), source)
+
+  def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (index: I, value: A) => 1, source)
+
+  def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  def contains(p: (I, A) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (index: I, value: A) => p(index, value), source)
+
+  def find(p: (I, A) -> Bool @pure, source: S): Option[(I, A)] @pure =
+    foldMap(OptionMonoid,
+            (index: I, value: A) => if (p(index, value)) Some((index, value)) else None,
+            source)
+
+  def andThen[A1](other: Fold[A, A1]): IndexedFold[I, S, A1] =
+    IndexedFold(IndexedFoldAndFold(self, other))
+
+  def andThenI[J, A1](other: IndexedFold[J, A, A1]): IndexedFold[(I, J), S, A1] =
+    IndexedFold(IndexedFoldAndIndexedFold(self, other))
+}
+
+private class IndexedFoldAndFold[I, S, A, A1](
+    private let outer: IndexedFold[I, S, A],
+    private let inner: Fold[A, A1]) :: Fold[S, IndexedFocus[I, A1]] {
+  override def foldMap[M](monoid: Monoid[M],
+                          f: (IndexedFocus[I, A1]) -> M @pure,
+                          source: S): M @pure =
+    outer.foldMap(monoid,
+                  (i: I, a: A) =>
+                    inner.foldMap(monoid,
+                                  (a1: A1) => f(IndexedFocus(i, a1)),
+                                  a),
+                  source)
+
+  override def getAll(source: S): List[IndexedFocus[I, A1]] @pure =
+    foldMap(ListMonoid, (pair: IndexedFocus[I, A1]) => listOf(pair), source)
+
+  override def preview(source: S): Option[IndexedFocus[I, A1]] @pure =
+    foldMap(OptionMonoid, (pair: IndexedFocus[I, A1]) => Some(pair), source)
+
+  override def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (pair: IndexedFocus[I, A1]) => 1, source)
+
+  override def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  override def contains(p: (IndexedFocus[I, A1]) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (pair: IndexedFocus[I, A1]) => p(pair), source)
+
+  override def find(p: (IndexedFocus[I, A1]) -> Bool @pure, source: S): Option[IndexedFocus[I, A1]] @pure =
+    foldMap(OptionMonoid,
+            (pair: IndexedFocus[I, A1]) => if (p(pair)) Some(pair) else None,
+            source)
+}
+
+private class IndexedFoldAndIndexedFold[I, J, S, A, A1](
+    private let outer: IndexedFold[I, S, A],
+    private let inner: IndexedFold[J, A, A1]) :: Fold[S, IndexedFocus[(I, J), A1]] {
+  override def foldMap[M](monoid: Monoid[M],
+                          f: (IndexedFocus[(I, J), A1]) -> M @pure,
+                          source: S): M @pure =
+    outer.foldMap(monoid,
+                  (i: I, a: A) =>
+                    inner.foldMap(monoid,
+                                  (j: J, a1: A1) => f(IndexedFocus((i, j), a1)),
+                                  a),
+                  source)
+
+  override def getAll(source: S): List[IndexedFocus[(I, J), A1]] @pure =
+    foldMap(ListMonoid, (pair: IndexedFocus[(I, J), A1]) => listOf(pair), source)
+
+  override def preview(source: S): Option[IndexedFocus[(I, J), A1]] @pure =
+    foldMap(OptionMonoid, (pair: IndexedFocus[(I, J), A1]) => Some(pair), source)
+
+  override def length(source: S): Int @pure =
+    foldMap(IntAddMonoid, (pair: IndexedFocus[(I, J), A1]) => 1, source)
+
+  override def isEmpty(source: S): Bool @pure =
+    length(source) == 0
+
+  override def contains(p: (IndexedFocus[(I, J), A1]) -> Bool @pure, source: S): Bool @pure =
+    foldMap(BoolOrMonoid, (pair: IndexedFocus[(I, J), A1]) => p(pair), source)
+
+  override def find(p: (IndexedFocus[(I, J), A1]) -> Bool @pure, source: S): Option[IndexedFocus[(I, J), A1]] @pure =
+    foldMap(OptionMonoid,
+            (pair: IndexedFocus[(I, J), A1]) => if (p(pair)) Some(pair) else None,
+            source)
+}
+
+def indexedFoldOf[I, S, A](fold: Fold[S, IndexedFocus[I, A]]): IndexedFold[I, S, A] @pure =
+  IndexedFold(fold)

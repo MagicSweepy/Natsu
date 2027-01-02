@@ -1,0 +1,102 @@
+namespace app
+
+using natsu.{Either, FunctionP, FunctionPBicartesian, Identity, Left, None, Option, OptionApplicative, Right, Some}
+using natsu.collection.{List, listOf}
+using natsu.optics.{AffineFold, AffineTraversal, Fold, Grate, Getter, Iso, Review, Setter, affineFoldOfOptic, affineTraversalOf, affineTraversalFold, affineTraversalSetter, foldOfOptic, getterOf, grateOf, isoFold, isoGetter, isoOf, isoReview, isoSetter, lensAffineFold, lensAffineTraversal, lensFold, lensGetter, lensOf, lensSetter, listTraversal, prismAffineFold, prismAffineTraversal, prismFold, prismOf, prismReview, prismSetter, reviewOf, setterOfModifier, setterOfOptic, traversalFold, traversalSetter}
+
+class Address(let city: String)
+class Person(let name: String, let address: Address)
+
+enum Value {
+  case Num(value: Int)
+  case Text(value: String)
+}
+
+def valueText(value: Value): String @pure =
+  match (value) {
+    case Num(number) -> "Num(" + show(number) + ")"
+    case Text(text) -> "Text(" + text + ")"
+  }
+
+def readChecks(): Unit @io = {
+  let person = Person("Natsu", Address("Kyoto"))
+  let nameLens = lensOf((value: Person) => value.name, (name: String, value: Person) => Person(name, value.address))
+  let nameGetter: Getter[Person, String] = lensGetter(nameLens)
+  let nameFold: Fold[Person, String] = nameGetter
+  let suffixGetter: Getter[String, String] = getterOf((value: String) => value + "!")
+  let composedGetter = nameGetter.andThen(suffixGetter)
+  println("${nameGetter.get(person)} ${nameGetter.getAll(person)} ${nameGetter.preview(person)} ${nameGetter.length(person)} ${nameGetter.contains((x: String) => x == "Natsu", person)} ${nameGetter.find((x: String) => x == "Natsu", person)}")
+  println("${nameFold.getAll(person)} ${composedGetter.get(person)}")
+
+  let intTraversal = listTraversal()
+  let intFold: Fold[List[Int], Int] = traversalFold(intTraversal)
+  println("${intFold.getAll(listOf(1, 2, 3))} ${intFold.preview(listOf(1, 2, 3))} ${intFold.length(listOf(1, 2, 3))} ${intFold.contains((x: Int) => x == 2, listOf(1, 2, 3))} ${intFold.find((x: Int) => x > 2, listOf(1, 2, 3))}")
+
+  let swapIso: Iso[(Int, String), (Int, String), (String, Int), (String, Int)] =
+    isoOf((pair: (Int, String)) => (pair.1, pair.0), (pair: (String, Int)) => (pair.1, pair.0))
+  println("${isoGetter(swapIso).get((1, "a"))} ${isoReview(swapIso).review(("b", 2))}")
+  println("${isoFold(swapIso).getAll((1, "a"))}")
+}
+
+def prismChecks(): Unit @io = {
+  let numberPrism = prismOf((value: Value) => match (value) {
+    case Num(number) -> Right(number)
+    case Text(text) -> Left(value)
+  }, (number: Int) => Num(number))
+  let numberFold: AffineFold[Value, Int] = prismAffineFold(numberPrism)
+  let numberAsFold: Fold[Value, Int] = numberFold
+  println("${numberFold.preview(Num(3))} ${numberFold.preview(Text("x"))} ${numberFold.matches(Num(3))} ${numberFold.matches(Text("x"))}")
+  println("${numberAsFold.getAll(Num(3))} ${prismFold(numberPrism).preview(Text("x"))} ${valueText(prismReview(numberPrism).review(4))}")
+  let affineFromPrism = prismAffineTraversal(numberPrism)
+  println("${affineFromPrism.preview(Num(5))} ${affineFromPrism.matches(Text("x"))} ${valueText(affineFromPrism.modify((number: Int) => number + 1, Num(5)))}")
+  let setter: Setter[Value, Value, Int, Int] = prismSetter(numberPrism)
+  println("${valueText(setter.set(9, Num(1)))} ${valueText(setter.set(9, Text("x")))}")
+}
+
+def affineChecks(): Unit @io = {
+  let affine: AffineTraversal[Value, Value, Int, Int] =
+    affineTraversalOf((value: Value) => match (value) {
+      case Num(number) -> Right(number)
+      case Text(text) -> Left(value)
+    }, (number: Int, ignored: Value) => Num(number))
+  let affineFold: AffineFold[Value, Int] = affineFoldOfOptic(affine.toVAffineTraversal())
+  println("${affineFold.preview(Num(4))} ${affineFold.matches(Text("x"))}")
+  let evaled = affine.eval(FunctionPBicartesian, FunctionP((number: Int) => number * 2)).run(Num(6))
+  println("${valueText(evaled)}")
+  let maybe: Option[Value] = affine.toVAffineTraversal().modifyF(OptionApplicative, (number: Int) => if (number > 0) Some(number + 1) else None, Num(2))
+  println("${match (maybe) { case Some(value) -> valueText(value); case None -> "none" }}")
+  println("${affineTraversalFold(affine).getAll(Num(7))} ${valueText(affineTraversalSetter(affine).set(8, Num(1)))}")
+}
+
+def conversionChecks(): Unit @io = {
+  let person = Person("Natsu", Address("Kyoto"))
+  let nameLens = lensOf((value: Person) => value.name, (name: String, value: Person) => Person(name, value.address))
+  let lensAffine = lensAffineTraversal(nameLens)
+  let lensRead: AffineFold[Person, String] = lensAffineFold(nameLens)
+  println("${lensAffine.preview(person)} ${lensAffine.modify((name: String) => name + "!", person).name} ${lensRead.preview(person)}")
+  let nameSetter: Setter[Person, Person, String, String] = lensSetter(nameLens)
+  let wholeSetter: Setter[String, String, String, String] = setterOfModifier((f: (String) -> String, source: String) => f(source))
+  let composed = nameSetter.andThen(wholeSetter)
+  println("${nameSetter.set("Momo", person).name} ${nameSetter.modify((x: String) => x + "!", person).name} ${composed.modify((x: String) => x + "?", person).name}")
+  let intTraversal = listTraversal()
+  let intSetter = traversalSetter(intTraversal)
+  println("${intSetter.set(0, listOf(1, 2, 3))}")
+}
+
+def grateChecks(): Unit @io = {
+  let identityGrate: Grate[Identity[Int], Identity[String], Int, String] =
+    grateOf((f: ((Identity[Int]) -> Int) -> String) =>
+      Identity(f((value: Identity[Int]) => value.get())))
+  println("${identityGrate.grate((getter: (Identity[Int]) -> Int) => "v" + show(getter(Identity(3)))).get()}")
+  println("${identityGrate.modify((value: Int) => "v" + show(value), Identity(4)).get()} ${identityGrate.set("z", Identity(4)).get()}")
+  let evaled = identityGrate.eval(FunctionPBicartesian, FunctionP((value: Int) => "v" + show(value))).run(Identity(5))
+  println("${evaled.get()}")
+}
+
+def main(): Unit @io = {
+  readChecks()
+  prismChecks()
+  affineChecks()
+  conversionChecks()
+  grateChecks()
+}

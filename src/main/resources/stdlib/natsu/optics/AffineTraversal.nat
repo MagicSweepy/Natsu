@@ -1,0 +1,67 @@
+namespace natsu.optics
+
+using natsu.{Bicartesian, Either, Left, None, Option, Right, Some}
+
+class AffineTraversal[S, T, A, B](private let selector: (S) -> Either[T, A],
+                                  private let setter: (B, S) -> T) :: Optic[S, T, A, B] { self =>
+  def select(source: S): Either[T, A] @pure = {
+    let function = selector
+    function(source)
+  }
+
+  def set(value: B, source: S): T @pure = {
+    let function = setter
+    function(value, source)
+  }
+
+  def preview(source: S): Option[A] @pure =
+    match (select(source)) {
+      case Left(residual) -> None
+      case Right(focus) -> Some(focus)
+    }
+
+  def matches(source: S): Bool @pure =
+    match (select(source)) {
+      case Left(residual) -> false
+      case Right(focus) -> true
+    }
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    match (select(source)) {
+      case Left(residual) -> residual
+      case Right(focus) -> set(f(focus), source)
+    }
+
+  override def eval[P[_, _]](prof: Bicartesian[P], pab: P[A, B]): P[S, T] @pure = {
+    let paired = prof.first(pab)
+    let updated = prof.rmap(paired, (pair: (B, S)) => set(pair.0, pair.1))
+    let choice = prof.left(updated)
+    prof.dimap(choice,
+               (source: S) => match (select(source)) {
+                 case Left(residual) -> Right(residual)
+                 case Right(focus) -> Left((focus, source))
+               },
+               (value: Either[T, T]) => match (value) {
+                 case Left(result) -> result
+                 case Right(result) -> result
+               })
+  }
+
+  override def andThen[A1, B1](other: Optic[A, B, A1, B1]): Optic[S, T, A1, B1] =
+    ComposedOptic(self, other)
+
+  def toVAffineTraversal(): VAffineTraversal[S, T, A, B] @pure =
+    VAffineTraversal(selector, setter)
+}
+
+def affineTraversalOf[S, T, A, B](selector: (S) -> Either[T, A],
+                                  setter: (B, S) -> T): AffineTraversal[S, T, A, B] @pure =
+  AffineTraversal(selector, setter)
+
+def lensAffineTraversal[S, T, A, B](lens: Lens[S, T, A, B]): AffineTraversal[S, T, A, B] @pure =
+  AffineTraversal((source: S) => Right(lens.get(source)),
+                  (value: B, source: S) => lens.set(value, source))
+
+def prismAffineTraversal[S, T, A, B](prism: Prism[S, T, A, B]): AffineTraversal[S, T, A, B] @pure =
+  AffineTraversal((source: S) => prism.select(source),
+                  (value: B, source: S) => prism.set(value, source))

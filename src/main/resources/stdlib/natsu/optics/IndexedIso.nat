@@ -1,0 +1,61 @@
+namespace natsu.optics
+
+class IndexedIso[I, S, T, A, B](private let iso: Iso[S, T, IndexedFocus[I, A], B]) { self =>
+  def getI(source: S): (I, A) @pure = {
+    let pair = iso.get(source)
+    (pair.index, pair.value)
+  }
+
+  def from(source: S): (I, A) @pure = getI(source)
+
+  def get(source: S): A @pure = {
+    let pair = iso.get(source)
+    pair.value
+  }
+
+  def index(source: S): I @pure = {
+    let pair = iso.get(source)
+    pair.index
+  }
+
+  def to(value: B): T @pure = iso.to(value)
+
+  def set(value: B, source: S): T @pure = iso.set(value, source)
+
+  def modify(f: (A) -> B @pure, source: S): T @pure =
+    iso.modify((pair: IndexedFocus[I, A]) => f(pair.value), source)
+
+  def modifyI(f: (I, A) -> B @pure, source: S): T @pure =
+    iso.modify((pair: IndexedFocus[I, A]) => f(pair.index, pair.value), source)
+
+  def andThen[A1, B1](other: Iso[A, B, A1, B1]): IndexedIso[I, S, T, A1, B1] = {
+    let outer = self
+    IndexedIso(isoOf((source: S) => {
+      let pair = outer.getI(source)
+      IndexedFocus(pair.0, other.from(pair.1))
+    }, (value: B1) => outer.to(other.to(value))))
+  }
+
+  def andThenI[J, A1, B1](other: IndexedIso[J, A, B, A1, B1]): IndexedIso[(I, J), S, T, A1, B1] = {
+    let outer = self
+    IndexedIso(isoOf((source: S) => {
+      let pair = outer.getI(source)
+      let inner = other.getI(pair.1)
+      IndexedFocus((pair.0, inner.0), inner.1)
+    }, (value: B1) => outer.to(other.to(value))))
+  }
+
+  def toIndexedGetter(): IndexedGetter[I, S, A] @pure =
+    IndexedGetter(getterOf((source: S) => iso.get(source)))
+
+  def toIndexedSetter(): IndexedSetter[I, S, T, A, B] @pure =
+    IndexedSetter(setterOfOptic(iso.toVOptic()))
+
+  def toIndexedFold(): IndexedFold[I, S, A] @pure =
+    IndexedFold(foldOfOptic(iso.toVOptic()))
+}
+
+def indexedIsoOf[I, S, T, A, B](index: (S) -> I,
+                                iso: Iso[S, T, A, B]): IndexedIso[I, S, T, A, B] @pure =
+  IndexedIso(isoOf((source: S) => IndexedFocus(index(source), iso.from(source)),
+                   (value: B) => iso.to(value)))

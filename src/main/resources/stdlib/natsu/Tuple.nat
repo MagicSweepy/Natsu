@@ -31,3 +31,16 @@ class TripleHash[A, B, C](private let firstHash: Hash[A],
   override def hash(value: (A, B, C)): Int @pure =
     (firstHash.hash(value.0) * 31 + secondHash.hash(value.1)) * 31 + thirdHash.hash(value.2)
 }
+
+class PairShow[A, B](private let firstShow: Show[A],
+                     private let secondShow: Show[B]) :: Show[(A, B)] {
+  override def show(value: (A, B)): String @pure =
+    "(" + firstShow.show(value.0) + ", " + secondShow.show(value.1) + ")"
+}
+
+class TripleShow[A, B, C](private let firstShow: Show[A],
+                          private let secondShow: Show[B],
+                          private let thirdShow: Show[C]) :: Show[(A, B, C)] {
+  override def show(value: (A, B, C)): String @pure =
+    "(" + firstShow.show(value.0) + ", " + secondShow.show(value.1) + ", " + thirdShow.show(value.2) + ")"
+}
