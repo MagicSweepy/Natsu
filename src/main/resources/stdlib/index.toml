@@ -33,6 +33,7 @@ files = [
   "natsu/collection/List.nat",
   "natsu/collection/Map.nat",
   "natsu/collection/Seq.nat",
+  "natsu/collection/Sequence.nat",
   "natsu/collection/Set.nat",
   "natsu/collection/Heap.nat",
   "natsu/collection/Deque.nat",

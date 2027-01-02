@@ -1,0 +1,359 @@
+namespace natsu.collection
+
+using natsu.{Applicative, Failure, Hash, None, Option, Ord, Result, Some, Success}
+
+class Sequence[A](private let step: () -> Option[(A, Sequence[A])] @pure) { self =>
+  def next(): Option[(A, Sequence[A])] @pure = {
+    let thunk = step
+    thunk()
+  }
+
+  def head(): Option[A] @pure =
+    match (next()) {
+      case None -> None
+      case Some((value, rest)) -> Some(value)
+    }
+
+  def headOption(): Option[A] @pure = head()
+
+  def tail(): Sequence[A] @pure =
+    match (next()) {
+      case None -> Sequence.empty()
+      case Some((value, rest)) -> rest
+    }
+
+  def isEmpty(): Bool @pure = match (head()) {
+    case None -> true
+    case Some(value) -> false
+  }
+
+  def length(): Int @pure = {
+    tailrec def loop(values: Sequence[A], count: Int): Int =
+      match (values.next()) {
+        case None -> count
+        case Some((value, rest)) -> loop(rest, count + 1)
+      }
+    loop(self, 0)
+  }
+
+  def getOrElse(index: Int, fallback: A): A @pure = {
+    tailrec def loop(values: Sequence[A], at: Int): A =
+      if (at < 0) fallback
+      else match (values.next()) {
+        case None -> fallback
+        case Some((value, rest)) -> if (at == 0) value else loop(rest, at - 1)
+      }
+    loop(self, index)
+  }
+
+  def elementAt(index: Int): Option[A] @pure =
+    if (index < 0) None else {
+      tailrec def loop(values: Sequence[A], at: Int): Option[A] =
+        match (values.next()) {
+          case None -> None
+          case Some((value, rest)) -> if (at == 0) Some(value) else loop(rest, at - 1)
+        }
+      loop(self, index)
+    }
+
+  def lastOption(): Option[A] @pure = {
+    tailrec def loop(values: Sequence[A], last: Option[A]): Option[A] =
+      match (values.next()) {
+        case None -> last
+        case Some((value, rest)) -> loop(rest, Some(value))
+      }
+    loop(self, None)
+  }
+
+  def map[B](f: (A) -> B @pure): Sequence[B] @pure =
+    Sequence(() => match (self.next()) {
+      case None -> None
+      case Some((value, rest)) -> Some((f(value), rest.map(f)))
+    })
+
+  def mapIndexed[B](f: (Int, A) -> B @pure): Sequence[B] @pure =
+    self.zipWithIndex().map((entry) => f(entry.1, entry.0))
+
+  def filter(p: (A) -> Bool @pure): Sequence[A] @pure =
+    Sequence(() => {
+      tailrec def loop(values: Sequence[A]): Option[(A, Sequence[A])] =
+        match (values.next()) {
+          case None -> None
+          case Some((value, rest)) ->
+            if (p(value)) Some((value, rest.filter(p))) else loop(rest)
+        }
+      loop(self)
+    })
+
+  def filterNot(p: (A) -> Bool @pure): Sequence[A] @pure =
+    self.filter((value) => !p(value))
+
+  def filterIndexed(p: (Int, A) -> Bool @pure): Sequence[A] @pure =
+    self.zipWithIndex().filter((entry) => p(entry.1, entry.0)).map((entry) => entry.0)
+
+  def flatMap[B](f: (A) -> Sequence[B] @pure): Sequence[B] @pure =
+    Sequence(() => {
+      tailrec def loop(outer: Sequence[A], inner: Sequence[B]): Option[(B, Sequence[B])] =
+        match (inner.next()) {
+          case Some((value, rest)) -> Some((value, rest.concat(outer.flatMap(f))))
+          case None -> match (outer.next()) {
+            case None -> None
+            case Some((value, rest)) -> loop(rest, f(value))
+          }
+        }
+      loop(self, Sequence.empty())
+    })
+
+  def concat(other: Sequence[A]): Sequence[A] @pure =
+    Sequence(() => match (self.next()) {
+      case None -> other.next()
+      case Some((value, rest)) -> Some((value, rest.concat(other)))
+    })
+
+  def take(count: Int): Sequence[A] @pure =
+    if (count <= 0) Sequence.empty()
+    else Sequence(() => match (self.next()) {
+      case None -> None
+      case Some((value, rest)) -> Some((value, rest.take(count - 1)))
+    })
+
+  def drop(count: Int): Sequence[A] @pure =
+    if (count <= 0) self
+    else Sequence(() => {
+      tailrec def loop(values: Sequence[A], remaining: Int): Option[(A, Sequence[A])] =
+        if (remaining <= 0) values.next() else match (values.next()) {
+          case None -> None
+          case Some((value, rest)) -> loop(rest, remaining - 1)
+        }
+      loop(self, count)
+    })
+
+  def takeWhile(p: (A) -> Bool @pure): Sequence[A] @pure =
+    Sequence(() => {
+      tailrec def loop(values: Sequence[A]): Option[(A, Sequence[A])] =
+        match (values.next()) {
+          case None -> None
+          case Some((value, rest)) ->
+            if (p(value)) Some((value, rest.takeWhile(p))) else None
+        }
+      loop(self)
+    })
+
+  def dropWhile(p: (A) -> Bool @pure): Sequence[A] @pure =
+    Sequence(() => {
+      tailrec def loop(values: Sequence[A]): Option[(A, Sequence[A])] =
+        match (values.next()) {
+          case None -> None
+          case Some((value, rest)) ->
+            if (p(value)) loop(rest) else Some((value, rest))
+        }
+      loop(self)
+    })
+
+  def zip[B](other: Sequence[B]): Sequence[(A, B)] @pure =
+    Sequence(() => match (self.next()) {
+      case None -> None
+      case Some((leftValue, leftRest)) -> match (other.next()) {
+        case None -> None
+        case Some((rightValue, rightRest)) ->
+          Some(((leftValue, rightValue), leftRest.zip(rightRest)))
+      }
+    })
+
+  def zipWithIndex(): Sequence[(A, Int)] @pure = zipWithIndexFrom(self, 0)
+
+  private def zipWithIndexFrom(values: Sequence[A], index: Int): Sequence[(A, Int)] @pure =
+    Sequence(() => match (values.next()) {
+      case None -> None
+      case Some((value, rest)) -> Some(((value, index), zipWithIndexFrom(rest, index + 1)))
+    })
+
+  def distinct(hash: Hash[A]): Sequence[A] @pure =
+    distinctFrom(hash, self, Set.empty(hash))
+
+  private def distinctFrom(hash: Hash[A], values: Sequence[A], seen: Set[A]): Sequence[A] @pure =
+    Sequence(() => {
+      tailrec def loop(rest: Sequence[A], current: Set[A]): Option[(A, Sequence[A])] =
+        match (rest.next()) {
+          case None -> None
+          case Some((value, tail)) ->
+            if (current.contains(value)) loop(tail, current)
+            else Some((value, distinctFrom(hash, tail, current.add(value))))
+        }
+      loop(values, seen)
+    })
+
+  def sortedWith(order: Ord[A]): Sequence[A] @pure =
+    Sequence(() => match (sortValues(order, self.toList())) {
+      case Nil -> None
+      case Cons(value, rest) -> Some((value, Sequence.fromList(rest)))
+    })
+
+  def reverse(): Sequence[A] @pure =
+    Sequence(() => match (self.toList().reverse()) {
+      case Nil -> None
+      case Cons(value, rest) -> Some((value, Sequence.fromList(rest)))
+    })
+
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
+    match (next()) {
+      case None -> init
+      case Some((value, rest)) -> rest.foldLeft(f(init, value), f)
+    }
+
+  def foldRight[B, E](init: B, f: (A, B) -> B @E): B @E =
+    self.toList().foldRight(init, f)
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E =
+    match (next()) {
+      case None -> ()
+      case Some((value, rest)) -> {
+        action(value)
+        rest.forEach(action)
+      }
+    }
+
+  def forEachIndexed[E](action: (Int, A) -> Unit @E): Unit @E =
+    self.zipWithIndex().forEach((entry) => action(entry.1, entry.0))
+
+  def find[E](p: (A) -> Bool @E): Option[A] @E =
+    match (next()) {
+      case None -> None
+      case Some((value, rest)) -> if (p(value)) Some(value) else rest.find(p)
+    }
+
+  def exists[E](p: (A) -> Bool @E): Bool @E =
+    match (next()) {
+      case None -> false
+      case Some((value, rest)) -> if (p(value)) true else rest.exists(p)
+    }
+
+  def forAll[E](p: (A) -> Bool @E): Bool @E =
+    match (next()) {
+      case None -> true
+      case Some((value, rest)) -> if (p(value)) rest.forAll(p) else false
+    }
+
+  def count[E](p: (A) -> Bool @E): Int @E =
+    match (next()) {
+      case None -> 0
+      case Some((value, rest)) -> (if (p(value)) 1 else 0) + rest.count(p)
+    }
+
+  def reduceOption[E](f: (A, A) -> A @E): Option[A] @E =
+    match (next()) {
+      case None -> None
+      case Some((value, rest)) -> Some(rest.foldLeft(value, f))
+    }
+
+  def partition[E](p: (A) -> Bool @E): (List[A], List[A]) @E = {
+    let initial: (List[A], List[A]) = (Nil, Nil)
+    let result = self.foldLeft(initial, (acc, value) =>
+      if (p(value)) (Cons(value, acc.0), acc.1) else (acc.0, Cons(value, acc.1)))
+    (result.0.reverse(), result.1.reverse())
+  }
+
+  def traverse[G[_], B, E](app: Applicative[G], f: (A) -> G[B] @E): G[Sequence[B]] @E =
+    app.map(ListTraversable.traverse(app, self.toList(), f), (values) => Sequence.fromList(values))
+
+  def toList(): List[A] @pure = {
+    tailrec def loop(values: Sequence[A], acc: List[A]): List[A] =
+      match (values.next()) {
+        case None -> acc.reverse()
+        case Some((value, rest)) -> loop(rest, Cons(value, acc))
+      }
+    loop(self, Nil)
+  }
+
+  def toSeq(): Seq[A] @pure = self.toList()
+
+  def toIterator(): Iterator[A] @pure = self.toList().iterator()
+
+  def toSet(hash: Hash[A]): Set[A] @pure = Set.fromList(hash, self.toList())
+
+  def toLinkedSet(hash: Hash[A]): LinkedSet[A] @pure =
+    LinkedSet.fromList(hash, self.toList())
+
+  def toDeque(): Deque[A] @pure = Deque.fromList(self.toList())
+
+  def toHeap(order: Ord[A]): Heap[A] @pure = Heap.fromList(order, self.toList())
+}
+
+private def mergeSorted[A](order: Ord[A], left: List[A], right: List[A]): List[A] @pure = {
+  tailrec def loop(lvalues: List[A], rvalues: List[A], acc: List[A]): List[A] =
+    match (lvalues) {
+      case Nil -> acc.reverse().concat(rvalues)
+      case Cons(lvalue, lrest) -> match (rvalues) {
+        case Nil -> acc.reverse().concat(lvalues)
+        case Cons(rvalue, rrest) ->
+          if (order.compare(lvalue, rvalue).isGreater()) loop(lvalues, rrest, Cons(rvalue, acc))
+          else loop(lrest, rvalues, Cons(lvalue, acc))
+      }
+    }
+  loop(left, right, Nil)
+}
+
+private def sortValues[A](order: Ord[A], values: List[A]): List[A] @pure =
+  if (values.length() <= 1) values
+  else {
+    let middle = values.length() / 2
+    mergeSorted(order, sortValues(order, values.take(middle)), sortValues(order, values.drop(middle)))
+  }
+
+object SequenceFoldable :: Foldable[Sequence] {
+  override def foldLeft[A, B, E](fa: Sequence[A], init: B, f: (B, A) -> B @E): B @E =
+    fa.foldLeft(init, f)
+}
+
+def sequenceOf[A](vararg values: List[A]): Sequence[A] @pure =
+  Sequence.fromList(values)
+
+def emptySequence[A](): Sequence[A] @pure = Sequence.empty()
+
+object Sequence {
+  def empty[A](): Sequence[A] @pure = Sequence(() => None)
+
+  def of[A](value: A): Sequence[A] @pure = Sequence(() => Some((value, Sequence.empty())))
+
+  def fromList[A](values: List[A]): Sequence[A] @pure =
+    Sequence(() => match (values) {
+      case Nil -> None
+      case Cons(value, rest) -> Some((value, Sequence.fromList(rest)))
+    })
+
+  def fromSeq[A](values: Seq[A]): Sequence[A] @pure =
+    Sequence.fromList(values.toList())
+
+  def fromIterator[A](values: Iterator[A]): Sequence[A] @pure =
+    Sequence.fromList(values.toList())
+
+  def fromOption[A](value: Option[A]): Sequence[A] @pure =
+    match (value) {
+      case None -> Sequence.empty()
+      case Some(item) -> Sequence.of(item)
+    }
+
+  def fromResult[A, E](value: Result[A, E]): Sequence[A] @pure =
+    match (value) {
+      case Success(item) -> Sequence.of(item)
+      case Failure(error) -> Sequence.empty()
+    }
+
+  def generate[A](seed: A, next: (A) -> A @pure): Sequence[A] @pure =
+    Sequence.fromStep(() => Some((seed, generateAfter(seed, next))))
+
+  def fromStep[A](step: () -> Option[(A, Sequence[A])] @pure): Sequence[A] @pure =
+    Sequence(step)
+}
+
+private def generateAfter[A](seed: A, next: (A) -> A @pure): Sequence[A] @pure =
+  Sequence.fromStep(() => {
+    let value = next(seed)
+    Some((value, generateAfter(value, next)))
+  })
+
+def [K, V] Sequence[(K, V)].toMap(hash: Hash[K]): Map[K, V] @pure =
+  Map.fromList(hash, self.toList())
+
+def [K, V] Sequence[(K, V)].toLinkedMap(hash: Hash[K]): LinkedMap[K, V] @pure =
+  LinkedMap.fromList(hash, self.toList())

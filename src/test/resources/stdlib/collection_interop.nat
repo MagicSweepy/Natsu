@@ -1,0 +1,68 @@
+namespace app
+
+using natsu.{Failure, IntHash, IntOrd, None, Option, Result, Some, Success}
+using natsu.collection.{Deque, Heap, Iterator, LinkedMap, LinkedSet, List, Map, Set, dequeOf, heapOf, linkedMapOf, linkedSetOf, listOf, mapOf, sequenceOf, setOf, toLinkedMap, toMap}
+using natsu.effects.{runWriter, tell}
+
+def listLogs(): List[Int] = runWriter(() => {
+  listOf(1, 2).forEach((value) => tell(value))
+}).1
+
+def optionLogs(): List[Int] = runWriter(() => {
+  Some(3).forEach((value) => tell(value))
+}).1
+
+def mapLogs(): List[Int] = runWriter(() => {
+  mapOf(IntHash, (1, 10), (2, 20)).forEach((key, value) => tell(key + value))
+}).1
+
+def heapLogs(): List[Int] = runWriter(() => {
+  heapOf(IntOrd, 3, 1, 2).forEach((value) => tell(value))
+}).1
+
+def main(): Unit @io = {
+  println("${listLogs()} ${optionLogs()} ${mapLogs()} ${heapLogs()}")
+
+  let list: List[Int] = listOf(1, 2, 3, 4)
+  println("${list.asSequence().filter((x) => x % 2 == 0).map((x) => x * 10).toList()}")
+  println("${list.head()} ${list.forEach((x) => ())}")
+
+  let maybe: Option[Int] = Some(4)
+  let none: Option[Int] = None
+  println("${maybe.filter((x) => x > 2)} ${maybe.filter((x) => x > 9)} ${none.filter((x) => true)}")
+
+  let result: Result[Int, String] = Success(5)
+  let failed: Result[Int, String] = Failure("bad")
+  let rlog = runWriter(() => result.forEach((x) => tell(x)))
+  let flog = runWriter(() => failed.forEach((x) => tell(x)))
+  println("${rlog} ${flog}")
+
+  let mapped: Map[Int, String] = mapOf(IntHash, (1, "one"), (2, "two"))
+  println("${mapped.find((key, value) => value == "two")} ${mapped.count((key, value) => key > 0)}")
+
+  let set: Set[Int] = setOf(IntHash, 1, 2, 3)
+  println("${set.find((x) => x > 1)} ${set.count((x) => x > 1)}")
+
+  let heap = heapOf(IntOrd, 4, 1, 3, 2)
+  println("${heap.map(IntOrd, (x) => x * 2).toList()} ${heap.filter((x) => x % 2 == 1).toList()} ${heap.foldLeft(0, (acc, x) => acc + x)}")
+  println("${heap.find((x) => x > 2)} ${heap.count((x) => x > 2)}")
+
+  let deque = dequeOf(1, 2, 3)
+  println("${deque.map((x) => x * 2).toList()} ${deque.filter((x) => x > 1).toList()}")
+  println("${deque.foldLeft("", (acc, x) => acc + "$x")} ${deque.find((x) => x == 2)} ${deque.count((x) => x > 1)}")
+
+  let linkedMap = linkedMapOf(IntHash, (1, "a"), (2, "b"), (3, "c"))
+  println("${linkedMap.mapValues((value) => value + "!").entries()} ${linkedMap.filter((key, value) => key > 1).entries()} ${linkedMap.find((key, value) => value == "c")}")
+
+  let linkedSet = linkedSetOf(IntHash, 3, 1, 2)
+  println("${linkedSet.find((x) => x == 2)} ${linkedSet.count((x) => x > 1)}")
+
+  let dequeSeq = deque.asSequence().filter((x) => x > 1).toList()
+  let heapSeq = heap.asSequence().take(2).toList()
+  let linkedMapSeq = linkedMap.asSequence().take(2).toList()
+  let linkedSetSeq = linkedSet.asSequence().take(2).toList()
+  println("${dequeSeq} ${heapSeq} ${linkedMapSeq} ${linkedSetSeq}")
+
+  let entries = sequenceOf((1, "one"), (2, "two"))
+  println("${entries.toMap(IntHash).size()} ${entries.toLinkedMap(IntHash).keys()}")
+}

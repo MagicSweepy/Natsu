@@ -90,4 +90,13 @@ class StdlibTest {
 
     @Test
     fun `monad error and exn bridge`() = assertAgree("monad_error")
+
+    @Test
+    fun `lazy sequence operations and conversions`() = assertAgree("sequence_operations")
+
+    @Test
+    fun `lazy sequence effects and short circuiting`() = assertAgree("sequence_effects")
+
+    @Test
+    fun `collection interop and direct operations`() = assertAgree("collection_interop")
 }

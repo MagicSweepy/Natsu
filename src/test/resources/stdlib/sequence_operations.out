@@ -1,0 +1,26 @@
+Cons(6, Cons(8, Cons(10, Nil)))
+Cons(1, Cons(10, Cons(2, Cons(20, Nil))))
+Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Cons(6, Cons(7, Nil)))))))
+Cons(1, Cons(2, Nil)) Cons(4, Cons(5, Nil))
+Cons(1, Cons(2, Cons(3, Nil))) Cons(4, Cons(5, Nil))
+Cons((1, 9), Cons((2, 8), Cons((3, 7), Nil)))
+Cons((1, 0), Cons((2, 1), Cons((3, 2), Cons((4, 3), Cons((5, 4), Nil))))) Cons(1, Cons(3, Cons(5, Cons(7, Cons(9, Nil)))))
+Cons(1, Cons(3, Cons(5, Nil)))
+Cons(1, Cons(2, Cons(3, Cons(4, Nil))))
+Cons(1, Cons(2, Cons(3, Cons(4, Nil)))) Cons(3, Cons(2, Cons(1, Nil)))
+Some(1) Cons(2, Cons(3, Cons(4, Cons(5, Nil)))) Some(5) 5
+3 0 Some(4) None
+15 54321
+15 5 Some(4) Cons(1, Cons(2, Cons(3, Nil)))
+Some(15) (Cons(2, Cons(4, Nil)), Cons(1, Cons(3, Cons(5, Nil))))
+(6, Cons(1, Cons(2, Cons(3, Nil)))) ((), Cons(4, Cons(5, Nil)))
+Some(4) true true 2
+None
+Cons(8, Nil) Nil
+Cons(9, Nil)
+Cons(1, Cons(2, Cons(3, Nil))) Cons(1, Cons(2, Cons(3, Nil)))
+Cons(1, Cons(2, Cons(3, Nil)))
+Cons((1, one), Cons((2, two), Nil)) Cons(1, Cons(2, Cons(3, Nil)))
+Cons(1, Cons(2, Cons(3, Nil))) Cons(1, Cons(2, Cons(3, Nil)))
+5 Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Nil))))) Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Nil)))))
+Cons((1, one), Cons((2, two), Nil)) Cons((1, one), Cons((2, two), Nil))

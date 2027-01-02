@@ -51,6 +51,25 @@ class LinkedMap[K, V](private let keyHash: Hash[K],
 
   def forAll(p: (K, V) -> Bool @E): Bool @E =
     entries().forAll((entry) => p(entry.0, entry.1))
+
+  def mapValues[B, E](f: (V) -> B @E): LinkedMap[K, B] @E = {
+    let initial: LinkedMap[K, B] = LinkedMap.empty(keyHash)
+    entries().foldLeft(initial, (acc, entry) => acc.put(entry.0, f(entry.1)))
+  }
+
+  def filter[E](p: (K, V) -> Bool @E): LinkedMap[K, V] @E =
+    LinkedMap.fromList(keyHash, entries().filter((entry) => p(entry.0, entry.1)))
+
+  def forEach[E](action: (K, V) -> Unit @E): Unit @E =
+    entries().forEach((entry) => action(entry.0, entry.1))
+
+  def find[E](p: (K, V) -> Bool @E): Option[(K, V)] @E =
+    entries().find((entry) => p(entry.0, entry.1))
+
+  def count[E](p: (K, V) -> Bool @E): Int @E =
+    entries().count((entry) => p(entry.0, entry.1))
+
+  def asSequence(): Sequence[(K, V)] @pure = Sequence.fromList(self.entries())
 }
 
 def linkedMapOf[K, V](hash: Hash[K], vararg entries: List[(K, V)]): LinkedMap[K, V] @pure =

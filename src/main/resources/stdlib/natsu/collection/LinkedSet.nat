@@ -41,6 +41,14 @@ class LinkedSet[A](private let elementHash: Hash[A],
   def exists(p: (A) -> Bool @E): Bool @E = toList().exists(p)
 
   def forAll(p: (A) -> Bool @E): Bool @E = toList().forAll(p)
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E = toList().forEach(action)
+
+  def find[E](p: (A) -> Bool @E): Option[A] @E = toList().find(p)
+
+  def count[E](p: (A) -> Bool @E): Int @E = toList().count(p)
+
+  def asSequence(): Sequence[A] @pure = Sequence.fromList(self.toList())
 }
 
 def linkedSetOf[A](hash: Hash[A], vararg values: List[A]): LinkedSet[A] @pure =

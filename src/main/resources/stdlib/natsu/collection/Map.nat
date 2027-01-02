@@ -256,10 +256,10 @@ private def entriesOf[K, V](root: MapNode[K, V]): List[(K, V)] @pure = {
 
 class Map[K, V](private let keyHash: Hash[K],
                 private let root: MapNode[K, V],
-                private let count: Int) { self =>
-  def size(): Int @pure = count
+                private let sizeValue: Int) { self =>
+  def size(): Int @pure = sizeValue
 
-  def isEmpty(): Bool @pure = count == 0
+  def isEmpty(): Bool @pure = sizeValue == 0
 
   def get(key: K): Option[V] @pure =
     lookupNode(keyHash, root, normalize(keyHash.hash(key)), key)
@@ -280,12 +280,12 @@ class Map[K, V](private let keyHash: Hash[K],
     let present = contains(key)
     Map(keyHash,
         insertNode(keyHash, root, normalize(keyHash.hash(key)), key, value),
-        if (present) count else count + 1)
+        if (present) sizeValue else sizeValue + 1)
   }
 
   def remove(key: K): Map[K, V] @pure =
     if (!contains(key)) self
-    else Map(keyHash, removeNode(keyHash, root, normalize(keyHash.hash(key)), key), count - 1)
+    else Map(keyHash, removeNode(keyHash, root, normalize(keyHash.hash(key)), key), sizeValue - 1)
 
   def entries(): List[(K, V)] @pure = entriesOf(root)
 
@@ -317,6 +317,17 @@ class Map[K, V](private let keyHash: Hash[K],
 
   def forAll(p: (K, V) -> Bool @E): Bool @E =
     entries().forAll((entry) => p(entry.0, entry.1))
+
+  def forEach[E](action: (K, V) -> Unit @E): Unit @E =
+    entries().forEach((entry) => action(entry.0, entry.1))
+
+  def find[E](p: (K, V) -> Bool @E): Option[(K, V)] @E =
+    entries().find((entry) => p(entry.0, entry.1))
+
+  def count[E](p: (K, V) -> Bool @E): Int @E =
+    entries().count((entry) => p(entry.0, entry.1))
+
+  def asSequence(): Sequence[(K, V)] @pure = Sequence.fromList(self.entries())
 }
 
 def mapOf[K, V](hash: Hash[K], vararg entries: List[(K, V)]): Map[K, V] @pure =

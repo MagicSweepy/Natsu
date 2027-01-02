@@ -53,6 +53,12 @@ enum Result[A, E] { self =>
       case Success(value) -> Success(value)
       case Failure(error) -> alternative
     }
+
+  def forEach[R](action: (A) -> Unit @R): Unit @R =
+    match (self) {
+      case Success(value) -> action(value)
+      case Failure(error) -> ()
+    }
 }
 
 expose ResultFunctor[E]: Functor[[X] =>> Result[X, E]] {
@@ -70,6 +76,12 @@ expose ResultFoldable[E]: Foldable[[X] =>> Result[X, E]] {
     match (fa) {
       case Success(value) -> combine(init, f(value))
       case Failure(error) -> init
+    }
+
+  def forEach[A, R](fa: Result[A, E], action: (A) -> Unit @R): Unit @R =
+    match (fa) {
+      case Success(value) -> action(value)
+      case Failure(error) -> ()
     }
 
   def length[A](fa: Result[A, E]): Int @pure =

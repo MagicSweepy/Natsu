@@ -78,4 +78,15 @@ enum Iterator[A] { self =>
       case Done -> init
       case Next(value, rest) -> rest.foldLeft(f(init, value), f)
     }
+
+  def asSequence(): Sequence[A] @pure = Sequence.fromIterator(self)
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E =
+    match (self) {
+      case Done -> ()
+      case Next(value, rest) -> {
+        action(value)
+        rest.forEach(action)
+      }
+    }
 }

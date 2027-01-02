@@ -1,0 +1,15 @@
+Cons(1, Cons(2, Nil)) Cons(3, Nil) Cons(11, Cons(22, Nil)) Cons(1, Cons(2, Cons(3, Nil)))
+Cons(20, Cons(40, Nil))
+Some(1) ()
+Some(4) None None
+((), Cons(5, Nil)) ((), Nil)
+Some((2, two)) 2
+Some(2) 2
+Cons(2, Cons(4, Cons(6, Cons(8, Nil)))) Cons(1, Cons(3, Nil)) 10
+Some(3) 2
+Cons(2, Cons(4, Cons(6, Nil))) Cons(2, Cons(3, Nil))
+123 Some(2) 2
+Cons((1, a!), Cons((2, b!), Cons((3, c!), Nil))) Cons((2, b), Cons((3, c), Nil)) Some((3, c))
+Some(2) 2
+Cons(2, Cons(3, Nil)) Cons(1, Cons(2, Nil)) Cons((1, a), Cons((2, b), Nil)) Cons(3, Cons(1, Nil))
+2 Cons(1, Cons(2, Nil))

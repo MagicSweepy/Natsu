@@ -28,10 +28,22 @@ enum Option[A] { self =>
       case None -> None
     }
 
+  def filter[E](p: (A) -> Bool @E): Option[A] @E =
+    match (self) {
+      case Some(value) -> if (p(value)) Some(value) else None
+      case None -> None
+    }
+
   def orElse(alternative: Option[A]): Option[A] @pure =
     match (self) {
       case Some(value) -> Some(value)
       case None -> alternative
+    }
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E =
+    match (self) {
+      case Some(value) -> action(value)
+      case None -> ()
     }
 }
 

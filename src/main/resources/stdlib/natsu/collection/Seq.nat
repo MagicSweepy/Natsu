@@ -18,11 +18,13 @@ trait Seq[A] {
   def count(p: (A) -> Bool @E): Int @E
   def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E
   def foldRight[B, E](init: B, f: (A, B) -> B @E): B @E
+  def forEach[E](action: (A) -> Unit @E): Unit @E
   def take(count: Int): Seq[A] @pure
   def drop(count: Int): Seq[A] @pure
   def reverse(): Seq[A] @pure
   def iterator(): Iterator[A] @pure
   def toList(): List[A] @pure
+  def asSequence(): Sequence[A] @pure
 }
 
 object SeqFunctor :: Functor[Seq] {

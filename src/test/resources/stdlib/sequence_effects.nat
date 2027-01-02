@@ -1,0 +1,39 @@
+namespace app
+
+using natsu.{IntHash, IntOrd, None, Option, Some}
+using natsu.collection.{List, Sequence, sequenceOf}
+using natsu.effects.{runWriter, tell}
+
+def writerFind(): (Option[Int], List[Int]) = runWriter(() => {
+  sequenceOf(1, 2, 3, 4).find((value) => {
+    tell(value)
+    value == 2
+  })
+})
+
+def writerExists(): (Bool, List[Int]) = runWriter(() => {
+  sequenceOf(1, 2, 3, 4).exists((value) => {
+    tell(value)
+    value == 2
+  })
+})
+
+def writerForAll(): (Bool, List[Int]) = runWriter(() => {
+  sequenceOf(1, 2, 3, 4).forAll((value) => {
+    tell(value)
+    value < 2
+  })
+})
+
+def main(): Unit @io = {
+  println("${Sequence.generate(0, (value) => value + 1).map((x) => x * 2).take(5).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).drop(3).take(3).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).flatMap((x) => Sequence.generate(x, (y) => y + 1)).take(5).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).zip(Sequence.generate(10, (value) => value + 1)).take(3).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).zipWithIndex().take(3).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).takeWhile((x) => x < 4).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).dropWhile((x) => x < 4).take(2).toList()}")
+  println("${Sequence.generate(0, (value) => value + 1).flatMap((x) => sequenceOf(x, x)).distinct(IntHash).take(4).toList()}")
+  println("${sequenceOf(3, 1, 2).sortedWith(IntOrd).toList()}")
+  println("${writerFind()} ${writerExists()} ${writerForAll()}")
+}

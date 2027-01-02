@@ -63,10 +63,10 @@ private def heapValues[A](order: Ord[A], root: HeapNode[A]): List[A] @pure = {
 
 class Heap[A](private let order: Ord[A],
               private let root: HeapNode[A],
-              private let count: Int) { self =>
-  def size(): Int @pure = count
+              private let sizeValue: Int) { self =>
+  def size(): Int @pure = sizeValue
 
-  def isEmpty(): Bool @pure = count == 0
+  def isEmpty(): Bool @pure = sizeValue == 0
 
   def peek(): Option[A] @pure =
     match (root) {
@@ -75,27 +75,48 @@ class Heap[A](private let order: Ord[A],
     }
 
   def insert(value: A): Heap[A] @pure =
-    Heap(order, mergeNodes(order, root, HeapEntry(1, value, HeapEmpty, HeapEmpty)), count + 1)
+    Heap(order, mergeNodes(order, root, HeapEntry(1, value, HeapEmpty, HeapEmpty)), sizeValue + 1)
 
   def merge(other: Heap[A]): Heap[A] @pure =
     if (other.isEmpty()) self
     else if (isEmpty()) other
-    else Heap(order, mergeNodes(order, root, other.root), count + other.count)
+    else Heap(order, mergeNodes(order, root, other.root), sizeValue + other.sizeValue)
 
   def deleteMin(): Heap[A] @pure =
     match (root) {
       case HeapEmpty -> self
-      case HeapEntry(_, value, left, right) -> Heap(order, mergeNodes(order, left, right), count - 1)
+      case HeapEntry(_, value, left, right) -> Heap(order, mergeNodes(order, left, right), sizeValue - 1)
     }
 
   def pop(): Option[(A, Heap[A])] @pure =
     match (root) {
       case HeapEmpty -> None
       case HeapEntry(_, value, left, right) ->
-        Some((value, Heap(order, mergeNodes(order, left, right), count - 1)))
+        Some((value, Heap(order, mergeNodes(order, left, right), sizeValue - 1)))
     }
 
   def toList(): List[A] @pure = heapValues(order, root)
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E = self.toList().forEach(action)
+
+  def map[B, E](targetOrder: Ord[B], f: (A) -> B @E): Heap[B] @E =
+    Heap.fromList(targetOrder, self.toList().map(f))
+
+  def filter[E](p: (A) -> Bool @E): Heap[A] @E =
+    Heap.fromList(order, self.toList().filter(p))
+
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
+    self.toList().foldLeft(init, f)
+
+  def exists[E](p: (A) -> Bool @E): Bool @E = self.toList().exists(p)
+
+  def forAll[E](p: (A) -> Bool @E): Bool @E = self.toList().forAll(p)
+
+  def find[E](p: (A) -> Bool @E): Option[A] @E = self.toList().find(p)
+
+  def count[E](p: (A) -> Bool @E): Int @E = self.toList().count(p)
+
+  def asSequence(): Sequence[A] @pure = Sequence.fromList(self.toList())
 }
 
 def heapOf[A](order: Ord[A], vararg values: List[A]): Heap[A] @pure =

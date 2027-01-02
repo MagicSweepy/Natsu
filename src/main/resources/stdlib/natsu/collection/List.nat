@@ -99,6 +99,15 @@ enum List[A] :: Seq[A] { self =>
       case Cons(value, rest) -> f(value, rest.foldRight(init, f))
     }
 
+  override def forEach[E](action: (A) -> Unit @E): Unit @E =
+    match (self) {
+      case Nil -> ()
+      case Cons(value, rest) -> {
+        action(value)
+        rest.forEach(action)
+      }
+    }
+
   override def reverse(): List[A] @pure = self.reverseOnto(Nil)
 
   private def reverseOnto(acc: List[A]): List[A] @pure =
@@ -128,6 +137,8 @@ enum List[A] :: Seq[A] { self =>
     }
 
   override def toList(): List[A] @pure = self
+
+  override def asSequence(): Sequence[A] @pure = Sequence.fromList(self)
 }
 
 private def listSame[A](element: Eq[A], left: List[A], right: List[A]): Bool @pure = {

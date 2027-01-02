@@ -1,0 +1,55 @@
+namespace app
+
+using natsu.{IntHash, IntOrd, None, Option, OptionApplicative, Some, Success}
+using natsu.collection.{Deque, Heap, List, Map, Seq, Sequence, SequenceFoldable, Set, dequeOf, heapOf, listOf, mapOf, sequenceOf, setOf, toLinkedMap, toMap}
+using natsu.effects.{runWriter, tell}
+
+def writerFold(): (Int, List[Int]) = runWriter(() => {
+  sequenceOf(1, 2, 3).foldLeft(0, (acc, value) => {
+    tell(value)
+    acc + value
+  })
+})
+
+def writerForEach(): (Unit, List[Int]) = runWriter(() => {
+  sequenceOf(4, 5).forEach((value) => tell(value))
+})
+
+def foldableLogs(): List[Int] = runWriter(() => {
+  SequenceFoldable.forEach(sequenceOf(1, 2, 3), (value) => tell(value))
+}).1
+
+def main(): Unit @io = {
+  let values = sequenceOf(1, 2, 3, 4, 5)
+  println("${values.map((x) => x * 2).filter((x) => x > 4).toList()}")
+  println("${values.flatMap((x) => sequenceOf(x, x * 10)).take(4).toList()}")
+  println("${values.concat(sequenceOf(6, 7)).toList()}")
+  println("${values.take(2).toList()} ${values.drop(3).toList()}")
+  println("${values.takeWhile((x) => x < 4).toList()} ${values.dropWhile((x) => x < 4).toList()}")
+  println("${values.zip(sequenceOf(9, 8, 7)).toList()}")
+  println("${values.zipWithIndex().toList()} ${values.mapIndexed((i, x) => i + x).toList()}")
+  println("${values.filterIndexed((i, x) => i % 2 == 0).toList()}")
+  println("${sequenceOf(1, 2, 1, 3, 2, 4).distinct(IntHash).toList()}")
+  println("${sequenceOf(3, 1, 4, 2).sortedWith(IntOrd).toList()} ${sequenceOf(1, 2, 3).reverse().toList()}")
+  println("${values.head()} ${values.tail().toList()} ${values.lastOption()} ${values.length()}")
+  println("${values.getOrElse(2, 0)} ${values.getOrElse(99, 0)} ${values.elementAt(3)} ${values.elementAt(-1)}")
+  println("${values.foldLeft(0, (acc, x) => acc + x)} ${values.foldRight("", (x, acc) => acc + "$x")}")
+  println("${SequenceFoldable.foldLeft(values, 0, (acc, x) => acc + x)} ${SequenceFoldable.length(values)} ${SequenceFoldable.find(values, (x) => x > 3)} ${foldableLogs()}")
+  println("${values.reduceOption((a, b) => a + b)} ${values.partition((x) => x % 2 == 0)}")
+  println("${writerFold()} ${writerForEach()}")
+  println("${values.find((x) => x > 3)} ${values.exists((x) => x == 5)} ${values.forAll((x) => x > 0)} ${values.count((x) => x > 3)}")
+  println("${values.traverse(OptionApplicative, (x) => if (x > 3) None else Some(x * 10))}")
+  println("${Sequence.fromOption(Some(8)).toList()} ${Sequence.fromOption(None).toList()}")
+  println("${Sequence.fromResult(Success(9)).toList()}")
+  let xs: List[Int] = listOf(1, 2, 3)
+  let seq: Seq[Int] = xs
+  println("${xs.asSequence().toList()} ${seq.asSequence().toList()}")
+  println("${xs.iterator().asSequence().toList()}")
+  let mapped = mapOf(IntHash, (1, "one"), (2, "two"))
+  let set = setOf(IntHash, 3, 1, 2)
+  println("${mapped.asSequence().toList()} ${set.asSequence().sortedWith(IntOrd).toList()}")
+  println("${heapOf(IntOrd, 3, 1, 2).asSequence().toList()} ${dequeOf(1, 2, 3).asSequence().toList()}")
+  println("${values.toSet(IntHash).size()} ${values.toDeque().toList()} ${values.toHeap(IntOrd).toList()}")
+  let entrySequence = sequenceOf((1, "one"), (2, "two"))
+  println("${entrySequence.toMap(IntHash).toList()} ${entrySequence.toLinkedMap(IntHash).entries()}")
+}

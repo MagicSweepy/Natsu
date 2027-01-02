@@ -13,10 +13,10 @@ private def dequeLast[A](values: List[A]): Option[A] @pure = {
 
 class Deque[A](private let frontList: List[A],
                private let backList: List[A],
-               private let count: Int) { self =>
-  def size(): Int @pure = count
+               private let sizeValue: Int) { self =>
+  def size(): Int @pure = sizeValue
 
-  def isEmpty(): Bool @pure = count == 0
+  def isEmpty(): Bool @pure = sizeValue == 0
 
   def front(): Option[A] @pure =
     match (frontList) {
@@ -31,32 +31,53 @@ class Deque[A](private let frontList: List[A],
     }
 
   def pushFront(value: A): Deque[A] @pure =
-    Deque(Cons(value, frontList), backList, count + 1)
+    Deque(Cons(value, frontList), backList, sizeValue + 1)
 
   def pushBack(value: A): Deque[A] @pure =
-    Deque(frontList, Cons(value, backList), count + 1)
+    Deque(frontList, Cons(value, backList), sizeValue + 1)
 
   def popFront(): Option[(A, Deque[A])] @pure =
     match (frontList) {
-      case Cons(value, rest) -> Some((value, Deque(rest, backList, count - 1)))
+      case Cons(value, rest) -> Some((value, Deque(rest, backList, sizeValue - 1)))
       case Nil -> match (backList.reverse()) {
         case Nil -> None
-        case Cons(value, rest) -> Some((value, Deque(rest, Nil, count - 1)))
+        case Cons(value, rest) -> Some((value, Deque(rest, Nil, sizeValue - 1)))
       }
     }
 
   def popBack(): Option[(A, Deque[A])] @pure =
     match (backList) {
-      case Cons(value, rest) -> Some((value, Deque(frontList, rest, count - 1)))
+      case Cons(value, rest) -> Some((value, Deque(frontList, rest, sizeValue - 1)))
       case Nil -> match (frontList.reverse()) {
         case Nil -> None
-        case Cons(value, rest) -> Some((value, Deque(Nil, rest, count - 1)))
+        case Cons(value, rest) -> Some((value, Deque(Nil, rest, sizeValue - 1)))
       }
     }
 
-  def reverse(): Deque[A] @pure = Deque(backList, frontList, count)
+  def reverse(): Deque[A] @pure = Deque(backList, frontList, sizeValue)
 
   def toList(): List[A] @pure = frontList.concat(backList.reverse())
+
+  def map[B, E](f: (A) -> B @E): Deque[B] @E =
+    Deque.fromList(self.toList().map(f))
+
+  def filter[E](p: (A) -> Bool @E): Deque[A] @E =
+    Deque.fromList(self.toList().filter(p))
+
+  def forEach[E](action: (A) -> Unit @E): Unit @E = self.toList().forEach(action)
+
+  def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E =
+    self.toList().foldLeft(init, f)
+
+  def exists[E](p: (A) -> Bool @E): Bool @E = self.toList().exists(p)
+
+  def forAll[E](p: (A) -> Bool @E): Bool @E = self.toList().forAll(p)
+
+  def find[E](p: (A) -> Bool @E): Option[A] @E = self.toList().find(p)
+
+  def count[E](p: (A) -> Bool @E): Int @E = self.toList().count(p)
+
+  def asSequence(): Sequence[A] @pure = Sequence.fromList(self.toList())
 }
 
 def dequeOf[A](vararg values: List[A]): Deque[A] @pure = Deque.fromList(values)
