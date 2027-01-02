@@ -1,7 +1,7 @@
 namespace app
 
 using natsu.{Applicative, None, Option, OptionApplicative, OptionTraversable, Result, ResultTraversable, Some, Success, Traversable}
-using natsu.collection.{List, ListTraversable, Seq, SeqFoldable, SeqFunctor, listOf}
+using natsu.collection.{List, ListTraversable, Seq, SeqApplicative, SeqFoldable, SeqFunctor, SeqMonad, SeqTraversable, listOf}
 using natsu.effects.{runWriter, tell}
 
 def sumSeq(values: Seq[Int]): Int @pure =
@@ -27,4 +27,9 @@ def main(): Unit @io = {
   let (traversed, logs) = traverseWithLog()
   println("${traversed} ${logs}")
   println("${ListTraversable.traverse(OptionApplicative, listOf(1, 2), (value) => if (value == 2) None else Some(value))}")
+  println("${seq.flatMap((value) => listOf(value, value + 10)).toList()}")
+  println("${seq.concat(listOf(4, 5)).toList()}")
+  println("${seq.find((value) => value == 2)} ${seq.exists((value) => value == 3)} ${seq.forAll((value) => value > 0)} ${seq.count((value) => value > 1)}")
+  println("${SeqApplicative.of(3).toList()} ${SeqMonad.flatMap(seq, (value) => listOf(value, value * 10)).toList()}")
+  println("${SeqTraversable.traverse(OptionApplicative, seq, (value) => Some(value + 1))}")
 }

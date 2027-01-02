@@ -56,3 +56,8 @@ expose StringHash: Hash[String] {
   override def same(left: String, right: String): Bool @pure = left == right
   override def hash(value: String): Int @pure = stringHashValue(value)
 }
+
+expose UnitHash: Hash[Unit] {
+  override def same(left: Unit, right: Unit): Bool @pure = true
+  override def hash(value: Unit): Int @pure = 0
+}

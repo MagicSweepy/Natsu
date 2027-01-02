@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Hash}
+using natsu.{Eq, Hash}
 
 class Set[A](private let elementHash: Hash[A],
              private let underlying: Map[A, Unit]) { self =>
@@ -68,4 +68,25 @@ object Set {
     let initial: Set[A] = Set(hash, Map.empty(hash))
     values.foldLeft(initial, (acc, value) => acc.add(value))
   }
+}
+
+private def setSame[A](elementEq: Eq[A], left: Set[A], right: Set[A]): Bool @pure =
+  if (left.size() != right.size()) false
+  else left.toList().forAll((value) =>
+    match (right.toList().find((candidate) => elementEq.same(candidate, value))) {
+      case Some(found) -> true
+      case None -> false
+    })
+
+private def setHashValue[A](elementHash: Hash[A], value: Set[A]): Int @pure =
+  value.toList().foldLeft(0, (acc, item) => acc + elementHash.hash(item))
+
+class SetEq[A](private let elementEq: Eq[A]) :: Eq[Set[A]] {
+  override def same(left: Set[A], right: Set[A]): Bool @pure = setSame(elementEq, left, right)
+}
+
+class SetHash[A](private let elementHash: Hash[A]) :: Hash[Set[A]] {
+  override def same(left: Set[A], right: Set[A]): Bool @pure = setSame(elementHash, left, right)
+
+  override def hash(value: Set[A]): Int @pure = setHashValue(elementHash, value)
 }

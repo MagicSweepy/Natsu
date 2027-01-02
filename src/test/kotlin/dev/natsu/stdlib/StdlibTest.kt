@@ -81,4 +81,7 @@ class StdlibTest {
 
     @Test
     fun `map set and hashing`() = assertAgree("map_set_hash")
+
+    @Test
+    fun `collection equality and hashing`() = assertAgree("collection_eq_hash")
 }

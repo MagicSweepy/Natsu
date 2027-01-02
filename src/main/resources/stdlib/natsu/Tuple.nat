@@ -1,0 +1,33 @@
+namespace natsu
+
+class PairEq[A, B](private let firstEq: Eq[A],
+                   private let secondEq: Eq[B]) :: Eq[(A, B)] {
+  override def same(left: (A, B), right: (A, B)): Bool @pure =
+    firstEq.same(left.0, right.0) && secondEq.same(left.1, right.1)
+}
+
+class PairHash[A, B](private let firstHash: Hash[A],
+                     private let secondHash: Hash[B]) :: Hash[(A, B)] {
+  override def same(left: (A, B), right: (A, B)): Bool @pure =
+    firstHash.same(left.0, right.0) && secondHash.same(left.1, right.1)
+
+  override def hash(value: (A, B)): Int @pure =
+    firstHash.hash(value.0) * 31 + secondHash.hash(value.1)
+}
+
+class TripleEq[A, B, C](private let firstEq: Eq[A],
+                        private let secondEq: Eq[B],
+                        private let thirdEq: Eq[C]) :: Eq[(A, B, C)] {
+  override def same(left: (A, B, C), right: (A, B, C)): Bool @pure =
+    firstEq.same(left.0, right.0) && secondEq.same(left.1, right.1) && thirdEq.same(left.2, right.2)
+}
+
+class TripleHash[A, B, C](private let firstHash: Hash[A],
+                          private let secondHash: Hash[B],
+                          private let thirdHash: Hash[C]) :: Hash[(A, B, C)] {
+  override def same(left: (A, B, C), right: (A, B, C)): Bool @pure =
+    firstHash.same(left.0, right.0) && secondHash.same(left.1, right.1) && thirdHash.same(left.2, right.2)
+
+  override def hash(value: (A, B, C)): Int @pure =
+    (firstHash.hash(value.0) * 31 + secondHash.hash(value.1)) * 31 + thirdHash.hash(value.2)
+}

@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Hash, None, Option, Some}
+using natsu.{Eq, Hash, None, Option, Some}
 
 private enum MapNode[K, V] {
   case Empty
@@ -46,6 +46,19 @@ private def insertChild[K, V](children: List[(Int, MapNode[K, V])],
   loop(children, Nil)
 }
 
+private def removeChild[K, V](children: List[(Int, MapNode[K, V])],
+                              at: Int): List[(Int, MapNode[K, V])] @pure = {
+  tailrec def loop(rest: List[(Int, MapNode[K, V])],
+                   acc: List[(Int, MapNode[K, V])]): List[(Int, MapNode[K, V])] =
+    match (rest) {
+      case Nil -> acc.reverse()
+      case Cons(entry, tail) ->
+        if (entry.0 == at) acc.reverse().concat(tail)
+        else loop(tail, Cons(entry, acc))
+    }
+  loop(children, Nil)
+}
+
 private def lookupEntries[K, V](hash: Hash[K],
                                 entries: List[(K, V)],
                                 key: K): Option[V] @pure = {
@@ -69,6 +82,19 @@ private def putEntry[K, V](hash: Hash[K],
         if (hash.same(entry.0, key)) {
           acc.reverse().concat(Cons((key, value), tail))
         } else loop(tail, Cons(entry, acc))
+    }
+  loop(entries, Nil)
+}
+
+private def removeEntry[K, V](hash: Hash[K],
+                              entries: List[(K, V)],
+                              key: K): List[(K, V)] @pure = {
+  tailrec def loop(rest: List[(K, V)], acc: List[(K, V)]): List[(K, V)] =
+    match (rest) {
+      case Nil -> acc.reverse()
+      case Cons(entry, tail) ->
+        if (hash.same(entry.0, key)) acc.reverse().concat(tail)
+        else loop(tail, Cons(entry, acc))
     }
   loop(entries, Nil)
 }
@@ -159,6 +185,58 @@ private def lookupNode[K, V](hash: Hash[K],
   loop(root, 1)
 }
 
+private def removeNode[K, V](hash: Hash[K],
+                             root: MapNode[K, V],
+                             keyHash: Int,
+                             key: K): MapNode[K, V] @pure = {
+  tailrec def descend(current: MapNode[K, V],
+                      unit: Int,
+                      path: List[MapFrame[K, V]]): MapDescend[K, V] =
+    match (current) {
+      case Empty -> MapDescend(path, Empty)
+      case Leaf(otherHash, otherKey, otherValue) ->
+        if (otherHash == keyHash && hash.same(otherKey, key)) MapDescend(path, Empty)
+        else MapDescend(path, current)
+      case Collision(otherHash, entries) ->
+        if (otherHash != keyHash) MapDescend(path, current)
+        else {
+          let remaining = removeEntry(hash, entries, key)
+          let remainingCount = remaining.length()
+          let next =
+            if (remainingCount == 0) Empty
+            else if (remainingCount == 1) match (remaining) {
+              case Cons(entry, rest) -> Leaf(otherHash, entry.0, entry.1)
+              case Nil -> Empty
+            }
+            else Collision(otherHash, remaining)
+          MapDescend(path, next)
+        }
+      case Branch(children) -> {
+        let at = nibble(keyHash, unit)
+        match (childNode(children, at)) {
+          case None -> MapDescend(path, current)
+          case Some(found) ->
+            descend(found, unit * 16, Cons(MapFrame(children, at), path))
+        }
+      }
+    }
+
+  tailrec def rebuild(path: List[MapFrame[K, V]], current: MapNode[K, V]): MapNode[K, V] =
+    match (path) {
+      case Nil -> current
+      case Cons(frame, rest) -> {
+        let children =
+          if (current == Empty) removeChild(frame.children, frame.at)
+          else insertChild(frame.children, frame.at, current)
+        let next = if (children.length() == 0) Empty else Branch(children)
+        rebuild(rest, next)
+      }
+    }
+
+  let result = descend(root, 1, Nil)
+  rebuild(result.path, result.node)
+}
+
 private def entriesOf[K, V](root: MapNode[K, V]): List[(K, V)] @pure = {
   tailrec def loop(stack: List[MapNode[K, V]], acc: List[(K, V)]): List[(K, V)] =
     match (stack) {
@@ -205,12 +283,9 @@ class Map[K, V](private let keyHash: Hash[K],
         if (present) count else count + 1)
   }
 
-  def remove(key: K): Map[K, V] @pure = {
-    let initial: Map[K, V] = Map(keyHash, Empty, 0)
-    entries().filter((entry) => !keyHash.same(entry.0, key)).foldLeft(
-      initial,
-      (acc, entry) => acc.put(entry.0, entry.1))
-  }
+  def remove(key: K): Map[K, V] @pure =
+    if (!contains(key)) self
+    else Map(keyHash, removeNode(keyHash, root, normalize(keyHash.hash(key)), key), count - 1)
 
   def entries(): List[(K, V)] @pure = entriesOf(root)
 
@@ -254,4 +329,36 @@ object Map {
     let initial: Map[K, V] = Map(hash, Empty, 0)
     values.foldLeft(initial, (acc, entry) => acc.put(entry.0, entry.1))
   }
+}
+
+private def mapSame[K, V](keyEq: Eq[K],
+                          valueEq: Eq[V],
+                          left: Map[K, V],
+                          right: Map[K, V]): Bool @pure =
+  if (left.size() != right.size()) false
+  else left.entries().forAll((entry) =>
+    match (right.entries().find((candidate) => keyEq.same(candidate.0, entry.0))) {
+      case Some(found) -> valueEq.same(found.1, entry.1)
+      case None -> false
+    })
+
+private def mapHashValue[K, V](keyHash: Hash[K],
+                               valueHash: Hash[V],
+                               value: Map[K, V]): Int @pure =
+  value.entries().foldLeft(0, (acc, entry) =>
+    acc + keyHash.hash(entry.0) * 31 + valueHash.hash(entry.1))
+
+class MapEq[K, V](private let keyEq: Eq[K],
+                  private let valueEq: Eq[V]) :: Eq[Map[K, V]] {
+  override def same(left: Map[K, V], right: Map[K, V]): Bool @pure =
+    mapSame(keyEq, valueEq, left, right)
+}
+
+class MapHash[K, V](private let keyHash: Hash[K],
+                    private let valueHash: Hash[V]) :: Hash[Map[K, V]] {
+  override def same(left: Map[K, V], right: Map[K, V]): Bool @pure =
+    mapSame(keyHash, valueHash, left, right)
+
+  override def hash(value: Map[K, V]): Int @pure =
+    mapHashValue(keyHash, valueHash, value)
 }

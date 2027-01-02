@@ -1,0 +1,62 @@
+namespace app
+
+using natsu.{Failure, IntEq, IntHash, None, OptionEq, OptionHash, PairEq, PairHash, ResultEq, ResultHash, Some, StringEq, StringHash, Success, TripleEq, TripleHash}
+using natsu.collection.{ListEq, ListHash, MapEq, MapHash, SetEq, SetHash, listOf, mapOf, setOf}
+
+def listAndOption(): Unit @io = {
+  let listEq = ListEq(IntEq)
+  let listHash = ListHash(IntHash)
+  let xs = listOf(1, 2, 3)
+  let ys = listOf(1, 2, 3)
+  let zs = listOf(1, 2)
+  println("${listEq.same(xs, ys)} ${listEq.same(xs, zs)} ${listHash.same(xs, ys)} ${listHash.hash(xs) == listHash.hash(ys)}")
+
+  let optionEq = OptionEq(StringEq)
+  let optionHash = OptionHash(StringHash)
+  let someA = Some("a")
+  println("${optionEq.same(someA, Some("a"))} ${optionEq.same(someA, Some("b"))} ${optionEq.same(None, None)} ${optionHash.same(someA, Some("a"))} ${optionHash.hash(someA) == optionHash.hash(Some("a"))}")
+}
+
+def resultAndTuple(): Unit @io = {
+  let resultEq = ResultEq(IntEq, StringEq)
+  let resultHash = ResultHash(IntHash, StringHash)
+  println("${resultEq.same(Success(1), Success(1))} ${resultEq.same(Success(1), Success(2))} ${resultEq.same(Failure("x"), Failure("x"))} ${resultEq.same(Success(1), Failure("x"))}")
+  println("${resultHash.same(Success(1), Success(1))} ${resultHash.hash(Success(1)) == resultHash.hash(Success(1))} ${resultHash.hash(Failure("x")) == resultHash.hash(Failure("x"))}")
+
+  let pairEq = PairEq(IntEq, StringEq)
+  let pairHash = PairHash(IntHash, StringHash)
+  let tripleEq = TripleEq(IntEq, StringEq, IntEq)
+  let tripleHash = TripleHash(IntHash, StringHash, IntHash)
+  println("${pairEq.same((1, "a"), (1, "a"))} ${pairEq.same((1, "a"), (2, "a"))} ${pairHash.hash((1, "a")) == pairHash.hash((1, "a"))}")
+  println("${tripleEq.same((1, "a", 2), (1, "a", 2))} ${tripleEq.same((1, "a", 2), (1, "a", 3))} ${tripleHash.hash((1, "a", 2)) == tripleHash.hash((1, "a", 2))}")
+}
+
+def mapAndSet(): Unit @io = {
+  let mapEq = MapEq(IntHash, IntEq)
+  let mapHash = MapHash(IntHash, IntHash)
+  let map1 = mapOf(IntHash, (1, 10), (2, 20), (3, 30))
+  let map2 = mapOf(IntHash, (3, 30), (1, 10), (2, 20))
+  let map3 = mapOf(IntHash, (1, 10), (2, 99), (3, 30))
+  println("${mapEq.same(map1, map2)} ${mapEq.same(map1, map3)} ${mapHash.same(map1, map2)} ${mapHash.hash(map1) == mapHash.hash(map2)}")
+
+  let setEq = SetEq(IntHash)
+  let setHash = SetHash(IntHash)
+  let set1 = setOf(IntHash, 1, 2, 3)
+  let set2 = setOf(IntHash, 3, 1, 2)
+  let set3 = setOf(IntHash, 1, 2, 4)
+  println("${setEq.same(set1, set2)} ${setEq.same(set1, set3)} ${setHash.same(set1, set2)} ${setHash.hash(set1) == setHash.hash(set2)}")
+}
+
+def mapRemoval(): Unit @io = {
+  let original = mapOf(IntHash, (1, 10), (2, 20), (3, 30))
+  let removed = original.remove(2)
+  let removed2 = removed.remove(1)
+  println("${removed.size()} ${removed.contains(2)} ${removed2.size()} ${removed2.contains(1)} ${original.size()} ${original.remove(9).size()}")
+}
+
+def main(): Unit @io = {
+  listAndOption()
+  resultAndTuple()
+  mapAndSet()
+  mapRemoval()
+}

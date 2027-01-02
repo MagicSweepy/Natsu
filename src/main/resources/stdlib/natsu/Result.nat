@@ -160,3 +160,36 @@ expose ResultTraversable[E]: Traversable[[X] =>> Result[X, E]] {
       case Failure(error) -> app.of(Failure(error))
     }
 }
+
+private def resultSame[A, E](valueEq: Eq[A],
+                            errorEq: Eq[E],
+                            left: Result[A, E],
+                            right: Result[A, E]): Bool @pure =
+  match (left) {
+    case Success(lvalue) -> match (right) {
+      case Success(rvalue) -> valueEq.same(lvalue, rvalue)
+      case Failure(error) -> false
+    }
+    case Failure(lerror) -> match (right) {
+      case Success(value) -> false
+      case Failure(rerror) -> errorEq.same(lerror, rerror)
+    }
+  }
+
+class ResultEq[A, E](private let valueEq: Eq[A],
+                     private let errorEq: Eq[E]) :: Eq[Result[A, E]] {
+  override def same(left: Result[A, E], right: Result[A, E]): Bool @pure =
+    resultSame(valueEq, errorEq, left, right)
+}
+
+class ResultHash[A, E](private let valueHash: Hash[A],
+                       private let errorHash: Hash[E]) :: Hash[Result[A, E]] {
+  override def same(left: Result[A, E], right: Result[A, E]): Bool @pure =
+    resultSame(valueHash, errorHash, left, right)
+
+  override def hash(value: Result[A, E]): Int @pure =
+    match (value) {
+      case Success(item) -> 1 + valueHash.hash(item)
+      case Failure(error) -> 2 + errorHash.hash(error)
+    }
+}

@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Applicative, Foldable, Functor, Monad, Monoid, None, Option, Some, Traversable}
+using natsu.{Applicative, Eq, Foldable, Functor, Hash, Monad, Monoid, None, Option, Some, Traversable}
 
 enum List[A] :: Seq[A] { self =>
   case Nil
@@ -37,10 +37,12 @@ enum List[A] :: Seq[A] { self =>
       case Cons(value, rest) -> if (index == 0) value else rest.getOrElse(index - 1, fallback)
     }
 
-  def concat(right: List[A]): List[A] @pure =
+  override def concat(right: Seq[A]): List[A] @pure = self.concatList(right.toList())
+
+  private def concatList(right: List[A]): List[A] @pure =
     match (self) {
       case Nil -> right
-      case Cons(value, rest) -> Cons(value, rest.concat(right))
+      case Cons(value, rest) -> Cons(value, rest.concatList(right))
     }
 
   override def map[B, E](f: (A) -> B @E): List[B] @E =
@@ -49,10 +51,10 @@ enum List[A] :: Seq[A] { self =>
       case Cons(value, rest) -> Cons(f(value), rest.map(f))
     }
 
-  def flatMap[B, E](f: (A) -> List[B] @E): List[B] @E =
+  override def flatMap[B, E](f: (A) -> Seq[B] @E): List[B] @E =
     match (self) {
       case Nil -> Nil
-      case Cons(value, rest) -> f(value).concat(rest.flatMap(f))
+      case Cons(value, rest) -> f(value).toList().concatList(rest.flatMap(f))
     }
 
   override def filter(p: (A) -> Bool @E): List[A] @E =
@@ -61,25 +63,25 @@ enum List[A] :: Seq[A] { self =>
       case Cons(value, rest) -> if (p(value)) Cons(value, rest.filter(p)) else rest.filter(p)
     }
 
-  def find(p: (A) -> Bool @E): Option[A] @E =
+  override def find(p: (A) -> Bool @E): Option[A] @E =
     match (self) {
       case Nil -> None
       case Cons(value, rest) -> if (p(value)) Some(value) else rest.find(p)
     }
 
-  def exists(p: (A) -> Bool @E): Bool @E =
+  override def exists(p: (A) -> Bool @E): Bool @E =
     match (self) {
       case Nil -> false
       case Cons(value, rest) -> p(value) || rest.exists(p)
     }
 
-  def forAll(p: (A) -> Bool @E): Bool @E =
+  override def forAll(p: (A) -> Bool @E): Bool @E =
     match (self) {
       case Nil -> true
       case Cons(value, rest) -> p(value) && rest.forAll(p)
     }
 
-  def count(p: (A) -> Bool @E): Int @E =
+  override def count(p: (A) -> Bool @E): Int @E =
     match (self) {
       case Nil -> 0
       case Cons(value, rest) -> (if (p(value)) 1 else 0) + rest.count(p)
@@ -128,6 +130,34 @@ enum List[A] :: Seq[A] { self =>
   override def toList(): List[A] @pure = self
 }
 
+private def listSame[A](element: Eq[A], left: List[A], right: List[A]): Bool @pure = {
+  tailrec def loop(lvalues: List[A], rvalues: List[A]): Bool =
+    match (lvalues) {
+      case Nil -> match (rvalues) {
+        case Nil -> true
+        case Cons(value, rest) -> false
+      }
+      case Cons(lvalue, lrest) -> match (rvalues) {
+        case Nil -> false
+        case Cons(rvalue, rrest) ->
+          if (element.same(lvalue, rvalue)) loop(lrest, rrest) else false
+      }
+    }
+  loop(left, right)
+}
+
+private def listHashValue[A](element: Hash[A], value: List[A]): Int @pure =
+  value.foldLeft(1, (acc, item) => acc * 31 + element.hash(item))
+
+class ListEq[A](private let element: Eq[A]) :: Eq[List[A]] {
+  override def same(left: List[A], right: List[A]): Bool @pure = listSame(element, left, right)
+}
+
+class ListHash[A](private let element: Hash[A]) :: Hash[List[A]] {
+  override def same(left: List[A], right: List[A]): Bool @pure = listSame(element, left, right)
+  override def hash(value: List[A]): Int @pure = listHashValue(element, value)
+}
+
 object ListFunctor :: Functor[List] {
   override def map[A, B, E](fa: List[A], f: (A) -> B @E): List[B] @E = fa.map(f)
 }
@@ -160,7 +190,7 @@ object ListMonad :: Monad[List] {
     }
 
   override def flatMap[A, B, E](fa: List[A], f: (A) -> List[B] @E): List[B] @E =
-    fa.flatMap(f)
+    fa.flatMap((value) => f(value).toList())
 }
 
 expose ListMonoid[A]: Monoid[List[A]] {

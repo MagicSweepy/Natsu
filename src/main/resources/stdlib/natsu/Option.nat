@@ -91,3 +91,29 @@ object OptionMonad :: Monad[Option] {
 
   override def flatMap[A, B, E](fa: Option[A], f: (A) -> Option[B] @E): Option[B] @E = fa.flatMap(f)
 }
+
+private def optionSame[A](element: Eq[A], left: Option[A], right: Option[A]): Bool @pure =
+  match (left) {
+    case Some(lvalue) -> match (right) {
+      case Some(rvalue) -> element.same(lvalue, rvalue)
+      case None -> false
+    }
+    case None -> match (right) {
+      case Some(rvalue) -> false
+      case None -> true
+    }
+  }
+
+class OptionEq[A](private let element: Eq[A]) :: Eq[Option[A]] {
+  override def same(left: Option[A], right: Option[A]): Bool @pure = optionSame(element, left, right)
+}
+
+class OptionHash[A](private let element: Hash[A]) :: Hash[Option[A]] {
+  override def same(left: Option[A], right: Option[A]): Bool @pure = optionSame(element, left, right)
+
+  override def hash(value: Option[A]): Int @pure =
+    match (value) {
+      case Some(item) -> element.hash(item)
+      case None -> 0
+    }
+}

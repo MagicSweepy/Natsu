@@ -1,6 +1,6 @@
 namespace natsu.collection
 
-using natsu.{Foldable, Functor, Option}
+using natsu.{Applicative, Foldable, Functor, Monad, Option, Traversable}
 
 trait Seq[A] {
   def isEmpty(): Bool @pure
@@ -8,8 +8,14 @@ trait Seq[A] {
   def head(): Option[A] @pure
   def tail(): Seq[A] @pure
   def getOrElse(index: Int, fallback: A): A @pure
+  def concat(other: Seq[A]): Seq[A] @pure
   def map[B, E](f: (A) -> B @E): Seq[B] @E
+  def flatMap[B, E](f: (A) -> Seq[B] @E): Seq[B] @E
   def filter(p: (A) -> Bool @E): Seq[A] @E
+  def find(p: (A) -> Bool @E): Option[A] @E
+  def exists(p: (A) -> Bool @E): Bool @E
+  def forAll(p: (A) -> Bool @E): Bool @E
+  def count(p: (A) -> Bool @E): Int @E
   def foldLeft[B, E](init: B, f: (B, A) -> B @E): B @E
   def foldRight[B, E](init: B, f: (A, B) -> B @E): B @E
   def take(count: Int): Seq[A] @pure
@@ -26,4 +32,41 @@ object SeqFunctor :: Functor[Seq] {
 object SeqFoldable :: Foldable[Seq] {
   override def foldLeft[A, B, E](fa: Seq[A], init: B, f: (B, A) -> B @E): B @E =
     fa.foldLeft(init, f)
+}
+
+object SeqApplicative :: Applicative[Seq] {
+  override def map[A, B, E](fa: Seq[A], f: (A) -> B @E): Seq[B] @E = fa.map(f)
+
+  override def of[A](value: A): Seq[A] @pure = listOf(value)
+
+  override def ap[A, B](ff: Seq[(A) -> B], fa: Seq[A]): Seq[B] @pure =
+    ff.flatMap((f) => fa.map(f))
+}
+
+object SeqMonad :: Monad[Seq] {
+  override def map[A, B, E](fa: Seq[A], f: (A) -> B @E): Seq[B] @E =
+    SeqApplicative.map(fa, f)
+
+  override def of[A](value: A): Seq[A] @pure = SeqApplicative.of(value)
+
+  override def ap[A, B](ff: Seq[(A) -> B], fa: Seq[A]): Seq[B] @pure =
+    SeqApplicative.ap(ff, fa)
+
+  override def flatMap[A, B, E](fa: Seq[A], f: (A) -> Seq[B] @E): Seq[B] @E =
+    fa.flatMap(f)
+}
+
+object SeqTraversable :: Traversable[Seq] {
+  override def map[A, B, E](fa: Seq[A], f: (A) -> B @E): Seq[B] @E = fa.map(f)
+
+  override def foldLeft[A, B, E](fa: Seq[A], init: B, f: (B, A) -> B @E): B @E =
+    fa.foldLeft(init, f)
+
+  override def traverse[G[_], A, B, E](app: Applicative[G],
+                                     fa: Seq[A],
+                                     f: (A) -> G[B] @E): G[Seq[B]] @E =
+    app.map(ListTraversable.traverse(app, fa.toList(), f), (values) => {
+      let result: Seq[B] = values
+      result
+    })
 }

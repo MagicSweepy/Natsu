@@ -22,6 +22,7 @@ files = [
   "natsu/Result.nat",
   "natsu/Semigroup.nat",
   "natsu/Traversable.nat",
+  "natsu/Tuple.nat",
 ]
 
 [[modules]]
